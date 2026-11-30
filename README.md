@@ -9,7 +9,7 @@
 [![CI](https://github.com/JustPirate/Jumpup/actions/workflows/ci.yml/badge.svg)](https://github.com/JustPirate/Jumpup/actions/workflows/ci.yml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Arch_Linux-1793D1?logo=archlinux&logoColor=white)
-![License](https://img.shields.io/badge/License-GPL--2.0-green)
+[![License: GPL-2.0](https://img.shields.io/badge/License-GPL--2.0-green)](LICENSE)
 ![Status](https://img.shields.io/badge/Status-Active_Development-orange)
 
 ---
@@ -264,7 +264,9 @@ ctest --test-dir build --output-on-failure  # All tests must pass
 
 ## 📄 License
 
-JumpUp links against `libnftables` (GPL-2.0-only). Binaries linking `libnftables` or `libnftnl` are distributed under a GPL-2.0-compatible license. See [DEPENDENCIES.md](docs/DEPENDENCIES.md#5-license-vetting-notes-rulesmd-27) for full license analysis.
+This project is licensed under the **GNU General Public License v2.0** — see the [LICENSE](LICENSE) file for details.
+
+JumpUp links against `libnftables` (GPL-2.0-only) and `libnftnl` (GPL-2.0-or-later), which require GPL-2.0-compatible distribution. See [DEPENDENCIES.md](docs/DEPENDENCIES.md#5-license-vetting-notes-rulesmd-27) for the full license analysis of all dependencies.
 
 ---
 
