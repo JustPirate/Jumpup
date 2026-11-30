@@ -36,3 +36,7 @@ build.ninja
 # SSH keys (never commit)
 hello
 hello.pub
+
+# Python
+__pycache__/
+*.pyc
