@@ -1,0 +1,932 @@
+#include "jumpup/net_discover/net_discover.hpp"
+
+#include "jumpup/platform/platform.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <system_error>
+#include <utility>
+
+namespace jumpup::net_discover {
+
+namespace {
+
+std::string trim_copy(std::string_view sv) {
+    while (!sv.empty() &&
+           std::isspace(static_cast<unsigned char>(sv.front())) != 0) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() &&
+           std::isspace(static_cast<unsigned char>(sv.back())) != 0) {
+        sv.remove_suffix(1);
+    }
+    return std::string(sv);
+}
+
+std::string to_lower_copy(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (const char ch : sv) {
+        out.push_back(static_cast<char>(
+            std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return out;
+}
+
+std::string policy_lookup_key(const platform::PlatformInterfaceInfo& info) {
+    return !info.name.empty() ? info.name : info.native_id;
+}
+
+bool platform_info_differs(const platform::PlatformInterfaceInfo& a,
+                           const platform::PlatformInterfaceInfo& b) {
+    return a != b;
+}
+
+bool addresses_changed(const platform::PlatformInterfaceInfo& a,
+                       const platform::PlatformInterfaceInfo& b) {
+    return a.ipv4_addrs != b.ipv4_addrs || a.ipv6_addrs != b.ipv6_addrs;
+}
+
+bool routes_changed(const platform::PlatformInterfaceInfo& a,
+                    const platform::PlatformInterfaceInfo& b) {
+    return a.gateway_v4 != b.gateway_v4 || a.gateway_v6 != b.gateway_v6;
+}
+
+#if defined(__linux__)
+
+bool is_systemd_active_stdout(const diag::CommandOutput& out) {
+    if (out.exit_code != 0) {
+        return false;
+    }
+    return to_lower_copy(trim_copy(out.stdout_text)) == "active";
+}
+
+bool has_dbus_or_permission_failure(const diag::CommandOutput& out) {
+    const std::string err = to_lower_copy(out.stderr_text);
+    return err.find("operation not permitted") != std::string::npos ||
+           err.find("failed to connect") != std::string::npos ||
+           err.find("dbus") != std::string::npos ||
+           err.find("system bus") != std::string::npos ||
+           err.find("transport") != std::string::npos;
+}
+
+bool has_invalid_dbus_env() {
+    const char* env = std::getenv("DBUS_SYSTEM_BUS_ADDRESS");
+    if (env == nullptr || *env == '\0') {
+        return false;
+    }
+    std::string_view sv(env);
+    constexpr std::string_view kUnixPrefix = "unix:path=";
+    if (sv.rfind(kUnixPrefix, 0) == 0) {
+        std::string path(sv.substr(kUnixPrefix.size()));
+        const auto comma = path.find(',');
+        if (comma != std::string::npos) {
+            path.resize(comma);
+        }
+        std::error_code ec;
+        return !std::filesystem::exists(path, ec);
+    }
+    return false;
+}
+
+std::map<std::string, std::string> parse_kv_file(
+    const std::filesystem::path& path) {
+    std::map<std::string, std::string> kv;
+    std::ifstream in(path);
+    if (!in.is_open()) {
+        return kv;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::string trimmed = trim_copy(line);
+        if (trimmed.empty() || trimmed.front() == '#' ||
+            trimmed.front() == '[' || trimmed.front() == ';') {
+            continue;
+        }
+        const auto eq = trimmed.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        const std::string key = trim_copy(std::string_view(trimmed).substr(0, eq));
+        const std::string val =
+            trim_copy(std::string_view(trimmed).substr(eq + 1));
+        if (!key.empty()) {
+            kv[key] = val;
+        }
+    }
+    return kv;
+}
+
+bool info_has_ipv4(const platform::PlatformInterfaceInfo& info,
+                   std::string_view ip) {
+    for (const auto& p : info.ipv4_addrs) {
+        if (p.address == ip) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mac_matches_suffix(std::string_view mac, std::string_view client_id) {
+    if (mac.empty() || client_id.empty()) {
+        return false;
+    }
+    const std::string mac_l = to_lower_copy(mac);
+    const std::string cid_l = to_lower_copy(client_id);
+    if (cid_l == mac_l) {
+        return true;
+    }
+    return cid_l == ("01:" + mac_l);
+}
+
+#endif  // defined(__linux__)
+
+}  // namespace
+
+NetDiscover::NetDiscover(std::unique_ptr<platform::INetDiscovery> platform_discovery,
+                         std::shared_ptr<config::ConfigManager> config_mgr,
+                         diag::Logger* logger,
+                         diag::AlertRingBuffer* alerts,
+                         std::shared_ptr<diag::ICommandRunner> cmd_runner,
+                         NetDiscoveryOptions options)
+    : platform_discovery_(std::move(platform_discovery)),
+      config_mgr_(std::move(config_mgr)),
+      logger_(logger),
+      alerts_(alerts),
+      cmd_runner_(cmd_runner ? std::move(cmd_runner)
+                             : diag::default_command_runner()),
+      options_(options) {
+    if (config_mgr_) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        cached_config_ = config_mgr_->snapshot();
+        last_seen_config_gen_ = config_mgr_->generation();
+    }
+}
+
+NetDiscover::~NetDiscover() {
+    stop();
+}
+
+common::Result<std::unique_ptr<NetDiscover>> NetDiscover::create(
+    std::shared_ptr<config::ConfigManager> config_mgr,
+    diag::Logger* logger,
+    diag::AlertRingBuffer* alerts,
+    NetDiscoveryOptions options) {
+    auto plat_res = platform::create_net_discovery();
+    if (!plat_res) {
+        return common::Result<std::unique_ptr<NetDiscover>>::err(
+            plat_res.error());
+    }
+    return common::Result<std::unique_ptr<NetDiscover>>::ok(
+        std::make_unique<NetDiscover>(
+            std::move(plat_res.value()), std::move(config_mgr), logger, alerts,
+            diag::default_command_runner(), options));
+}
+
+common::Result<void> NetDiscover::start() {
+    std::lock_guard<std::mutex> lc_lock(lifecycle_mutex_);
+    if (running_) {
+        return common::Result<void>::ok();
+    }
+    if (!platform_discovery_) {
+        return common::Result<void>::err(
+            std::errc::invalid_argument,
+            "NetDiscover requires a non-null INetDiscovery backend");
+    }
+
+    config::ConfigManager::SubscriptionId cfg_sub = 0;
+    if (config_mgr_) {
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            cached_config_ = config_mgr_->snapshot();
+            last_seen_config_gen_ = config_mgr_->generation();
+        }
+        cfg_sub = config_mgr_->subscribe(
+            [this](const config::ConfigChangeEvent& ev) {
+                handle_config_event(ev);
+            });
+    }
+
+    if (options_.detect_host_manager) {
+        host_manager_.store(detect_host_manager_backend(),
+                            std::memory_order_release);
+    } else {
+        host_manager_.store(
+            platform::current_platform_os() == platform::PlatformOs::Linux
+                ? NetworkBackendManager::Unknown
+                : NetworkBackendManager::OsNative,
+            std::memory_order_release);
+    }
+
+    std::vector<PendingNotification> initial_notes;
+    if (options_.run_initial_refresh_on_start) {
+        auto enum_res = platform_discovery_->enumerate_interfaces();
+        if (!enum_res) {
+            if (config_mgr_ && cfg_sub != 0u) {
+                config_mgr_->unsubscribe(cfg_sub);
+            }
+            return common::Result<void>::err(enum_res.error());
+        }
+        const auto mgr = host_manager_.load(std::memory_order_acquire);
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            initial_notes = reconcile_snapshot_locked(
+                enum_res.value(), mgr, true,
+                DiscoveryEventKind::InitialSync, {});
+        }
+    }
+
+    const auto watch_res = platform_discovery_->start_watch(
+        [this](const platform::NetworkChangeEvent& ev) {
+            handle_platform_event(ev);
+        });
+    if (!watch_res) {
+        if (config_mgr_ && cfg_sub != 0u) {
+            config_mgr_->unsubscribe(cfg_sub);
+        }
+        return watch_res;
+    }
+
+    config_sub_id_ = cfg_sub;
+    stop_requested_.store(false, std::memory_order_release);
+    running_ = true;
+
+    if (options_.poll_interval_ms > 0u) {
+        poll_thread_ = std::thread([this]() { poll_loop(); });
+    }
+
+    if (logger_) {
+        logger_->info(
+            "net_discover", "Interface discovery started",
+            {{"host_manager",
+              std::string(to_string(host_manager_.load(
+                  std::memory_order_acquire)))}});
+    }
+
+    emit_notifications(initial_notes);
+    return common::Result<void>::ok();
+}
+
+void NetDiscover::stop() {
+    std::lock_guard<std::mutex> lc_lock(lifecycle_mutex_);
+    if (!running_) {
+        return;
+    }
+
+    stop_requested_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(wake_mutex_);
+        wake_cv_.notify_all();
+    }
+
+    // Never hold state_mutex_ across stop_watch(), unsubscribe(), or join().
+    if (platform_discovery_) {
+        platform_discovery_->stop_watch();
+    }
+    if (config_mgr_ && config_sub_id_ != 0u) {
+        config_mgr_->unsubscribe(config_sub_id_);
+        config_sub_id_ = 0;
+    }
+    if (poll_thread_.joinable()) {
+        poll_thread_.join();
+    }
+
+    running_ = false;
+    if (logger_) {
+        logger_->info("net_discover", "Interface discovery stopped");
+    }
+}
+
+common::Result<std::vector<DiscoveredInterface>> NetDiscover::refresh() {
+    if (!platform_discovery_) {
+        return common::Result<std::vector<DiscoveredInterface>>::err(
+            std::errc::invalid_argument,
+            "NetDiscover requires a non-null INetDiscovery backend");
+    }
+
+    if (options_.detect_host_manager &&
+        host_manager_.load(std::memory_order_acquire) ==
+            NetworkBackendManager::Unknown) {
+        host_manager_.store(detect_host_manager_backend(),
+                            std::memory_order_release);
+    }
+
+    auto enum_res = platform_discovery_->enumerate_interfaces();
+    if (!enum_res) {
+        return common::Result<std::vector<DiscoveredInterface>>::err(
+            enum_res.error());
+    }
+
+    const auto mgr = host_manager_.load(std::memory_order_acquire);
+    std::vector<PendingNotification> notes;
+    std::vector<DiscoveredInterface> snap;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const bool is_initial = interfaces_.empty() && sequence_ == 0u;
+        notes = reconcile_snapshot_locked(
+            enum_res.value(), mgr, is_initial, std::nullopt, {});
+        snap = build_snapshot_locked();
+    }
+
+    emit_notifications(notes);
+    return common::Result<std::vector<DiscoveredInterface>>::ok(std::move(snap));
+}
+
+std::vector<DiscoveredInterface> NetDiscover::snapshot() const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return build_snapshot_locked();
+}
+
+std::optional<DiscoveredInterface> NetDiscover::find_interface(
+    std::string_view name_or_native_id) const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    const std::string key(name_or_native_id);
+    if (const auto it = interfaces_.find(key); it != interfaces_.end()) {
+        return it->second;
+    }
+    for (const auto& [id, iface] : interfaces_) {
+        (void)id;
+        if (iface.platform_info.name == name_or_native_id ||
+            iface.platform_info.native_id == name_or_native_id) {
+            return iface;
+        }
+    }
+    return std::nullopt;
+}
+
+NetworkBackendManager NetDiscover::host_manager() const noexcept {
+    return host_manager_.load(std::memory_order_acquire);
+}
+
+INetDiscoveryService::SubscriptionId NetDiscover::subscribe(
+    DiscoveryCallback cb) {
+    if (!cb) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(sub_mutex_);
+    const SubscriptionId id = next_sub_id_++;
+    subscribers_.emplace(id, std::move(cb));
+    return id;
+}
+
+void NetDiscover::unsubscribe(SubscriptionId id) {
+    if (id == 0u) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(sub_mutex_);
+    subscribers_.erase(id);
+}
+
+void NetDiscover::handle_platform_event(
+    const platform::NetworkChangeEvent& ev) {
+    if (stop_requested_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    std::optional<DiscoveryEventKind> hint_kind;
+    switch (ev.kind) {
+        case platform::NetworkEventKind::LinkAdded:
+            hint_kind = DiscoveryEventKind::InterfaceAdded;
+            break;
+        case platform::NetworkEventKind::LinkUpdated:
+            hint_kind = DiscoveryEventKind::InterfaceUpdated;
+            break;
+        case platform::NetworkEventKind::LinkRemoved:
+            hint_kind = DiscoveryEventKind::InterfaceRemoved;
+            break;
+        case platform::NetworkEventKind::AddressChanged:
+            hint_kind = DiscoveryEventKind::AddressChanged;
+            break;
+        case platform::NetworkEventKind::RouteChanged:
+            hint_kind = DiscoveryEventKind::RouteChanged;
+            break;
+        case platform::NetworkEventKind::Resync:
+            hint_kind = std::nullopt;
+            break;
+    }
+
+    const auto mgr = host_manager_.load(std::memory_order_acquire);
+    std::vector<PendingNotification> notes;
+
+    if (!ev.snapshot.empty()) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        notes = reconcile_snapshot_locked(
+            ev.snapshot, mgr, false, hint_kind, ev.native_id);
+    } else if (ev.kind == platform::NetworkEventKind::LinkRemoved &&
+               !ev.native_id.empty()) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        auto it = interfaces_.find(ev.native_id);
+        if (it != interfaces_.end()) {
+            DiscoveredInterface removed = it->second;
+            interfaces_.erase(it);
+            ++sequence_;
+            NetDiscoveryEvent note{};
+            note.kind = DiscoveryEventKind::InterfaceRemoved;
+            note.native_id = removed.platform_info.native_id;
+            note.interface = std::move(removed);
+            note.snapshot = build_snapshot_locked();
+            note.host_manager = mgr;
+            note.sequence = sequence_;
+            notes.push_back(PendingNotification{std::move(note)});
+        }
+    } else if (ev.info.has_value()) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        const platform::PlatformInterfaceInfo& info = *ev.info;
+        if (!options_.include_loopback &&
+            info.type == platform::PlatformInterfaceType::Loopback) {
+            return;
+        }
+        const std::string key =
+            !info.native_id.empty() ? info.native_id : info.name;
+        const std::string pkey = policy_lookup_key(info);
+        config::InterfacePolicyConfig policy{};
+        if (const auto pit = cached_config_.interfaces.find(pkey);
+            pit != cached_config_.interfaces.end()) {
+            policy = pit->second;
+        }
+
+        DiscoveredInterface updated{};
+        updated.platform_info = info;
+        updated.policy = policy;
+        updated.effective_fwmark = resolve_effective_fwmark(info, policy);
+        updated.effective_table_id = resolve_effective_table_id(info, policy);
+        updated.is_eligible_wan = is_interface_eligible_wan(info, policy);
+        updated.manager_info = inspect_interface_manager(info, mgr);
+        updated.last_updated = now;
+
+        auto it = interfaces_.find(key);
+        DiscoveryEventKind resolved_kind = DiscoveryEventKind::InterfaceUpdated;
+        if (it == interfaces_.end()) {
+            updated.first_seen = now;
+            interfaces_.emplace(key, updated);
+            resolved_kind = DiscoveryEventKind::InterfaceAdded;
+        } else {
+            updated.first_seen = it->second.first_seen;
+            if (hint_kind.has_value()) {
+                resolved_kind = *hint_kind;
+            } else if (addresses_changed(it->second.platform_info, info)) {
+                resolved_kind = DiscoveryEventKind::AddressChanged;
+            } else if (routes_changed(it->second.platform_info, info)) {
+                resolved_kind = DiscoveryEventKind::RouteChanged;
+            }
+            it->second = updated;
+        }
+
+        ++sequence_;
+        NetDiscoveryEvent note{};
+        note.kind = resolved_kind;
+        note.native_id = key;
+        note.interface = std::move(updated);
+        note.snapshot = build_snapshot_locked();
+        note.host_manager = mgr;
+        note.sequence = sequence_;
+        notes.push_back(PendingNotification{std::move(note)});
+    } else if (platform_discovery_) {
+        auto enum_res = platform_discovery_->enumerate_interfaces();
+        if (enum_res) {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            notes = reconcile_snapshot_locked(
+                enum_res.value(), mgr, false, hint_kind, ev.native_id);
+        }
+    }
+
+    emit_notifications(notes);
+}
+
+void NetDiscover::handle_config_event(const config::ConfigChangeEvent& ev) {
+    std::vector<PendingNotification> notes;
+    const auto mgr = host_manager_.load(std::memory_order_acquire);
+
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (ev.generation <= last_seen_config_gen_) {
+            return;
+        }
+        last_seen_config_gen_ = ev.generation;
+        cached_config_ = ev.config;
+
+        const auto now = std::chrono::steady_clock::now();
+        for (auto& [key, entry] : interfaces_) {
+            const std::string pkey = policy_lookup_key(entry.platform_info);
+            config::InterfacePolicyConfig next_policy{};
+            if (const auto pit = cached_config_.interfaces.find(pkey);
+                pit != cached_config_.interfaces.end()) {
+                next_policy = pit->second;
+            }
+            const uint32_t next_mark =
+                resolve_effective_fwmark(entry.platform_info, next_policy);
+            const common::RouteTableId next_table =
+                resolve_effective_table_id(entry.platform_info, next_policy);
+            const bool next_eligible =
+                is_interface_eligible_wan(entry.platform_info, next_policy);
+
+            if (entry.policy != next_policy ||
+                entry.effective_fwmark != next_mark ||
+                entry.effective_table_id != next_table ||
+                entry.is_eligible_wan != next_eligible) {
+                entry.policy = next_policy;
+                entry.effective_fwmark = next_mark;
+                entry.effective_table_id = next_table;
+                entry.is_eligible_wan = next_eligible;
+                entry.last_updated = now;
+
+                ++sequence_;
+                NetDiscoveryEvent note{};
+                note.kind = DiscoveryEventKind::PolicyUpdated;
+                note.native_id = key;
+                note.interface = entry;
+                note.host_manager = mgr;
+                note.sequence = sequence_;
+                notes.push_back(PendingNotification{std::move(note)});
+            }
+        }
+        if (!notes.empty()) {
+            const auto snap = build_snapshot_locked();
+            for (auto& n : notes) {
+                n.event.snapshot = snap;
+            }
+        }
+    }
+
+    emit_notifications(notes);
+}
+
+void NetDiscover::poll_loop() {
+    while (!stop_requested_.load(std::memory_order_acquire)) {
+        {
+            std::unique_lock<std::mutex> lk(wake_mutex_);
+            wake_cv_.wait_for(
+                lk, std::chrono::milliseconds(options_.poll_interval_ms),
+                [this]() {
+                    return stop_requested_.load(std::memory_order_acquire);
+                });
+        }
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            break;
+        }
+        (void)refresh();
+    }
+}
+
+NetworkBackendManager NetDiscover::detect_host_manager_backend() const {
+#if defined(__linux__)
+    bool nm_active = false;
+    bool networkd_active = false;
+    bool systemctl_blocked = false;
+    const bool invalid_dbus = has_invalid_dbus_env();
+
+    if (cmd_runner_ && !invalid_dbus) {
+        const auto timeout = std::chrono::milliseconds(300);
+        const auto nm_res = cmd_runner_->run(
+            {"systemctl", "is-active", "NetworkManager"}, timeout);
+        if (nm_res) {
+            nm_active = is_systemd_active_stdout(nm_res.value());
+            if (!nm_active && has_dbus_or_permission_failure(nm_res.value())) {
+                systemctl_blocked = true;
+            }
+        }
+        const auto sd_res = cmd_runner_->run(
+            {"systemctl", "is-active", "systemd-networkd"}, timeout);
+        if (sd_res) {
+            networkd_active = is_systemd_active_stdout(sd_res.value());
+            if (!networkd_active &&
+                has_dbus_or_permission_failure(sd_res.value())) {
+                systemctl_blocked = true;
+            }
+        }
+    }
+
+    // Only inspect /run markers if D-Bus / systemctl was not explicitly blocked
+    // or unreachable (e.g., invalid DBUS_SYSTEM_BUS_ADDRESS or unprivileged userns).
+    if (!nm_active && !networkd_active && !invalid_dbus && !systemctl_blocked) {
+        std::error_code ec;
+        if (std::filesystem::exists("/run/NetworkManager/NetworkManager.pid",
+                                    ec)) {
+            nm_active = true;
+        }
+        if (std::filesystem::exists("/run/systemd/netif/state", ec)) {
+            const auto kv = parse_kv_file("/run/systemd/netif/state");
+            if (kv.find("OPER_STATE") != kv.end() ||
+                kv.find("ONLINE_STATE") != kv.end()) {
+                networkd_active = true;
+            }
+        }
+    }
+
+    if (nm_active && networkd_active) {
+        return NetworkBackendManager::Both;
+    }
+    if (nm_active) {
+        return NetworkBackendManager::NetworkManager;
+    }
+    if (networkd_active) {
+        return NetworkBackendManager::SystemdNetworkd;
+    }
+    if (invalid_dbus || systemctl_blocked) {
+        return NetworkBackendManager::Unknown;
+    }
+    return NetworkBackendManager::Unmanaged;
+#else
+    return NetworkBackendManager::OsNative;
+#endif
+}
+
+InterfaceManagerInfo NetDiscover::inspect_interface_manager(
+    const platform::PlatformInterfaceInfo& info,
+    NetworkBackendManager host_mgr) const {
+    InterfaceManagerInfo mgr_info{};
+    mgr_info.host_manager = host_mgr;
+
+#if defined(__linux__)
+    if (host_mgr == NetworkBackendManager::Unknown ||
+        host_mgr == NetworkBackendManager::Unmanaged) {
+        mgr_info.state_detail = "unmanaged";
+        return mgr_info;
+    }
+
+    std::error_code ec;
+    if ((host_mgr == NetworkBackendManager::SystemdNetworkd ||
+         host_mgr == NetworkBackendManager::Both) &&
+        info.ifindex > 0u) {
+        const std::filesystem::path sd_link =
+            std::filesystem::path("/run/systemd/netif/links") /
+            std::to_string(info.ifindex);
+        if (std::filesystem::exists(sd_link, ec)) {
+            const auto kv = parse_kv_file(sd_link);
+            // Validate IFNAME against current interface to prevent host /run
+            // files from mislabeling netns interfaces with identical ifindex.
+            const auto ifname_it = kv.find("IFNAME");
+            if (ifname_it != kv.end() && !ifname_it->second.empty() &&
+                ifname_it->second == info.name) {
+                mgr_info.managed_by_networkd = true;
+                if (const auto op_it = kv.find("OPER_STATE");
+                    op_it != kv.end()) {
+                    mgr_info.state_detail = op_it->second;
+                } else if (const auto ad_it = kv.find("ADMIN_STATE");
+                           ad_it != kv.end()) {
+                    mgr_info.state_detail = ad_it->second;
+                }
+            }
+        }
+    }
+
+    if ((host_mgr == NetworkBackendManager::NetworkManager ||
+         host_mgr == NetworkBackendManager::Both) &&
+        info.ifindex > 0u) {
+        const std::filesystem::path nm_dev =
+            std::filesystem::path("/run/NetworkManager/devices") /
+            std::to_string(info.ifindex);
+        if (std::filesystem::exists(nm_dev, ec)) {
+            const auto kv = parse_kv_file(nm_dev);
+            const auto managed_it = kv.find("managed");
+            if (managed_it != kv.end() &&
+                to_lower_copy(managed_it->second) == "true") {
+                bool validated = false;
+                bool conflict = false;
+
+                if (const auto ip_it = kv.find("dhcp4.ip_address");
+                    ip_it != kv.end() && !ip_it->second.empty()) {
+                    if (info_has_ipv4(info, ip_it->second)) {
+                        validated = true;
+                    } else {
+                        conflict = true;
+                    }
+                }
+                if (const auto cid_it = kv.find("dhcp4.dhcp_client_identifier");
+                    cid_it != kv.end() && !cid_it->second.empty() &&
+                    !info.mac_addr.empty()) {
+                    if (mac_matches_suffix(info.mac_addr, cid_it->second)) {
+                        validated = true;
+                    } else {
+                        conflict = true;
+                    }
+                }
+                if (const auto hw_it = kv.find("perm-hw-addr-fake");
+                    hw_it != kv.end() && !hw_it->second.empty() &&
+                    hw_it->second != "00:00:00:00:00:00" &&
+                    !info.mac_addr.empty()) {
+                    if (to_lower_copy(hw_it->second) ==
+                        to_lower_copy(info.mac_addr)) {
+                        validated = true;
+                    } else {
+                        conflict = true;
+                    }
+                }
+
+                // Never trust unvalidated NM device files for Virtual/Loopback
+                // interfaces (avoids host /run leaking into unshare -Urmn).
+                if (!conflict &&
+                    (validated ||
+                     (info.type != platform::PlatformInterfaceType::Virtual &&
+                      info.type !=
+                          platform::PlatformInterfaceType::Loopback))) {
+                    mgr_info.managed_by_nm = true;
+                    if (mgr_info.state_detail.empty()) {
+                        mgr_info.state_detail = "managed";
+                    }
+                }
+            }
+        }
+    }
+
+    if (!mgr_info.managed_by_nm && !mgr_info.managed_by_networkd &&
+        mgr_info.state_detail.empty()) {
+        mgr_info.state_detail = "unmanaged";
+    }
+#else
+    mgr_info.state_detail = "os-native";
+#endif
+    return mgr_info;
+}
+
+std::vector<NetDiscover::PendingNotification>
+NetDiscover::reconcile_snapshot_locked(
+    const std::vector<platform::PlatformInterfaceInfo>& raw_interfaces,
+    NetworkBackendManager host_mgr,
+    bool is_initial_sync,
+    std::optional<DiscoveryEventKind> hint_kind,
+    std::string_view hint_native_id) {
+    std::vector<PendingNotification> notes;
+    const auto now = std::chrono::steady_clock::now();
+
+    std::map<std::string, DiscoveredInterface> next_map;
+    std::vector<std::pair<DiscoveryEventKind, std::string>> changes;
+
+    for (const auto& info : raw_interfaces) {
+        if (!options_.include_loopback &&
+            info.type == platform::PlatformInterfaceType::Loopback) {
+            continue;
+        }
+        const std::string key =
+            !info.native_id.empty() ? info.native_id : info.name;
+        if (key.empty()) {
+            continue;
+        }
+
+        const std::string pkey = policy_lookup_key(info);
+        config::InterfacePolicyConfig policy{};
+        if (const auto pit = cached_config_.interfaces.find(pkey);
+            pit != cached_config_.interfaces.end()) {
+            policy = pit->second;
+        }
+
+        DiscoveredInterface entry{};
+        entry.platform_info = info;
+        entry.policy = policy;
+        entry.effective_fwmark = resolve_effective_fwmark(info, policy);
+        entry.effective_table_id = resolve_effective_table_id(info, policy);
+        entry.is_eligible_wan = is_interface_eligible_wan(info, policy);
+        entry.manager_info = inspect_interface_manager(info, host_mgr);
+        entry.last_updated = now;
+
+        const auto old_it = interfaces_.find(key);
+        if (old_it == interfaces_.end()) {
+            entry.first_seen = now;
+            if (!is_initial_sync) {
+                changes.emplace_back(DiscoveryEventKind::InterfaceAdded, key);
+            }
+        } else {
+            entry.first_seen = old_it->second.first_seen;
+            const bool info_changed =
+                platform_info_differs(old_it->second.platform_info, info);
+            const bool policy_changed =
+                old_it->second.policy != policy ||
+                old_it->second.effective_fwmark != entry.effective_fwmark ||
+                old_it->second.effective_table_id != entry.effective_table_id ||
+                old_it->second.is_eligible_wan != entry.is_eligible_wan;
+            if (info_changed) {
+                DiscoveryEventKind kind = DiscoveryEventKind::InterfaceUpdated;
+                if (addresses_changed(old_it->second.platform_info, info)) {
+                    kind = DiscoveryEventKind::AddressChanged;
+                } else if (routes_changed(old_it->second.platform_info, info)) {
+                    kind = DiscoveryEventKind::RouteChanged;
+                } else if (hint_kind.has_value() &&
+                           (hint_native_id.empty() ||
+                            hint_native_id == key)) {
+                    kind = *hint_kind;
+                }
+                changes.emplace_back(kind, key);
+            } else if (policy_changed) {
+                changes.emplace_back(DiscoveryEventKind::PolicyUpdated, key);
+            } else {
+                entry.last_updated = old_it->second.last_updated;
+            }
+        }
+        next_map.emplace(key, std::move(entry));
+    }
+
+    std::vector<DiscoveredInterface> removed;
+    if (!is_initial_sync) {
+        for (const auto& [old_key, old_val] : interfaces_) {
+            if (next_map.find(old_key) == next_map.end()) {
+                removed.push_back(old_val);
+            }
+        }
+    }
+
+    interfaces_ = std::move(next_map);
+    const auto snap = build_snapshot_locked();
+
+    if (is_initial_sync) {
+        ++sequence_;
+        NetDiscoveryEvent note{};
+        note.kind = DiscoveryEventKind::InitialSync;
+        note.snapshot = snap;
+        note.host_manager = host_mgr;
+        note.sequence = sequence_;
+        notes.push_back(PendingNotification{std::move(note)});
+        return notes;
+    }
+
+    for (const auto& [kind, key] : changes) {
+        ++sequence_;
+        NetDiscoveryEvent note{};
+        note.kind = kind;
+        note.native_id = key;
+        if (const auto it = interfaces_.find(key); it != interfaces_.end()) {
+            note.interface = it->second;
+        }
+        note.snapshot = snap;
+        note.host_manager = host_mgr;
+        note.sequence = sequence_;
+        notes.push_back(PendingNotification{std::move(note)});
+    }
+
+    for (const auto& rem : removed) {
+        ++sequence_;
+        NetDiscoveryEvent note{};
+        note.kind = DiscoveryEventKind::InterfaceRemoved;
+        note.native_id = rem.platform_info.native_id;
+        note.interface = rem;
+        note.snapshot = snap;
+        note.host_manager = host_mgr;
+        note.sequence = sequence_;
+        notes.push_back(PendingNotification{std::move(note)});
+    }
+
+    return notes;
+}
+
+std::vector<DiscoveredInterface> NetDiscover::build_snapshot_locked() const {
+    std::vector<DiscoveredInterface> out;
+    out.reserve(interfaces_.size());
+    for (const auto& [key, entry] : interfaces_) {
+        (void)key;
+        out.push_back(entry);
+    }
+    return out;
+}
+
+void NetDiscover::emit_notifications(
+    const std::vector<PendingNotification>& notes) {
+    if (notes.empty()) {
+        return;
+    }
+
+    if (alerts_) {
+        for (const auto& n : notes) {
+            if (n.event.kind == DiscoveryEventKind::InterfaceAdded) {
+                alerts_->push_alert(
+                    diag::AlertSeverity::Info, "net_discover",
+                    "interface_added", "Discovered network interface",
+                    n.event.interface
+                        ? n.event.interface->platform_info.name
+                        : n.event.native_id);
+            } else if (n.event.kind == DiscoveryEventKind::InterfaceRemoved) {
+                alerts_->push_alert(
+                    diag::AlertSeverity::Warning, "net_discover",
+                    "interface_removed", "Network interface removed",
+                    n.event.interface
+                        ? n.event.interface->platform_info.name
+                        : n.event.native_id);
+            }
+        }
+    }
+
+    std::vector<DiscoveryCallback> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(sub_mutex_);
+        callbacks.reserve(subscribers_.size());
+        for (const auto& [id, cb] : subscribers_) {
+            (void)id;
+            if (cb) {
+                callbacks.push_back(cb);
+            }
+        }
+    }
+
+    for (const auto& n : notes) {
+        for (const auto& cb : callbacks) {
+            cb(n.event);
+        }
+    }
+}
+
+}  // namespace jumpup::net_discover

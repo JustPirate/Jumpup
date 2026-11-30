@@ -269,7 +269,7 @@ JumpUp will expose a lightweight local Web Dashboard (and optional TUI) with rea
 
 ## 8. Unverified Technical Assumptions
 
-1. **`libtorrent` Per-Peer Socket Hook:** It is not yet verified in code whether `libtorrent` 2.0.x allows intercepting individual outgoing peer `connect()` calls cleanly without forking `libtorrent` (e.g., via custom `io_context` / `socket_type` or `LD_PRELOAD` `connect()`/`setsockopt()` shim). *Must be tested in Phase 1.*
+1. **`libtorrent` Per-Peer Socket Hook:** Verified against installed `libtorrent` 2.1.3 headers (`/usr/include/libtorrent/**`) that no public `set_socket_callback`, `SO_MARK`, or `IPPROTO_MPTCP` API exists without forking `libtorrent`, and `utp_stream::set_option` (`/usr/include/libtorrent/aux_/utp_stream.hpp:194,198`) is an empty inline no-op; Phase 1 uses an `LD_PRELOAD` `connect()`/`bind()`/`setsockopt()` shim (`libjumpup_steer.so`) and per-WAN `listen_interfaces` UDP binding (see `docs/PHASE1_FINDINGS.md`).
 2. **uTP Per-WAN Multiplexing:** `libtorrent` binds uTP to `listen_interfaces` UDP sockets; steering *outgoing* uTP peers dynamically across multiple WANs may require binding one UDP socket per WAN interface and routing peers through the matching socket. *Must be verified in Phase 1.*
 3. **Kernel `rp_filter=2` + `SO_MARK` Interaction:** Must be verified on Arch Linux kernel 7.2.x with both `NetworkManager` and `systemd-networkd` active configurations.
 4. **Carrier-Grade NAT & Cellular Handover Behavior:** Actual reconnection times and LEDBAT/uTP throughput collapse on local 4G/5G hardware have not yet been measured.

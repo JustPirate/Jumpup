@@ -1,0 +1,166 @@
+name: JumpUp CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-unit-test:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch Linux build and networking dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git \
+            base-devel \
+            cmake \
+            ninja \
+            pkgconf \
+            gcc \
+            clang \
+            boost \
+            boost-libs \
+            libtorrent-rasterbar \
+            iproute2 \
+            nftables \
+            libmnl \
+            libnftnl \
+            libnetfilter_conntrack \
+            libnl \
+            openssl \
+            zlib \
+            gtest \
+            procps-ng \
+            python \
+            tcpdump \
+            util-linux
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure, build, and test with GCC (CMake + Ninja)
+        run: |
+          cmake -B build-gcc -G Ninja \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DJUMPUP_ENABLE_ENGINE=ON \
+            -DJUMPUP_BUILD_TESTS=ON
+          cmake --build build-gcc
+          ctest --test-dir build-gcc --output-on-failure
+
+      - name: Configure, build, and test with Clang (CMake + Ninja)
+        run: |
+          cmake -B build-clang -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DJUMPUP_ENABLE_ENGINE=ON \
+            -DJUMPUP_BUILD_TESTS=ON
+          cmake --build build-clang
+          ctest --test-dir build-clang --output-on-failure
+
+      - name: Configure, build, and test without Boost/Engine (JUMPUP_ENABLE_ENGINE=OFF)
+        run: |
+          cmake -B build-no-engine -G Ninja \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DJUMPUP_ENABLE_ENGINE=OFF \
+            -DJUMPUP_BUILD_TESTS=ON
+          cmake --build build-no-engine
+          ctest --test-dir build-no-engine --output-on-failure
+
+      - name: Verify Makefile fallback build and tests (GCC and Clang)
+        run: |
+          make clean && make test
+          CXX=clang++ make clean && CXX=clang++ make test
+          make clean
+
+  sanitizers-asan-ubsan:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --cap-add=SYS_PTRACE
+    steps:
+      - name: Install Arch Linux build and sanitizer test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git \
+            base-devel \
+            cmake \
+            ninja \
+            pkgconf \
+            gcc \
+            clang \
+            boost \
+            boost-libs \
+            libtorrent-rasterbar \
+            iproute2 \
+            nftables \
+            libmnl \
+            libnftnl \
+            libnetfilter_conntrack \
+            libnl \
+            openssl \
+            zlib \
+            gtest \
+            procps-ng \
+            python \
+            util-linux
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure, build, and test with ASan + UBSan (CMake + Ninja)
+        run: |
+          cmake -B build-asan -G Ninja \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DJUMPUP_ENABLE_ENGINE=ON \
+            -DJUMPUP_BUILD_TESTS=ON \
+            -DJUMPUP_ENABLE_SANITIZERS=ON
+          cmake --build build-asan
+          ctest --test-dir build-asan --output-on-failure
+
+      - name: Verify Makefile ASan + UBSan build and tests (GCC and Clang)
+        run: |
+          make SANITIZE=1 BUILD_DIR=build-make-asan clean
+          make SANITIZE=1 BUILD_DIR=build-make-asan test
+          make SANITIZE=1 BUILD_DIR=build-make-asan clean
+          CXX=clang++ make ASAN=1 BUILD_DIR=build-make-clang-asan clean
+          CXX=clang++ make ASAN=1 BUILD_DIR=build-make-clang-asan test
+          CXX=clang++ make ASAN=1 BUILD_DIR=build-make-clang-asan clean
+
+  netns-e2e-selftest:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --cap-add=NET_ADMIN --security-opt seccomp=unconfined
+    steps:
+      - name: Install Arch Linux netns and E2E dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git \
+            gcc \
+            iproute2 \
+            nftables \
+            util-linux \
+            procps-ng \
+            python \
+            tcpdump
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check netns E2E harness prerequisites and run isolated unshare self-test
+        run: |
+          ./tests/e2e/run_e2e.sh --check-prereqs --self-test
+          ./tests/e2e/run_e2e.sh --self-test --verbose
+
+      - name: Run shell integration tests if present
+        run: |
+          if compgen -G "tests/integration/test_*.sh" >/dev/null; then
+            for script in tests/integration/test_*.sh; do
+              bash "$script"
+            done
+          else
+            echo "No tests/integration/test_*.sh scripts present yet."
+          fi

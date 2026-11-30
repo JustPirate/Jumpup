@@ -1,0 +1,102 @@
+# JumpUp External Dependencies Manifest
+
+**Target OS:** Arch Linux (`x86_64`)  
+**Verified Host Kernel:** `7.2.11-arch1-1` (`uname -a`)  
+**Language Standard:** C++20 (`-std=c++20`)  
+**Date Verified:** 2026-11-29
+
+> **Compliance Notice (`RULES.md` §2.7–2.8):** Every package name, exact version, and `Licenses` string below was queried directly from `pacman -Qi` (installed host packages), `pacman -Si` (Arch `extra` sync repository for packages absent on the build host), `pkg-config --modversion`, `ldd` (on `/usr/lib/libtorrent-rasterbar.so` and `/usr/lib/libnftables.so`), and installed headers (`/usr/include/libtorrent/version.hpp`, `/usr/include/libtorrent/**`, `/usr/include/nftables/libnftables.h`, `/usr/lib/cmake/LibtorrentRasterbar/LibtorrentRasterbarConfig.cmake`) on 2026-11-29. No versions or capabilities have been assumed or extrapolated.
+
+---
+
+## 1. Build & Test Dependencies
+
+| Arch Package | Host Status | Exact Observed Version | Minimum Version | Exact `pacman` `Licenses` | CMake / `pkg-config` | Rationale |
+|---|---|---|---|---|---|---|
+| `gcc` | Installed | `16.2.1+r23+gd564253eb6c8-1` | `13.0` | `GPL-3.0-or-later WITH GCC-exception-3.1  GFDL-1.3-or-later` | `CMAKE_CXX_COMPILER=g++` | Primary C++20 compiler (`g++`). |
+| `clang` | Installed | `23.1.5-1` | `17.0` | `Apache-2.0 WITH LLVM-exception` | `CMAKE_CXX_COMPILER=clang++` | Secondary C++20 compiler verified in CI and `Makefile` builds. |
+| `cmake` | Installed | `4.5.1-1` | `3.22` | `BSD-3-Clause  MIT` | `cmake`, `ctest` | Primary build system and CTest runner (`CMakeLists.txt`). |
+| `ninja` | Installed | `1.13.2-3` | `1.10` | `Apache-2.0` | `-G Ninja` | Fast CMake build generator. |
+| `make` | Installed | `4.4.1-3` | `4.3` | `GPL3` | `Makefile` | Fallback build driver when `cmake` is unavailable on host. |
+| `pkgconf` | Installed | `3.0.11-1` | `1.8` | `ISC` | `pkg-config` | Resolves `.pc` flags for `gtest`, `libmnl`, `libnftables`, `libnftnl`, and `libtorrent-rasterbar` fallback. |
+| `gtest` | Installed | `1.18.0-1` | `1.14` | `BSD-3-Clause` | `GTest::gtest_main` / `gtest_main` (`1.18.0`) | Unit testing framework for `jumpup_unit_tests` (`tests/unit/test_common.cpp`) and Phase 1+ suites. |
+
+---
+
+## 2. Core Runtime & Linux Networking Libraries
+
+| Arch Package | Host Status | Exact Observed Version | Minimum Version | Exact `pacman` `Licenses` | CMake / `pkg-config` | Rationale |
+|---|---|---|---|---|---|---|
+| `libmnl` | Installed | `1.0.5-2` | `1.0.5` | `LGPL2.1` | `PkgConfig::MNL` / `libmnl` (`1.0.5`) | Minimalistic Netlink C library used by `route_mgr` for `NETLINK_ROUTE` tables, routes, and `ip rule` programming. |
+| `nftables` | Installed | `1:1.1.7-3` | `1.0.9` | `GPL-2.0-only` | `PkgConfig::NFTABLES` / `libnftables` (`1.1.7`), `nft` CLI | Provides `libnftables` (`nft_ctx_*`, `/usr/include/nftables/libnftables.h` verified `GPL-2.0-only`) and `nft` CLI for `table inet jumpup_antileak` egress anti-leak rules. |
+| `libnftnl` | Installed | `1.3.2-1` | `1.2.6` | `GPL-2.0-or-later` | `PkgConfig::NFTNL` / `libnftnl` (`1.3.2`) | Low-level Netlink `nf_tables` library (`Requires.private: libmnl`). |
+| `libnetfilter_conntrack` | Installed | `1.1.1-1` | `1.0.9` | `GPL-2.0-or-later` | `libnetfilter_conntrack` (`1.1.1`) | Conntrack inspection and connection-mark diagnostics for PBR/anti-leak validation. |
+| `libnl` | Installed | `3.12.0-1` | `3.9.0` | `LGPL-2.1-only` | `libnl-3.0`, `libnl-route-3.0` (`3.12.0`) | Supplementary Netlink route/generic netlink support. |
+| `iproute2` | Installed | `7.3.0-1` | `6.7.0` | `GPL-2.0-or-later` | `ip`, `ss` CLI | Provides `ip rule`, `ip route`, and `ss -tinmp` for runtime and netns inspection. |
+| `util-linux` | Installed | `2.42.4-1` | `2.39` | `BSD-2-Clause  BSD-3-Clause  BSD-4-Clause-UC  GPL-2.0-only  GPL-2.0-or-later  GPL-3.0-or-later  ISC  LGPL-2.1-or-later  LicenseRef-PublicDomain` | `unshare` CLI | Provides `unshare -Urn` for isolated Linux network namespace integration testing. |
+
+---
+
+## 3. BitTorrent Engine Dependencies (Runtime & Build)
+
+| Arch Package | Host Status | Exact Observed Version | Minimum Version | Exact `pacman` `Licenses` | CMake / `pkg-config` | Rationale |
+|---|---|---|---|---|---|---|
+| `libtorrent-rasterbar` | Installed | `1:2.1.3-1` (`LIBTORRENT_VERSION "2.1.3.0"`, `LIBTORRENT_REVISION "93946d603"`) | `2.0.10` | `BSD-3-Clause` | `LibtorrentRasterbar::torrent-rasterbar` / `libtorrent-rasterbar` (`2.1.3`) | Core BitTorrent protocol, piece picker, BEP 3/29/52, DHT, and tracker engine (`/usr/include/libtorrent/version.hpp:25-26`). |
+| `boost` | Installed | `1.92.0-2` | `1.83` | `BSL-1.0` | `Boost::headers` (via `find_package(Boost)`) | Headers unconditionally required by `/usr/lib/cmake/LibtorrentRasterbar/LibtorrentRasterbarConfig.cmake` (`find_dependency(Boost)`) and `/usr/include/libtorrent/**` (`<boost/config.hpp>`, `<boost/version.hpp>`, `<boost/asio.hpp>`, `<boost/system/error_code.hpp>`, `<boost/intrusive/list.hpp>`, `<boost/pool/object_pool.hpp>`, `<boost/beast/core.hpp>`, `<boost/json.hpp>`, `<boost/multi_index_container.hpp>`, `<boost/container/map.hpp>`). |
+| `boost-libs` | Installed | `1.92.0-2` | `1.83` | `BSL-1.0` | Runtime shared libraries | Runtime Boost libraries linked by `libtorrent-rasterbar`. |
+| `openssl` | Installed | `4.1.0-1` | `3.0` | `Apache-2.0` | `OpenSSL::SSL` / `openssl` (`4.1.0`) | TLS/crypto support for `libtorrent-rasterbar` (`TORRENT_USE_OPENSSL`, HTTPS trackers). |
+| `zlib` | Installed | `1:1.4-1` | `1.2.13` | `Zlib` | `zlib` (`1.4`) | Compression support required by `libtorrent-rasterbar` / HTTP trackers. |
+
+### 3.1 Transitive Runtime Shared Libraries (`ldd`)
+
+Observed directly via `ldd /usr/lib/libtorrent-rasterbar.so /usr/lib/libnftables.so` (excluding glibc/GCC/C++ base runtime, OpenSSL, and zlib listed above):
+
+| Arch Package | Host Status | Exact Observed Version | Minimum Version | Exact `pacman` `Licenses` | Shared Libraries (`ldd`) | Rationale |
+|---|---|---|---|---|---|---|
+| `brotli` | Installed | `1.2.1-1` | `1.1.0` | `MIT` | `libbrotlienc.so.1`, `libbrotlidec.so.1`, `libbrotlicommon.so.1` | Transitive runtime dependency of `/usr/lib/libtorrent-rasterbar.so`. |
+| `zstd` | Installed | `1.6.0-1` | `1.5.0` | `BSD-3-Clause  GPL-2.0-only` | `libzstd.so.1` | Transitive runtime dependency of `/usr/lib/libtorrent-rasterbar.so`. |
+| `jansson` | Installed | `2.15.1-1` | `2.14` | `MIT` | `libjansson.so.4` | Transitive runtime JSON library of `/usr/lib/libnftables.so`. |
+| `gmp` | Installed | `6.3.0-3` | `6.3.0` | `GPL-2.0-or-later  LGPL-3.0-or-later` | `libgmp.so.10` | Transitive runtime multiprecision dependency of `/usr/lib/libnftables.so`. |
+
+> **CMake Gating Note:** `LibtorrentRasterbarConfig.cmake` calls `find_dependency(Boost)`. With `JUMPUP_ENABLE_ENGINE=ON` (default), `CMakeLists.txt` requires `Boost` (including valid `BOOST_INCLUDEDIR/boost/config.hpp` and `BOOST_INCLUDEDIR/boost/version.hpp` if `BOOST_INCLUDEDIR` is defined) and `LibtorrentRasterbar::torrent-rasterbar`, failing configure with a `FATAL_ERROR` mentioning `Boost` if missing. Configuring with `-DJUMPUP_ENABLE_ENGINE=OFF` disables engine targets and builds `jumpup_common` and `jumpup_unit_tests` cleanly without `boost`.
+
+---
+
+## 4. Test & Verification Diagnostic Tools (Phase 1+ & Test Plan)
+
+| Arch Package | Host Status | Exact Observed Version | Minimum Version | Exact `pacman` `Licenses` | Tool / Binary | Rationale |
+|---|---|---|---|---|---|---|
+| `procps-ng` | Installed | `4.0.7-1` | `4.0.0` | `GPL  LGPL` | `sysctl`, `ps` | Configures/verifies `net.ipv4.conf.<iface>.rp_filter=2` in netns E2E and runtime checks. |
+| `python` | Installed | `3.14.10-1` | `3.11` | `PSF-2.0` | `python3` | Runs JSON/YAML/socket assertions in `tests/e2e/` and CI validation. |
+| `tcpdump` | Installed | `4.99.7-2` | `4.99` | `BSD-3-Clause` | `tcpdump` | Packet-capture leak verification (`RULES.md` §3.12, `REAL_WORLD_TEST_PLAN.md` §2); `tests/e2e/run_e2e.sh` falls back to `e2e_af_packet_probe` when `tcpdump` is absent in minimal environments. |
+| `curl` | Installed | `8.23.0-2` | `8.0` | `curl` | `libcurl` (`8.23.0`) / `curl` CLI | HTTP/tracker diagnostics and API verification. |
+| `libmicrohttpd` | Installed | `1.0.11-1` | `1.0.0` | `LGPL-2.1-or-later` | `libmicrohttpd` (`1.0.11`) | Optional lightweight embedded HTTP library (`/usr/include/microhttpd.h`) alongside `Boost.Beast`. |
+| `wireshark-cli` | Not installed on host (`extra`) | `4.7.4-2` (`pacman -Si`) | `4.2` | `GPL-2.0-only` | `tshark` | Optional dissected BitTorrent/uTP/DNS leak verification (`RULES.md` §3.12). |
+| `sysstat` | Not installed on host (`extra`) | `12.8.0-1` (`pacman -Si`) | `12.7` | `GPL-2.0-only` | `pidstat` | Per-process CPU and RSS memory monitoring (`REAL_WORLD_TEST_PLAN.md` §2). |
+| `iperf3` | Not installed on host (`extra`) | `3.22.1-1` (`pacman -Si`) | `3.16` | `BSD-3-Clause` | `iperf3` | Optional baseline link sanity checks (never substituted for real BitTorrent swarms). |
+
+---
+
+## 5. License Vetting Notes (`RULES.md` §2.7)
+
+- **Copyleft Impact (`GPL-2.0-only` / `GPL-2.0-or-later`):**
+  - `nftables` (`libnftables`, verified in `/usr/include/nftables/libnftables.h`) is licensed under **`GPL-2.0-only`**, and `libnftnl` / `libnetfilter_conntrack` are licensed under **`GPL-2.0-or-later`** (with transitive `gmp` under `GPL-2.0-or-later  LGPL-3.0-or-later` and `zstd` under `BSD-3-Clause  GPL-2.0-only`).
+  - Any JumpUp binary or shared library that directly links against `libnftables` (`-lnftables`) or `libnftnl` (`-lnftnl`) must be distributed under a **GPL-2.0-compatible license** (e.g., `GPL-2.0-only` or `GPL-2.0-or-later`).
+  - If permissive licensing for the main binary is ever required in future phases, firewall management can alternatively be isolated behind an external GPL-2.0 helper process or `/usr/bin/nft` subprocess boundary.
+- **Permissive & Weak-Copyleft Libraries:**
+  - `libmnl` (`LGPL2.1`), `libnl` (`LGPL-2.1-only`), and `libmicrohttpd` (`LGPL-2.1-or-later`) permit dynamic linking without imposing GPL terms on the caller, provided LGPL requirements are respected.
+  - `libtorrent-rasterbar` (`BSD-3-Clause`), `gtest` (`BSD-3-Clause`), `boost`/`boost-libs` (`BSL-1.0`), `openssl` (`Apache-2.0`), `zlib` (`Zlib`), `brotli` (`MIT`), `jansson` (`MIT`), and `curl` (`curl`) are permissive licenses compatible with both permissive and GPL-2.0-only distributions.
+
+---
+
+## 6. Arch Linux Reproducible Installation Command
+
+For CI (`archlinux:latest`) and developer workstations:
+
+```bash
+pacman -Syu --noconfirm --needed \
+  git base-devel cmake ninja pkgconf gcc clang \
+  boost boost-libs libtorrent-rasterbar \
+  iproute2 nftables libmnl libnftnl libnetfilter_conntrack libnl \
+  openssl zlib gtest procps-ng python tcpdump wireshark-cli sysstat util-linux
+```
