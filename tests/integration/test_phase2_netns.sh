@@ -132,12 +132,12 @@ verify_zero_gpl_boost_linkage() {
     local bin="$1"
     local ldd_out nm_out
     ldd_out="$(ldd "$bin" 2>&1 || true)"
-    if printf '%s\n' "$ldd_out" | grep -qiE 'libnftables|libtorrent|libboost'; then
+    if grep -iE 'libnftables|libtorrent|libboost' <<<"$ldd_out" >/dev/null; then
         fail "Forbidden linkage in $bin:\n$ldd_out"
     fi
     if command -v nm >/dev/null 2>&1; then
         nm_out="$(nm -u "$bin" 2>/dev/null || true)"
-        if printf '%s\n' "$nm_out" | grep -qE 'nft_ctx_|nft_run_'; then
+        if grep -E 'nft_ctx_|nft_run_' <<<"$nm_out" >/dev/null; then
             fail "Forbidden nft_* undefined symbol in $bin"
         fi
     fi

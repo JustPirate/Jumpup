@@ -316,7 +316,9 @@ _t4_04() {
     e2e_full_wait_wan_state "$T4_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
 
     # Verify headless SPA JS syntax, R3 DOM controls, live WS DOM updates, and interactive DOM disable/enable
-    e2e_full_api_get "$T4_BASE_URL" "/" | grep -qiE "<html|<!doctype"
+    local ui_html
+    ui_html="$(e2e_full_api_get "$T4_BASE_URL" "/")"
+    grep -iE "<html|<!doctype" <<<"$ui_html" >/dev/null
     [[ "$(e2e_full_api_status_code POST "$T4_BASE_URL" "/api/v1/interfaces/nonexistent0/disable")" == "404" ]]
     e2e_full_run_spa_check --url "$T4_BASE_URL" --check-ws --test-controls --iface wan0 --ws-count 2 --verbose
     e2e_full_wait_wan_state "$T4_BASE_URL" wan0 "WARMUP|UP_HEALTHY|HEALTHY" 12

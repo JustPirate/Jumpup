@@ -81,6 +81,7 @@ test_T1_F01_01() {
     command -v ninja >/dev/null 2>&1 || { e2e_err "ninja not installed"; return 1; }
     [[ -f "$REPO_ROOT/CMakeLists.txt" ]] || { e2e_err "Missing CMakeLists.txt"; return 1; }
     local bdir="$E2E_TMP/t1_f01_01_build"
+    trap "e2e_cleanup_tmp_subdir $(printf '%q' "$bdir")" EXIT
     cmake -S "$REPO_ROOT" -B "$bdir" -G Ninja
     cmake --build "$bdir"
     local saved_bdir="$E2E_BUILD_DIR"
@@ -94,6 +95,7 @@ test_T1_F01_01() {
 test_T1_F01_02() {
     [[ -f "$REPO_ROOT/Makefile" ]] || { e2e_err "Missing Makefile fallback"; return 1; }
     local mdir="$E2E_TMP/t1_f01_02_make"
+    trap "e2e_cleanup_tmp_subdir $(printf '%q' "$mdir")" EXIT
     mkdir -p "$mdir"
     make -C "$REPO_ROOT" BUILD_DIR="$mdir"
     local found_rc
@@ -105,21 +107,20 @@ test_T1_F01_03() {
     local ldd_rc ldd_sp
     ldd_rc="$(ldd "$JUMPUP_ROUTE_CLI")"
     ldd_sp="$(ldd "$JUMPUP_STEER_PROBE")"
-    printf '%s\n' "$ldd_rc" | grep -q "libmnl"
-    printf '%s\n' "$ldd_rc" | grep -q "libnftables"
-    printf '%s\n' "$ldd_sp" | grep -q "libtorrent-rasterbar"
-    if printf '%s\n%s\n' "$ldd_rc" "$ldd_sp" | grep -q "not found"; then
+    grep "libmnl" <<<"$ldd_rc" >/dev/null
+    grep "libnftables" <<<"$ldd_rc" >/dev/null
+    grep "libtorrent-rasterbar" <<<"$ldd_sp" >/dev/null
+    if grep "not found" <<<"$ldd_rc" >/dev/null || grep "not found" <<<"$ldd_sp" >/dev/null; then
         e2e_err "Unresolved shared library in ldd output"
         return 1
     fi
 }
 
 test_T1_F01_04() {
-    local syms
-    syms="$(nm -D "$JUMPUP_STEER_SHIM")"
-    local sym
+    local syms sym
+    syms="$(nm -D --defined-only "$JUMPUP_STEER_SHIM" | awk '$2 == "T" { print $3 }')"
     for sym in connect bind setsockopt; do
-        printf '%s\n' "$syms" | grep -Eq "[[:space:]]T[[:space:]]+${sym}\$" || {
+        grep -Fx -- "$sym" <<<"$syms" >/dev/null || {
             e2e_err "Missing exported symbol '$sym' in $JUMPUP_STEER_SHIM"
             return 1
         }
@@ -130,6 +131,7 @@ test_T1_F01_05() {
     command -v clang++ >/dev/null 2>&1 || { e2e_err "clang++ not installed"; return 1; }
     command -v cmake >/dev/null 2>&1 || { e2e_err "cmake not installed"; return 1; }
     local bdir="$E2E_TMP/t1_f01_05_clang"
+    trap "e2e_cleanup_tmp_subdir $(printf '%q' "$bdir")" EXIT
     CXX=clang++ cmake -S "$REPO_ROOT" -B "$bdir" -G Ninja
     cmake --build "$bdir"
 }
@@ -723,7 +725,7 @@ t1.start(); t2.start(); t1.join(); t2.join()
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f09_01_p1.txt" "$E2E_TMP/t1_f09_01_p1.ready" "$stop_f"
     e2e_start_probe p2 wan2 "$E2E_TMP/t1_f09_01_p2.txt" "$E2E_TMP/t1_f09_01_p2.ready" "$stop_f"
 
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="198.51.100.10:19201=${m0}:wan0;198.51.100.11:19202=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.10:19201 --target 198.51.100.11:19202 --json >"$E2E_TMP/t1_f09_01_probe.json"
 
@@ -749,7 +751,7 @@ c, _ = s.accept(); time.sleep(1.5); c.close(); s.close()
 ' &
     e2e_ns_register_pid $!
     sleep 0.1
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="198.51.100.10:19203=${m0}:wan0" \
     "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.10:19203 --timeout-sec 3 >/dev/null &
     local cpid=$!
@@ -787,7 +789,7 @@ c, _ = s.accept(); c.sendall(b"MARK"); c.close(); s.close()
     local p1 p0
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f09_03_p0.txt" "$E2E_TMP/t1_f09_03_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f09_03_p1.txt" "$E2E_TMP/t1_f09_03_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_MODE="mark" \
     JUMPUP_STEER_POLICY="198.51.100.11:19204=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.11:19204 >/dev/null
@@ -816,7 +818,7 @@ c, _ = s.accept(); c.sendall(b"BIND"); c.close(); s.close()
     local p1 p0
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f09_04_p0.txt" "$E2E_TMP/t1_f09_04_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f09_04_p1.txt" "$E2E_TMP/t1_f09_04_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_MODE="bind" \
     JUMPUP_STEER_POLICY="198.51.100.11:19205=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.11:19205 >/dev/null
@@ -855,7 +857,7 @@ _t1_f09_05_inner() {
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f09_05_p1.txt" "$E2E_TMP/t1_f09_05_p1.ready" "$stop_f"
     e2e_start_probe p2 wan2 "$E2E_TMP/t1_f09_05_p2.txt" "$E2E_TMP/t1_f09_05_p2.ready" "$stop_f"
 
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="198.51.100.10:16881=${m0}:wan0;198.51.100.11:16882=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/test.torrent" --save-dir "$tdir/leech" \
         --listen 10.201.0.2:16890,10.202.0.2:16891 --enable-tcp 1 --enable-utp 0 --enable-dht 0 \
@@ -880,7 +882,7 @@ _t1_f10_01_inner() {
     m0="$(e2e_mark_for_iface wan0)"
     m1="$(e2e_mark_for_iface wan1)"
     local logf="$E2E_TMP/t1_f10_01_steer.log"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_LOG="$logf" \
     JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;10.202.0.2:6882=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode utp-client --listen 10.201.0.2:6881,10.202.0.2:6882 --target 198.51.100.10:19301 --timeout-sec 2 --json >"$E2E_TMP/t1_f10_01.json" || true
@@ -908,7 +910,7 @@ _t1_f10_02_inner() {
     local stop_f="$E2E_TMP/t1_f10_02.stop"
     local p0
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f10_02_p0.txt" "$E2E_TMP/t1_f10_02_p0.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="10.201.0.2:17890=${m0}:wan0;*=${m0}:wan0" \
     "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/utp.torrent" --save-dir "$tdir/leech" \
         --listen 10.201.0.2:17890 --enable-tcp 0 --enable-utp 1 --enable-dht 0 \
@@ -931,7 +933,7 @@ _t1_f10_03_inner() {
     local p0 p1
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f10_03_p0.txt" "$E2E_TMP/t1_f10_03_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f10_03_p1.txt" "$E2E_TMP/t1_f10_03_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;10.202.0.2:6882=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode utp-client --listen 10.201.0.2:6881,10.202.0.2:6882 \
         --target 198.51.100.10:19302 --target 198.51.100.11:19303 --timeout-sec 2 --json >"$E2E_TMP/t1_f10_03.json" || true
@@ -965,7 +967,7 @@ s.close()
     local stop_f="$E2E_TMP/t1_f10_04.stop"
     local p0
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f10_04_p0.txt" "$E2E_TMP/t1_f10_04_p0.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="10.201.0.2:19314=${m0}:wan0" \
     python3 -c '
 import socket
@@ -992,7 +994,7 @@ _t1_f10_05_inner() {
     local m0
     m0="$(e2e_mark_for_iface wan0)"
     local out
-    out="$(LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0" \
+    out="$(LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode utp-client --listen 10.201.0.2:6881 --target 198.51.100.10:19305 --timeout-sec 1 --json 2>&1 || true)"
     printf '%s\n' "$out" | grep -qiE 'utp|listen_interfaces|udp|bind'
 }
@@ -1022,7 +1024,7 @@ socketserver.TCPServer(("198.51.100.10", 18080), H).handle_request()
     local p0 p1
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f11_01_p0.txt" "$E2E_TMP/t1_f11_01_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f11_01_p1.txt" "$E2E_TMP/t1_f11_01_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="*=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="*=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tracker-dht --listen 10.201.0.2:6881 --tracker-url "http://198.51.100.10:18080/announce" --timeout-sec 3 --json >/dev/null || true
     e2e_stop_probes "$stop_f" "$p0" "$p1"
     e2e_assert_probe_positive "$E2E_TMP/t1_f11_01_p0.txt" ipv4_tcp
@@ -1052,7 +1054,7 @@ s.close()
     local p0 p1
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f11_02_p0.txt" "$E2E_TMP/t1_f11_02_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f11_02_p1.txt" "$E2E_TMP/t1_f11_02_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;*=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;*=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tracker-dht --listen 10.201.0.2:6881 --tracker-url "udp://198.51.100.10:18081/announce" --timeout-sec 2 --json >/dev/null || true
     e2e_stop_probes "$stop_f" "$p0" "$p1"
     e2e_assert_probe_positive "$E2E_TMP/t1_f11_02_p0.txt" ipv4_udp
@@ -1082,7 +1084,7 @@ s.close()
     local p0 p1
     e2e_start_probe p0 wan0 "$E2E_TMP/t1_f11_03_p0.txt" "$E2E_TMP/t1_f11_03_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t1_f11_03_p1.txt" "$E2E_TMP/t1_f11_03_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;*=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;*=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tracker-dht --listen 10.201.0.2:6881 --dht-node 198.51.100.10:16889 --enable-dht 1 --timeout-sec 2 --json >/dev/null || true
     e2e_stop_probes "$stop_f" "$p0" "$p1"
     e2e_assert_probe_positive "$E2E_TMP/t1_f11_03_p0.txt" ipv4_udp
@@ -1102,7 +1104,7 @@ _t1_f11_04_inner() {
     local stop_f="$E2E_TMP/t1_f11_04.stop"
     local p2
     e2e_start_probe p2 wan2 "$E2E_TMP/t1_f11_04_p2.txt" "$E2E_TMP/t1_f11_04_p2.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;*=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;*=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tracker-dht --listen 10.201.0.2:6881 --tracker-url "http://198.51.100.10:18082/announce" \
         --dht-node 198.51.100.10:16889 --enable-dht 1 --timeout-sec 2 --json >/dev/null || true
     e2e_stop_probes "$stop_f" "$p2"
@@ -1132,7 +1134,7 @@ socketserver.TCPServer(("198.51.100.10", 18083), H).handle_request()
 PY
     e2e_ns_register_pid $!
     sleep 0.1
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="*=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="*=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tracker-dht --listen 10.201.0.2:6881 --tracker-url "http://198.51.100.10:18083/announce" --timeout-sec 3 >/dev/null || true
     [[ -f "$peer_ip_log" ]] && grep -qx "10.201.0.2" "$peer_ip_log"
 }

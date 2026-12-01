@@ -84,6 +84,13 @@ e2e_outer_cleanup() {
     return "$rc"
 }
 
+e2e_cleanup_tmp_subdir() {
+    local dir="$1"
+    if [[ "${E2E_KEEP_TMP:-0}" != "1" && -n "$dir" && -d "$dir" ]]; then
+        rm -rf -- "$dir"
+    fi
+}
+
 e2e_ns_register_pid() {
     local pid="$1"
     if [[ -n "$pid" ]]; then

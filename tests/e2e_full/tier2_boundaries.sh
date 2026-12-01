@@ -1147,7 +1147,7 @@ _t2_f17_03() {
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
     sleep 1.0
     local ss_udp ss_tcp ss_mptcp
-    ss_udp="$(ss -unemp)"
+    ss_udp="$(ss -aunemp)"
     ss_tcp="$(ss -tnemp)"
     ss_mptcp="$(ss -tin)"
     python3 - "$m0" "$ss_udp" "$ss_tcp" "$ss_mptcp" <<'PY'
@@ -1155,7 +1155,7 @@ import re, sys
 m0 = int(sys.argv[1], 0)
 ss_udp, ss_tcp, ss_mptcp = sys.argv[2], sys.argv[3], sys.argv[4]
 udp_marks = {int(m.group(1), 0) for m in re.finditer(r'fwmark:(0x[0-9a-fA-F]+|\d+)', ss_udp)}
-assert m0 in udp_marks, f"Expected marked uTP/UDP socket {hex(m0)} in ss -unemp:\n{ss_udp}"
+assert m0 in udp_marks, f"Expected marked uTP/UDP socket {hex(m0)} in ss -aunemp:\n{ss_udp}"
 assert ":19050" not in ss_tcp, f"Expected zero TCP peer sockets to :19050 when enable_tcp=false:\n{ss_tcp}"
 assert "tcp-ulp-mptcp" not in ss_mptcp, f"Expected uTP transfer to bypass MPTCP:\n{ss_mptcp}"
 PY

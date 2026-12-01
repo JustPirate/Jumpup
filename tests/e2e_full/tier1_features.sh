@@ -699,19 +699,21 @@ PY
     cmake --build "$build_dir" --target jumpup_config jumpup_ui -j"$(nproc)"
 
     # 6. Verify zero libnftables linkage or nft_* undefined symbols in built artifacts.
-    local art_count=0 art
+    local art_count=0 art ldd_out nm_out
     while IFS= read -r -d '' art; do
         art_count=$((art_count + 1))
         if [[ "$art" == *.so* ]] || [[ -x "$art" && "$art" != *.a ]]; then
             if command -v ldd >/dev/null 2>&1; then
-                if ldd "$art" 2>/dev/null | grep -qi "libnftables"; then
+                ldd_out="$(ldd "$art" 2>/dev/null || true)"
+                if grep -i "libnftables" <<<"$ldd_out" >/dev/null; then
                     e2e_err "Unexpected libnftables linkage in $art"
                     return 1
                 fi
             fi
         fi
         if command -v nm >/dev/null 2>&1; then
-            if nm -u "$art" 2>/dev/null | grep -qE "nft_ctx_|nft_run_cmd"; then
+            nm_out="$(nm -u "$art" 2>/dev/null || true)"
+            if grep -E "nft_ctx_|nft_run_cmd" <<<"$nm_out" >/dev/null; then
                 e2e_err "Unexpected libnftables symbol reference in $art"
                 return 1
             fi
@@ -790,12 +792,12 @@ _t1_f12_03() {
     local m0 m1 ss_txt
     m0="$(e2e_mark_for_iface wan0)"
     m1="$(e2e_mark_for_iface wan1)"
-    ss_txt="$(ss -unemp)"
+    ss_txt="$(ss -aunemp)"
     python3 - "$ss_txt" "$m0" "$m1" <<'PY'
 import re, sys
 txt, m0, m1 = sys.argv[1], int(sys.argv[2], 0), int(sys.argv[3], 0)
 marks = {int(m.group(1), 0) for m in re.finditer(r'fwmark:(0x[0-9a-fA-F]+|\d+)', txt)}
-assert m0 in marks and m1 in marks, f"Expected both UDP marks {hex(m0)}, {hex(m1)} in ss -unemp:\n{txt}"
+assert m0 in marks and m1 in marks, f"Expected both UDP marks {hex(m0)}, {hex(m1)} in ss -aunemp:\n{txt}"
 PY
     e2e_full_stop_daemon "$d_pid"
 }
@@ -1388,7 +1390,7 @@ _t1_f14_02() {
 
     local ss_after
     ss_after="$(ss -tnemp)"
-    if printf '%s\n' "$ss_after" | grep -qE "(fwmark:${m0}|10\.201\.0\.2:.*:19050)"; then
+    if grep -E "(fwmark:${m0}|10\.201\.0\.2(%[^:[:space:]]+)?:.*:19050)" <<<"$ss_after" >/dev/null; then
         e2e_err "Expected 0 wan0 peer sockets after disable, got:\n$ss_after"
         return 1
     fi
@@ -1621,8 +1623,8 @@ _t1_f16_01() {
     local html
     html="$(e2e_full_api_get "$T1_BASE_URL" "/")"
     [[ -n "$html" ]]
-    printf '%s' "$html" | grep -qiE "<html|<!doctype"
-    printf '%s' "$html" | grep -q "/api/v1/"
+    grep -qiE "<html|<!doctype" <<<"$html" >/dev/null
+    grep -F "/api/v1/" <<<"$html" >/dev/null
     e2e_full_run_spa_check --url "$T1_BASE_URL" --verbose
     e2e_full_stop_daemon "$d_pid"
 }
@@ -1980,7 +1982,7 @@ PY
     local rules_j ep_j ss_udp m0 m1
     rules_j="$(ip -N -j rule show)"
     ep_j="$(ip -j mptcp endpoint show)"
-    ss_udp="$(ss -unemp)"
+    ss_udp="$(ss -aunemp)"
     m0="$(e2e_mark_for_iface wan0)"
     m1="$(e2e_mark_for_iface wan1)"
 
@@ -2023,9 +2025,9 @@ for i, ln in enumerate(lines):
         j += 1
     m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
     mark_val = int(m.group(1), 0) if m else None
-    if "10.201.0.2:" in ln and mark_val == m0:
+    if re.search(r'(?<!\d)10\.201\.0\.2(?:%[^:\s]+)?:\d+', ln) and mark_val == m0:
         found_w0 = True
-    if "10.202.0.2:" in ln and mark_val == m1:
+    if re.search(r'(?<!\d)10\.202\.0\.2(?:%[^:\s]+)?:\d+', ln) and mark_val == m1:
         found_w1 = True
 assert found_w0 and found_w1, (
     f"Expected per-WAN UDP listen_interfaces sockets on 10.201.0.2 ({hex(m0)}) and 10.202.0.2 ({hex(m1)}) "
@@ -2701,10 +2703,12 @@ _t1_f22_04() {
     e2e_full_start_daemon d_pid "$T1_CFG" 127.0.0.1 "$T1_UI_PORT" "$T1_LOG"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl" >/dev/null
-    local m0 ok=0 tries=0
+    local m0 ok=0 tries=0 ss_out ss_match
     m0="$(e2e_mark_for_iface wan0)"
     while (( tries < 40 )); do
-        if ss -tnemp | grep -A1 "10.201.0.2:" | grep -q "fwmark:${m0}"; then
+        ss_out="$(ss -tnemp 2>/dev/null || true)"
+        ss_match="$(grep -E -A1 '(^|[[:space:]])10\.201\.0\.2(%[^:[:space:]]+)?:' <<<"$ss_out" || true)"
+        if grep "fwmark:${m0}" <<<"$ss_match" >/dev/null; then
             ok=1; break
         fi
         sleep 0.15; tries=$((tries + 1))
@@ -2724,12 +2728,14 @@ _t1_f22_05() {
         --seed "[fd00:9999::10]:19050|${T1_WORK}/t.torrent|${T1_WORK}/seed1|262144"
     e2e_full_start_daemon d_pid "$T1_CFG" 127.0.0.1 "$T1_UI_PORT" "$T1_LOG"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
-    local resp tid m0 v6_seen=0 tries=0
+    local resp tid m0 v6_seen=0 tries=0 ss_out ss_match
     m0="$(e2e_mark_for_iface wan0)"
     resp="$(e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
     while (( tries < 40 )); do
-        if ss -6 -tnemp | grep -A1 "fd00:201::2" | grep -q "fwmark:${m0}"; then
+        ss_out="$(ss -6 -tnemp 2>/dev/null || true)"
+        ss_match="$(grep -A1 "fd00:201::2" <<<"$ss_out" || true)"
+        if grep "fwmark:${m0}" <<<"$ss_match" >/dev/null; then
             v6_seen=1; break
         fi
         sleep 0.15; tries=$((tries + 1))

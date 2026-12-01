@@ -23,6 +23,7 @@ TIER3_TESTS=(
 test_T3_01() {
     command -v cmake >/dev/null 2>&1 || { e2e_err "cmake missing"; return 1; }
     local bdir="$E2E_TMP/t3_01_build"
+    trap "e2e_cleanup_tmp_subdir $(printf '%q' "$bdir")" EXIT
     cmake -S "$REPO_ROOT" -B "$bdir" -G Ninja
     cmake --build "$bdir"
     ctest --test-dir "$bdir" --output-on-failure
@@ -126,7 +127,7 @@ t1.start(); t2.start(); t1.join(); t2.join()
     e2e_start_probe p0 wan0 "$E2E_TMP/t3_04_p0.txt" "$E2E_TMP/t3_04_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t3_04_p1.txt" "$E2E_TMP/t3_04_p1.ready" "$stop_f"
     e2e_start_probe p2 wan2 "$E2E_TMP/t3_04_p2.txt" "$E2E_TMP/t3_04_p2.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="198.51.100.10:20304=${m0}:wan0;198.51.100.11:20305=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.10:20304 --target 198.51.100.11:20305 >/dev/null
     e2e_stop_probes "$stop_f" "$p0" "$p1" "$p2"
@@ -159,9 +160,9 @@ c, _ = s.accept(); c.sendall(b"OK"); c.close(); s.close()
     local p0 p1
     e2e_start_probe p0 wan0 "$E2E_TMP/t3_05_p0.txt" "$E2E_TMP/t3_05_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t3_05_p1.txt" "$E2E_TMP/t3_05_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="198.51.100.10:20306=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="198.51.100.10:20306=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.10:20306 --timeout-sec 1 >/dev/null 2>&1 || true
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="198.51.100.11:20306=${m1}:wan1" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="198.51.100.11:20306=${m1}:wan1" \
         "$JUMPUP_STEER_PROBE" --mode tcp-client --target 198.51.100.11:20306 --timeout-sec 3 >/dev/null
     e2e_stop_probes "$stop_f" "$p0" "$p1"
     e2e_assert_probe_zero "$E2E_TMP/t3_05_p0.txt" total
@@ -193,7 +194,7 @@ _t3_06_inner() {
     local stop_f="$E2E_TMP/t3_06.stop"
     local p2
     e2e_start_probe p2 wan2 "$E2E_TMP/t3_06_p2.txt" "$E2E_TMP/t3_06_p2.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="10.201.0.2:6881=${m0}:wan0;10.202.0.2:6882=${m1}:wan1;*=${m0}:wan0" \
     "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/utp.torrent" --save-dir "$tdir/leech" \
         --listen 10.201.0.2:6881,10.202.0.2:6882 --enable-tcp 0 --enable-utp 1 --enable-dht 0 \
@@ -233,14 +234,14 @@ _t3_07_inner() {
     local p0 p1
     e2e_start_probe p0 wan0 "$E2E_TMP/t3_07_p0.txt" "$E2E_TMP/t3_07_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t3_07_p1.txt" "$E2E_TMP/t3_07_p1.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="198.51.100.10:20311=${m0}:wan0;10.201.0.2:6881=${m0}:wan0" \
     "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/mix.torrent" --save-dir "$tdir/leech1" \
         --listen 10.201.0.2:6881 --enable-tcp 1 --enable-utp 0 --enable-dht 0 \
         --target 198.51.100.10:20311 --timeout-sec 15 --json >"$tdir/l1.json" &
     local l1_pid=$!
     e2e_ns_register_pid "$l1_pid"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="10.202.0.2:6882=${m1}:wan1;*=${m1}:wan1" \
     "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/mix.torrent" --save-dir "$tdir/leech2" \
         --listen 10.202.0.2:6882 --enable-tcp 0 --enable-utp 1 --enable-dht 0 \
@@ -300,7 +301,7 @@ socketserver.TCPServer(("198.51.100.10", 20313), H).handle_request()
     e2e_start_probe p0 wan0 "$E2E_TMP/t3_08_p0.txt" "$E2E_TMP/t3_08_p0.ready" "$stop_f"
     e2e_start_probe p1 wan1 "$E2E_TMP/t3_08_p1.txt" "$E2E_TMP/t3_08_p1.ready" "$stop_f"
     e2e_start_probe p2 wan2 "$E2E_TMP/t3_08_p2.txt" "$E2E_TMP/t3_08_p2.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" \
     JUMPUP_STEER_POLICY="198.51.100.10:20313=${m0}:wan0;198.51.100.11:20314=${m1}:wan1;10.201.0.2:6881=${m0}:wan0" \
     "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/t.torrent" --save-dir "$tdir/l" \
         --listen 10.201.0.2:6881 --target 198.51.100.11:20314 --enable-tcp 1 --enable-utp 0 --timeout-sec 12 >/dev/null
@@ -402,11 +403,11 @@ _t3_12_inner() {
     [[ -f "$tdir/t.torrent" ]] || return 1
     i=0
     while ! e2e_peer_exec ss -tln | grep -q ":20317" && (( i < 50 )); do sleep 0.05; i=$((i+1)); done
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="198.51.100.11:20317=${m1}:wan1" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="198.51.100.11:20317=${m1}:wan1" \
         "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/t.torrent" --save-dir "$tdir/l_ok" \
         --listen 10.202.0.2:6882 --outgoing-interfaces "" --target 198.51.100.11:20317 --enable-tcp 1 --enable-utp 0 --timeout-sec 10 >/dev/null
     local bad_out
-    bad_out="$(LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="198.51.100.11:20317=${m1}:wan1" \
+    bad_out="$(LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="198.51.100.11:20317=${m1}:wan1" \
         "$JUMPUP_STEER_PROBE" --mode leecher --torrent "$tdir/t.torrent" --save-dir "$tdir/l_bad" \
         --listen 10.201.0.2:6881 --outgoing-interfaces wan0 --target 198.51.100.11:20317 --enable-tcp 1 --enable-utp 0 --timeout-sec 3 --json 2>&1 || true)"
     printf '%s\n' "$bad_out" | grep -qiE 'invalid_local_interface|peer_blocked|conflict|error'
@@ -443,7 +444,7 @@ _t3_14_inner() {
     local stop_f="$E2E_TMP/t3_14.stop"
     local p0
     e2e_start_probe p0 wan0 "$E2E_TMP/t3_14_p0.txt" "$E2E_TMP/t3_14_p0.ready" "$stop_f"
-    LD_PRELOAD="$JUMPUP_STEER_SHIM" JUMPUP_STEER_POLICY="*=${m0}:wan0" \
+    LD_LIBRARY_PATH="$(dirname -- "$JUMPUP_STEER_SHIM")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$(basename -- "$JUMPUP_STEER_SHIM")" JUMPUP_STEER_POLICY="*=${m0}:wan0" \
         "$JUMPUP_STEER_PROBE" --mode tracker-dht --listen 10.201.0.2:6881 --tracker-url "http://198.51.100.10:20318/announce" --timeout-sec 2 >/dev/null 2>&1 || true
     e2e_stop_probes "$stop_f" "$p0"
     e2e_assert_probe_zero "$E2E_TMP/t3_14_p0.txt" total
