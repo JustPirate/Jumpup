@@ -1,5 +1,7 @@
 STEER_POLICY_OBJ := $(BUILD_DIR_MK)/src/steer/policy.o
 STEER_POLICY_OBJ_PATH := $(BUILD_DIR_RAW)/src/steer/policy.o
+STEER_BRIDGE_OBJ := $(BUILD_DIR_MK)/src/steer/steer_policy_bridge.o
+STEER_BRIDGE_OBJ_PATH := $(BUILD_DIR_RAW)/src/steer/steer_policy_bridge.o
 STEER_CORE_LIB := $(BUILD_DIR_MK)/libjumpup_steer_core.a
 STEER_CORE_LIB_PATH := $(BUILD_DIR_RAW)/libjumpup_steer_core.a
 
@@ -12,23 +14,29 @@ STEER_PIC_TYPES_OBJ := $(BUILD_DIR_MK)/src/steer/pic_types.o
 STEER_PIC_TYPES_OBJ_PATH := $(BUILD_DIR_RAW)/src/steer/pic_types.o
 STEER_PIC_POLICY_OBJ := $(BUILD_DIR_MK)/src/steer/pic_policy.o
 STEER_PIC_POLICY_OBJ_PATH := $(BUILD_DIR_RAW)/src/steer/pic_policy.o
+STEER_PIC_BRIDGE_OBJ := $(BUILD_DIR_MK)/src/steer/pic_steer_policy_bridge.o
+STEER_PIC_BRIDGE_OBJ_PATH := $(BUILD_DIR_RAW)/src/steer/pic_steer_policy_bridge.o
 STEER_PIC_SHIM_OBJ := $(BUILD_DIR_MK)/src/steer/pic_shim.o
 STEER_PIC_SHIM_OBJ_PATH := $(BUILD_DIR_RAW)/src/steer/pic_shim.o
 STEER_SHIM := $(BUILD_DIR_MK)/libjumpup_steer.so
 
-UNIT_TEST_SRCS += tests/unit/test_steer.cpp
+UNIT_TEST_SRCS += tests/unit/test_steer.cpp tests/unit/test_steer_bridge.cpp
 UNIT_TEST_DEPS += $(STEER_CORE_LIB) $(STEER_PROBE_COMMON_LIB)
 UNIT_TEST_DEP_PATHS += "$(STEER_CORE_LIB_PATH)" "$(STEER_PROBE_COMMON_LIB_PATH)"
-UNIT_TEST_LIBS += "$(COMMON_LIB_PATH)"
+UNIT_TEST_LIBS += "$(COMMON_LIB_PATH)" -ldl
 EXTRA_TARGETS += $(STEER_SHIM)
 
 $(STEER_POLICY_OBJ): src/steer/policy.cpp include/jumpup/steer/policy.hpp include/jumpup/common/types.hpp
 	@mkdir -p "$$(dirname "$@")"
 	$(CXX) $(CPPFLAGS) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_COMPILE_FLAGS) -c "$<" -o "$@"
 
-$(STEER_CORE_LIB): $(STEER_POLICY_OBJ)
+$(STEER_BRIDGE_OBJ): src/steer/steer_policy_bridge.cpp include/jumpup/steer/steer_policy_bridge.hpp include/jumpup/steer/policy.hpp include/jumpup/common/types.hpp
 	@mkdir -p "$$(dirname "$@")"
-	$(AR) rcs "$@" "$(STEER_POLICY_OBJ_PATH)"
+	$(CXX) $(CPPFLAGS) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_COMPILE_FLAGS) -c "$<" -o "$@"
+
+$(STEER_CORE_LIB): $(STEER_POLICY_OBJ) $(STEER_BRIDGE_OBJ)
+	@mkdir -p "$$(dirname "$@")"
+	$(AR) rcs "$@" "$(STEER_POLICY_OBJ_PATH)" "$(STEER_BRIDGE_OBJ_PATH)"
 
 $(STEER_PROBE_CLI_OBJ): src/tools/jumpup_steer_probe_cli.cpp src/tools/jumpup_steer_probe_types.hpp include/jumpup/common/types.hpp
 	@mkdir -p "$$(dirname "$@")"
@@ -46,16 +54,21 @@ $(STEER_PIC_POLICY_OBJ): src/steer/policy.cpp include/jumpup/steer/policy.hpp in
 	@mkdir -p "$$(dirname "$@")"
 	$(CXX) $(CPPFLAGS) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_COMPILE_FLAGS) -fPIC -fvisibility=hidden -c "$<" -o "$@"
 
-$(STEER_PIC_SHIM_OBJ): src/steer/shim.cpp include/jumpup/steer/policy.hpp include/jumpup/common/types.hpp
+$(STEER_PIC_BRIDGE_OBJ): src/steer/steer_policy_bridge.cpp include/jumpup/steer/steer_policy_bridge.hpp include/jumpup/steer/policy.hpp include/jumpup/common/types.hpp
 	@mkdir -p "$$(dirname "$@")"
 	$(CXX) $(CPPFLAGS) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_COMPILE_FLAGS) -fPIC -fvisibility=hidden -c "$<" -o "$@"
 
-$(STEER_SHIM): $(STEER_PIC_TYPES_OBJ) $(STEER_PIC_POLICY_OBJ) $(STEER_PIC_SHIM_OBJ)
+$(STEER_PIC_SHIM_OBJ): src/steer/shim.cpp include/jumpup/steer/policy.hpp include/jumpup/steer/steer_policy_bridge.hpp include/jumpup/common/types.hpp
 	@mkdir -p "$$(dirname "$@")"
-	$(CXX) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_LINK_FLAGS) $(LDFLAGS) -shared "$(STEER_PIC_TYPES_OBJ_PATH)" "$(STEER_PIC_POLICY_OBJ_PATH)" "$(STEER_PIC_SHIM_OBJ_PATH)" -ldl -Wl,--exclude-libs,ALL -o "$@"
+	$(CXX) $(CPPFLAGS) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_COMPILE_FLAGS) -fPIC -fvisibility=hidden -c "$<" -o "$@"
+
+$(STEER_SHIM): $(STEER_PIC_TYPES_OBJ) $(STEER_PIC_POLICY_OBJ) $(STEER_PIC_BRIDGE_OBJ) $(STEER_PIC_SHIM_OBJ)
+	@mkdir -p "$$(dirname "$@")"
+	$(CXX) $(WARN_CXXFLAGS) $(CXXFLAGS) $(SANITIZER_LINK_FLAGS) $(LDFLAGS) -shared "$(STEER_PIC_TYPES_OBJ_PATH)" "$(STEER_PIC_POLICY_OBJ_PATH)" "$(STEER_PIC_BRIDGE_OBJ_PATH)" "$(STEER_PIC_SHIM_OBJ_PATH)" -ldl -Wl,--exclude-libs,ALL -o "$@"
 
 $(BUILD_DIR_MK)/tests/unit/test_steer.o: CPPFLAGS += -Isrc/tools
 $(BUILD_DIR_MK)/tests/unit/test_steer.o: include/jumpup/steer/policy.hpp src/tools/jumpup_steer_probe_types.hpp
+$(BUILD_DIR_MK)/tests/unit/test_steer_bridge.o: include/jumpup/steer/steer_policy_bridge.hpp include/jumpup/steer/policy.hpp
 
 STEER_HAVE_BOOST := $(wildcard /usr/include/boost/config.hpp)
 STEER_HAVE_LT := $(shell $(PKG_CONFIG) --exists libtorrent-rasterbar 2>/dev/null && echo 1)

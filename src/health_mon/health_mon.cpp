@@ -332,6 +332,9 @@ void HealthMonitor::on_interfaces_updated(
 
             if (!policy.enabled) {
                 if (track.health.state != common::WanState::DISABLED_BY_USER) {
+                    if (common::is_active_wan_state(track.health.state)) {
+                        track.has_had_outage = true;
+                    }
                     track.health.consecutive_successes = 0;
                     track.health.consecutive_failures = 0;
                     track.health.consecutive_degraded = 0;
@@ -380,6 +383,7 @@ void HealthMonitor::on_interfaces_updated(
 }
 
 common::Result<void> HealthMonitor::probe_once() {
+    std::lock_guard<std::mutex> probe_lock(probe_mutex_);
     if (!transport_) {
         return common::Result<void>::err(
             std::errc::invalid_argument,
@@ -770,6 +774,9 @@ void HealthMonitor::handle_config_event(const config::ConfigChangeEvent& ev) {
 
             if (!next_policy.enabled &&
                 track.health.state != common::WanState::DISABLED_BY_USER) {
+                if (common::is_active_wan_state(track.health.state)) {
+                    track.has_had_outage = true;
+                }
                 track.health.consecutive_successes = 0;
                 track.health.consecutive_failures = 0;
                 track.health.consecutive_degraded = 0;
@@ -794,8 +801,12 @@ void HealthMonitor::handle_config_event(const config::ConfigChangeEvent& ev) {
 }
 
 void HealthMonitor::probe_loop() {
+    bool first_iter = true;
     while (!stop_requested_.load(std::memory_order_acquire)) {
-        (void)probe_once();
+        if (!first_iter || options_.run_initial_probe_on_start) {
+            (void)probe_once();
+        }
+        first_iter = false;
 
         uint32_t interval_ms = 2000;
         {

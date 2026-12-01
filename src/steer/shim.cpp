@@ -1,6 +1,8 @@
 #include "jumpup/steer/policy.hpp"
+#include "jumpup/steer/steer_policy_bridge.hpp"
 
 #include <arpa/inet.h>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -11,21 +13,37 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace {
 
 using ConnectFn = int (*)(int, const struct sockaddr*, socklen_t);
 using BindFn = int (*)(int, const struct sockaddr*, socklen_t);
 using SetsockoptFn = int (*)(int, int, int, const void*, socklen_t);
+using CloseFn = int (*)(int);
 
 pthread_once_t g_resolve_once = PTHREAD_ONCE_INIT;
 ConnectFn g_real_connect = nullptr;
 BindFn g_real_bind = nullptr;
 SetsockoptFn g_real_setsockopt = nullptr;
+CloseFn g_real_close = nullptr;
+
+std::shared_mutex g_bridge_mu;
+std::atomic<JumpUpSteerCallbackFn> g_bridge_fn{nullptr};
+void* g_bridge_user_data = nullptr;
+
+constexpr int kTrackedFdLimit = 65536;
+std::atomic<uint8_t> g_steered_fds[kTrackedFdLimit]{};
+std::atomic<uint32_t> g_fd_gen[kTrackedFdLimit]{};
+
+std::mutex g_high_fd_mu;
+std::unordered_map<int, uint64_t> g_high_fd_keys;
+std::atomic<uint64_t> g_high_fd_seq{1ull};
 
 thread_local int g_hook_depth = 0;
 
@@ -40,6 +58,53 @@ void resolve_real_symbols() noexcept {
     g_real_connect = reinterpret_cast<ConnectFn>(::dlsym(RTLD_NEXT, "connect"));
     g_real_bind = reinterpret_cast<BindFn>(::dlsym(RTLD_NEXT, "bind"));
     g_real_setsockopt = reinterpret_cast<SetsockoptFn>(::dlsym(RTLD_NEXT, "setsockopt"));
+    g_real_close = reinterpret_cast<CloseFn>(::dlsym(RTLD_NEXT, "close"));
+}
+
+uint64_t current_sockfd_key(int fd) noexcept {
+    if (fd >= 0 && fd < kTrackedFdLimit) {
+        const uint64_t gen =
+            static_cast<uint64_t>(g_fd_gen[fd].load(std::memory_order_acquire)) + 1ull;
+        return (gen << 32) | static_cast<uint64_t>(static_cast<uint32_t>(fd));
+    }
+    if (fd >= kTrackedFdLimit) {
+        std::lock_guard<std::mutex> lk(g_high_fd_mu);
+        if (const auto it = g_high_fd_keys.find(fd); it != g_high_fd_keys.end()) {
+            return it->second;
+        }
+        const uint64_t seq = g_high_fd_seq.fetch_add(1ull, std::memory_order_relaxed);
+        const uint64_t key = (seq << 32) | static_cast<uint64_t>(static_cast<uint32_t>(fd));
+        g_high_fd_keys.emplace(fd, key);
+        return key;
+    }
+    return 0u;
+}
+
+void mark_fd_steered(int fd) noexcept {
+    if (fd >= 0 && fd < kTrackedFdLimit) {
+        g_steered_fds[fd].store(1u, std::memory_order_release);
+    }
+}
+
+uint64_t take_closed_steered_key(int fd) noexcept {
+    if (fd >= 0 && fd < kTrackedFdLimit) {
+        if (g_steered_fds[fd].load(std::memory_order_acquire) != 0u &&
+            g_steered_fds[fd].exchange(0u, std::memory_order_acq_rel) != 0u) {
+            const uint64_t gen =
+                static_cast<uint64_t>(g_fd_gen[fd].fetch_add(1u, std::memory_order_acq_rel)) + 1ull;
+            return (gen << 32) | static_cast<uint64_t>(static_cast<uint32_t>(fd));
+        }
+        return 0u;
+    }
+    if (fd >= kTrackedFdLimit) {
+        std::lock_guard<std::mutex> lk(g_high_fd_mu);
+        if (const auto it = g_high_fd_keys.find(fd); it != g_high_fd_keys.end()) {
+            const uint64_t key = it->second;
+            g_high_fd_keys.erase(it);
+            return key;
+        }
+    }
+    return 0u;
 }
 
 void write_all_fd(int fd, std::string_view msg) noexcept {
@@ -158,15 +223,18 @@ bool apply_steering_options(int sockfd,
     }
 
     bool do_mark = (cfg.mode == jumpup::steer::SteerMode::Mark ||
-                    cfg.mode == jumpup::steer::SteerMode::Both);
+                    cfg.mode == jumpup::steer::SteerMode::Both) &&
+                   decision.mark != 0u;
     bool do_bind = (cfg.mode == jumpup::steer::SteerMode::Bind ||
-                    cfg.mode == jumpup::steer::SteerMode::Both);
+                    cfg.mode == jumpup::steer::SteerMode::Both) &&
+                   !decision.iface.empty();
 
     if (do_mark) {
         const uint32_t mark = decision.mark;
         if (g_real_setsockopt(sockfd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark)) != 0) {
             const int saved_errno = errno;
-            if ((saved_errno == EPERM || saved_errno == EACCES) && cfg.allow_unpriv_fallback) {
+            if ((saved_errno == EPERM || saved_errno == EACCES) &&
+                cfg.allow_unpriv_fallback && !decision.iface.empty()) {
                 char msg[256]{};
                 std::snprintf(msg,
                               sizeof(msg),
@@ -230,9 +298,244 @@ bool apply_steering_options(int sockfd,
     return true;
 }
 
+bool is_v4_mapped(const uint8_t bytes[16]) noexcept {
+    for (int i = 0; i < 10; ++i) {
+        if (bytes[i] != 0u) {
+            return false;
+        }
+    }
+    return bytes[10] == 0xFFu && bytes[11] == 0xFFu;
+}
+
+uint8_t detect_socket_protocol(int sockfd) noexcept {
+#ifdef SO_PROTOCOL
+    int proto = 0;
+    socklen_t len = static_cast<socklen_t>(sizeof(proto));
+    if (::getsockopt(sockfd, SOL_SOCKET, SO_PROTOCOL, &proto, &len) == 0) {
+        if (proto == IPPROTO_TCP) {
+            return 1u;
+        }
+        if (proto == IPPROTO_UDP) {
+            return 2u;
+        }
+        if (proto == 262) {  // IPPROTO_MPTCP
+            return 3u;
+        }
+    }
+#endif
+    int stype = 0;
+    socklen_t slen = static_cast<socklen_t>(sizeof(stype));
+    if (::getsockopt(sockfd, SOL_SOCKET, SO_TYPE, &stype, &slen) == 0) {
+        if (stype == SOCK_STREAM) {
+            return 1u;
+        }
+        if (stype == SOCK_DGRAM) {
+            return 2u;
+        }
+    }
+    return 0u;
+}
+
+bool build_c_request(int sockfd,
+                     const struct sockaddr* addr,
+                     socklen_t addrlen,
+                     uint8_t hook,
+                     JumpUpSteerCRequest& out,
+                     bool& is_special_bypass) noexcept {
+    is_special_bypass = false;
+    if (addr == nullptr || addrlen < static_cast<socklen_t>(sizeof(sa_family_t))) {
+        return false;
+    }
+
+    std::memset(&out, 0, sizeof(out));
+    out.hook = hook;
+
+    if (addr->sa_family == AF_INET) {
+        if (addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in))) {
+            return false;
+        }
+        struct sockaddr_in sin {};
+        std::memcpy(&sin, addr, sizeof(sin));
+        out.family = 1u;
+        out.port = ntohs(sin.sin_port);
+        std::memcpy(out.addr_bytes, &sin.sin_addr, 4);
+
+        const bool is_lo = (out.addr_bytes[0] == 127u);
+        const bool is_unspec = (out.addr_bytes[0] == 0u && out.addr_bytes[1] == 0u &&
+                                out.addr_bytes[2] == 0u && out.addr_bytes[3] == 0u);
+        if (is_lo || is_unspec) {
+            is_special_bypass = true;
+        }
+        out.protocol = detect_socket_protocol(sockfd);
+        return true;
+    }
+
+    if (addr->sa_family == AF_INET6) {
+        if (addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in6))) {
+            return false;
+        }
+        struct sockaddr_in6 sin6 {};
+        std::memcpy(&sin6, addr, sizeof(sin6));
+        uint8_t raw6[16]{};
+        std::memcpy(raw6, &sin6.sin6_addr, 16);
+        out.port = ntohs(sin6.sin6_port);
+
+        if (is_v4_mapped(raw6)) {
+            out.family = 1u;
+            std::memcpy(out.addr_bytes, raw6 + 12, 4);
+            const bool is_lo = (out.addr_bytes[0] == 127u);
+            const bool is_unspec = (out.addr_bytes[0] == 0u && out.addr_bytes[1] == 0u &&
+                                    out.addr_bytes[2] == 0u && out.addr_bytes[3] == 0u);
+            if (is_lo || is_unspec) {
+                is_special_bypass = true;
+            }
+        } else {
+            out.family = 2u;
+            std::memcpy(out.addr_bytes, raw6, 16);
+            bool all_zero = true;
+            for (int i = 0; i < 15; ++i) {
+                if (raw6[i] != 0u) {
+                    all_zero = false;
+                    break;
+                }
+            }
+            const bool is_lo = (all_zero && raw6[15] == 1u);
+            const bool is_unspec = (all_zero && raw6[15] == 0u);
+            if (is_lo || is_unspec) {
+                is_special_bypass = true;
+            }
+        }
+        out.protocol = detect_socket_protocol(sockfd);
+        return true;
+    }
+
+    return false;
+}
+
+bool socket_is_pre_marked_or_bound(int sockfd) noexcept {
+    uint32_t existing_mark = 0;
+    socklen_t mark_len = static_cast<socklen_t>(sizeof(existing_mark));
+    if (::getsockopt(sockfd, SOL_SOCKET, SO_MARK, &existing_mark, &mark_len) == 0 &&
+        existing_mark != 0u) {
+        return true;
+    }
+
+    char bound_dev[IFNAMSIZ]{};
+    socklen_t dev_len = static_cast<socklen_t>(sizeof(bound_dev));
+    if (::getsockopt(sockfd, SOL_SOCKET, SO_BINDTODEVICE, bound_dev, &dev_len) == 0 &&
+        dev_len > 0 && ::strnlen(bound_dev, static_cast<std::size_t>(dev_len)) > 0u) {
+        return true;
+    }
+    return false;
+}
+
+bool socket_has_explicit_local_bind(int sockfd) noexcept {
+    struct sockaddr_storage ss {};
+    socklen_t len = static_cast<socklen_t>(sizeof(ss));
+    if (::getsockname(sockfd, reinterpret_cast<struct sockaddr*>(&ss), &len) != 0) {
+        return false;
+    }
+    if (ss.ss_family == AF_INET && len >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) {
+        const auto* sin = reinterpret_cast<const struct sockaddr_in*>(&ss);
+        return sin->sin_port != 0 || sin->sin_addr.s_addr != htonl(INADDR_ANY);
+    }
+    if (ss.ss_family == AF_INET6 && len >= static_cast<socklen_t>(sizeof(struct sockaddr_in6))) {
+        const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(&ss);
+        return sin6->sin6_port != 0 || !IN6_IS_ADDR_UNSPECIFIED(&sin6->sin6_addr);
+    }
+    return false;
+}
+
+bool bind_source_ip_before_connect(int sockfd,
+                                   sa_family_t target_family,
+                                   const char* bind_ip) noexcept {
+    if (bind_ip == nullptr || bind_ip[0] == '\0') {
+        return true;
+    }
+    if (g_real_bind == nullptr) {
+        errno = ENOSYS;
+        return false;
+    }
+    if (socket_has_explicit_local_bind(sockfd)) {
+        return true;
+    }
+
+    if (target_family == AF_INET) {
+        struct sockaddr_in sin {};
+        sin.sin_family = AF_INET;
+        sin.sin_port = 0;
+        if (::inet_pton(AF_INET, bind_ip, &sin.sin_addr) != 1) {
+            errno = EINVAL;
+            return false;
+        }
+        return g_real_bind(sockfd,
+                           reinterpret_cast<const struct sockaddr*>(&sin),
+                           static_cast<socklen_t>(sizeof(sin))) == 0;
+    }
+
+    if (target_family == AF_INET6) {
+        struct sockaddr_in6 sin6 {};
+        sin6.sin6_family = AF_INET6;
+        sin6.sin6_port = 0;
+        if (::inet_pton(AF_INET6, bind_ip, &sin6.sin6_addr) != 1) {
+            struct in_addr v4 {};
+            if (::inet_pton(AF_INET, bind_ip, &v4) != 1) {
+                errno = EINVAL;
+                return false;
+            }
+            std::memset(&sin6.sin6_addr, 0, sizeof(sin6.sin6_addr));
+            sin6.sin6_addr.s6_addr[10] = 0xFFu;
+            sin6.sin6_addr.s6_addr[11] = 0xFFu;
+            std::memcpy(&sin6.sin6_addr.s6_addr[12], &v4, 4);
+        }
+        return g_real_bind(sockfd,
+                           reinterpret_cast<const struct sockaddr*>(&sin6),
+                           static_cast<socklen_t>(sizeof(sin6))) == 0;
+    }
+
+    return true;
+}
+
+jumpup::steer::SteerConfig config_from_c_decision(const JumpUpSteerCDecision& cdec) {
+    jumpup::steer::SteerConfig cfg{};
+    cfg.disabled = false;
+    switch (cdec.mode) {
+        case 0u:
+            cfg.mode = jumpup::steer::SteerMode::Mark;
+            break;
+        case 1u:
+            cfg.mode = jumpup::steer::SteerMode::Bind;
+            break;
+        default:
+            cfg.mode = jumpup::steer::SteerMode::Both;
+            break;
+    }
+    cfg.allow_unpriv_fallback = (cdec.allow_unpriv_fallback != 0u);
+    const char* log_env = std::getenv("JUMPUP_STEER_LOG");
+    if (log_env != nullptr) {
+        cfg.log_path = log_env;
+    }
+    return cfg;
+}
+
 }  // namespace
 
 extern "C" {
+
+__attribute__((visibility("default")))
+void jumpup_steer_bridge_set_callback(JumpUpSteerCallbackFn fn,
+                                      void* user_data) noexcept {
+    std::unique_lock<std::shared_mutex> lk(g_bridge_mu);
+    g_bridge_user_data = user_data;
+    g_bridge_fn.store(fn, std::memory_order_release);
+}
+
+__attribute__((visibility("default")))
+void jumpup_steer_bridge_clear_callback() noexcept {
+    std::unique_lock<std::shared_mutex> lk(g_bridge_mu);
+    g_bridge_fn.store(nullptr, std::memory_order_release);
+    g_bridge_user_data = nullptr;
+}
 
 __attribute__((visibility("default")))
 int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
@@ -249,6 +552,64 @@ int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
     }
 
     const int entry_errno = errno;
+
+    if (g_bridge_fn.load(std::memory_order_acquire) != nullptr) {
+        bool handled_by_bridge = false;
+        JumpUpSteerCDecision cdec{};
+        {
+            std::shared_lock<std::shared_mutex> lk(g_bridge_mu);
+            const auto fn = g_bridge_fn.load(std::memory_order_acquire);
+            void* ud = g_bridge_user_data;
+            if (fn != nullptr) {
+                handled_by_bridge = true;
+                JumpUpSteerCRequest creq{};
+                bool is_special_bypass = false;
+                if (!build_c_request(sockfd, addr, addrlen, 0u, creq, is_special_bypass) ||
+                    is_special_bypass || socket_is_pre_marked_or_bound(sockfd)) {
+                    lk.unlock();
+                    errno = entry_errno;
+                    return g_real_connect(sockfd, addr, addrlen);
+                }
+                creq.sockfd_key = current_sockfd_key(sockfd);
+                fn(ud, &creq, &cdec);
+                if (cdec.allow != 0u && cdec.bypass == 0u) {
+                    mark_fd_steered(sockfd);
+                } else if (sockfd >= kTrackedFdLimit) {
+                    (void)take_closed_steered_key(sockfd);
+                }
+            }
+        }
+
+        if (handled_by_bridge) {
+            if (cdec.allow == 0u) {
+                errno = (cdec.deny_errno != 0) ? cdec.deny_errno : ENETUNREACH;
+                return -1;
+            }
+            if (cdec.bypass != 0u) {
+                errno = entry_errno;
+                return g_real_connect(sockfd, addr, addrlen);
+            }
+
+            const auto cfg = config_from_c_decision(cdec);
+            const std::size_t iface_len = ::strnlen(cdec.iface, sizeof(cdec.iface));
+            jumpup::steer::SteerDecision dec{
+                cdec.mark,
+                std::string(cdec.iface, iface_len),
+                jumpup::steer::MatchKind::Wildcard,
+            };
+
+            if (!apply_steering_options(sockfd, cfg, dec, "connect", addr, addrlen)) {
+                return -1;
+            }
+            if (!bind_source_ip_before_connect(sockfd, addr->sa_family, cdec.bind_ip)) {
+                return -1;
+            }
+
+            errno = entry_errno;
+            return g_real_connect(sockfd, addr, addrlen);
+        }
+    }
+
     const auto cfg = jumpup::steer::load_steer_config_from_env();
     if (cfg.disabled) {
         errno = entry_errno;
@@ -306,6 +667,52 @@ int bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen) noexcept {
     }
 
     const int entry_errno = errno;
+
+    if (g_bridge_fn.load(std::memory_order_acquire) != nullptr) {
+        bool handled_by_bridge = false;
+        JumpUpSteerCDecision cdec{};
+        {
+            std::shared_lock<std::shared_mutex> lk(g_bridge_mu);
+            const auto fn = g_bridge_fn.load(std::memory_order_acquire);
+            void* ud = g_bridge_user_data;
+            if (fn != nullptr) {
+                handled_by_bridge = true;
+                JumpUpSteerCRequest creq{};
+                bool is_special_bypass = false;
+                if (!build_c_request(sockfd, addr, addrlen, 1u, creq, is_special_bypass) ||
+                    is_special_bypass || socket_is_pre_marked_or_bound(sockfd)) {
+                    lk.unlock();
+                    errno = entry_errno;
+                    return g_real_bind(sockfd, addr, addrlen);
+                }
+                fn(ud, &creq, &cdec);
+            }
+        }
+
+        if (handled_by_bridge) {
+            if (cdec.allow == 0u) {
+                errno = (cdec.deny_errno != 0) ? cdec.deny_errno : ENETUNREACH;
+                return -1;
+            }
+            if (cdec.bypass == 0u &&
+                (cdec.mark != 0u || cdec.iface[0] != '\0')) {
+                const auto cfg = config_from_c_decision(cdec);
+                const std::size_t iface_len = ::strnlen(cdec.iface, sizeof(cdec.iface));
+                jumpup::steer::SteerDecision dec{
+                    cdec.mark,
+                    std::string(cdec.iface, iface_len),
+                    jumpup::steer::MatchKind::Wildcard,
+                };
+                if (!apply_steering_options(sockfd, cfg, dec, "bind", addr, addrlen)) {
+                    return -1;
+                }
+            }
+
+            errno = entry_errno;
+            return g_real_bind(sockfd, addr, addrlen);
+        }
+    }
+
     const auto cfg = jumpup::steer::load_steer_config_from_env();
     if (cfg.disabled) {
         errno = entry_errno;
@@ -371,6 +778,39 @@ int setsockopt(int sockfd, int level, int optname, const void* optval, socklen_t
 
     errno = call_errno;
     return rc;
+}
+
+__attribute__((visibility("default")))
+int close(int fd) {
+    ::pthread_once(&g_resolve_once, resolve_real_symbols);
+    HookDepthGuard guard;
+
+    if (g_real_close == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+
+    if (g_hook_depth > 1 || fd < 0) {
+        return g_real_close(fd);
+    }
+
+    const int entry_errno = errno;
+    const uint64_t close_key = take_closed_steered_key(fd);
+    if (close_key != 0u && g_bridge_fn.load(std::memory_order_acquire) != nullptr) {
+        std::shared_lock<std::shared_mutex> lk(g_bridge_mu);
+        const auto fn = g_bridge_fn.load(std::memory_order_acquire);
+        void* ud = g_bridge_user_data;
+        if (fn != nullptr) {
+            JumpUpSteerCRequest creq{};
+            creq.hook = 2u;  // HookKind::Close
+            creq.sockfd_key = close_key;
+            JumpUpSteerCDecision cdec{};
+            fn(ud, &creq, &cdec);
+        }
+    }
+
+    errno = entry_errno;
+    return g_real_close(fd);
 }
 
 }  // extern "C"

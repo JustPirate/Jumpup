@@ -41,7 +41,8 @@ struct SteerConfig {
 
 enum class HookKind : uint8_t {
     Connect,
-    Bind
+    Bind,
+    Close
 };
 
 enum class AddressFamily : uint8_t {

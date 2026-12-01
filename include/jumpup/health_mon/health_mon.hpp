@@ -38,6 +38,7 @@ struct HealthMonitorOptions {
     std::optional<uint32_t> warmup_duration_override_ms{};
     bool use_fwmark_when_elevated = true;
     std::optional<platform::PlatformCapabilities> capabilities_override{};
+    bool run_initial_probe_on_start = true;
 };
 
 class IHealthMonitor {
@@ -160,6 +161,7 @@ private:
     std::condition_variable wake_cv_{};
     std::thread probe_thread_{};
 
+    std::mutex probe_mutex_{};
     mutable std::mutex state_mutex_{};
     config::JumpUpConfig cached_config_{};
     uint64_t last_seen_config_gen_ = 0;

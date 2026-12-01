@@ -1,5 +1,6 @@
 add_library(jumpup_steer_core STATIC
     src/steer/policy.cpp
+    src/steer/steer_policy_bridge.cpp
 )
 target_include_directories(jumpup_steer_core
     PUBLIC
@@ -8,8 +9,15 @@ target_include_directories(jumpup_steer_core
 target_link_libraries(jumpup_steer_core
     PUBLIC
         jumpup_common
+    PRIVATE
+        ${CMAKE_DL_LIBS}
 )
 target_compile_features(jumpup_steer_core PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(jumpup_steer_core PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(jumpup_steer_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 set_target_properties(jumpup_common PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set_target_properties(jumpup_steer_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -40,7 +48,7 @@ target_link_libraries(jumpup_steer
         ${CMAKE_DL_LIBS}
 )
 target_compile_features(jumpup_steer PRIVATE cxx_std_20)
-target_compile_options(jumpup_steer PRIVATE -fvisibility=hidden)
+target_compile_options(jumpup_steer PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
 target_link_options(jumpup_steer PRIVATE -Wl,--exclude-libs,ALL)
 set_target_properties(jumpup_steer
     PROPERTIES
