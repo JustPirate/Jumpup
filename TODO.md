@@ -14,7 +14,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 1** | Linux PBR & Socket-Steering Prototype (`route_mgr`, `steer` shim) | **FINISHED** | 100% |
 | **Cross-Platform PAL** | Windows, Linux, macOS platform abstraction layer | **FINISHED** | 100% |
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
-| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 25% |
+| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 68% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **PENDING** | 0% |
 | **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS** | 40% |
 
@@ -68,27 +68,27 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 4. Phase 3: Dynamic Peer Scheduler, Core Engine, Recovery & UI (Pending)
+### 4. Phase 3: Dynamic Peer Scheduler, Core Engine, Recovery & UI (In Progress)
 - [ ] **Torrent Engine Wrapper (`engine`)**
   - [ ] Unified `libtorrent::session` lifecycle management
   - [ ] Outgoing peer connection steering integration with `steer` layer
   - [ ] Per-WAN `listen_interfaces` binding for incoming peer and tracker traffic
   - [ ] Torrent lifecycle management (add, pause, resume, remove, magnet resolution)
-- [ ] **Peer Connection Scheduler (`peer_sched`)**
-  - [ ] Dynamic score-based weighted scheduling algorithm
-  - [ ] Link utilization penalty and latency penalty calculations
-  - [ ] Asymmetric bandwidth awareness (download vs. upload ACK starvation prevention)
-  - [ ] Tracker and DHT traffic routing to stable, non-metered interfaces
-- [ ] **Torrent Piece Scheduler (`piece_sched`)**
-  - [ ] Block completion latency monitoring per interface
-  - [ ] Endgame mode acceleration (preventing slow cellular links from delaying completion)
-- [ ] **Connection Recovery Manager (`recovery_mgr`)**
-  - [ ] Reacts to `DOWN` transitions: immediately terminates stalled sockets
-  - [ ] Fast peer reconnection on remaining healthy interfaces
-  - [ ] Reacts to `UP_HEALTHY` transitions: progressive weight ramp-up (warmup phase)
-- [ ] **Download Verification Engine (`verifier`)**
-  - [ ] BEP 3 (SHA-1) and BEP 52 (SHA-256) hash alert processing
-  - [ ] Automatic peer bad-block tracking and malicious peer quarantine
+- [x] **Peer Connection Scheduler (`peer_sched`)**
+  - [x] Dynamic score-based weighted scheduling algorithm
+  - [x] Link utilization penalty and latency penalty calculations
+  - [x] Asymmetric bandwidth awareness (download vs. upload ACK starvation prevention)
+  - [x] Tracker and DHT traffic routing to stable, non-metered interfaces
+- [x] **Torrent Piece Scheduler (`piece_sched`)**
+  - [x] Block completion latency monitoring per interface
+  - [x] Endgame mode acceleration (preventing slow cellular links from delaying completion)
+- [x] **Connection Recovery Manager (`recovery_mgr`)**
+  - [x] Reacts to `DOWN` transitions: immediately terminates stalled sockets
+  - [x] Fast peer reconnection on remaining healthy interfaces
+  - [x] Reacts to `UP_HEALTHY` transitions: progressive weight ramp-up (warmup phase)
+- [x] **Download Verification Engine (`verifier`)**
+  - [x] BEP 3 (SHA-1) and BEP 52 (SHA-256) hash alert processing
+  - [x] Automatic peer bad-block tracking and malicious peer quarantine
 - [ ] **Statistics & Telemetry (`stats`)**
   - [ ] Central aggregator for real-time throughput, peer metrics, and health states
   - [ ] WebSocket / IPC server for real-time telemetry streaming
