@@ -1,12 +1,12 @@
 # JumpUp Test & Verification Results
 
 **Project:** JumpUp — Multi-WAN BitTorrent Client  
-**Last Updated:** 2026-11-30T12:26:00Z  
+**Last Updated:** 2026-12-01T04:36:16Z  
 **Target OS:** Arch Linux (`x86_64`, Kernel `7.2.11-arch1-1`)  
-**Current Gate Status:** **Phase 2 Verification Gate PASSED** (Unit tests `99/99` across `49` suites + isolated Linux `netns` integration suites); Phase 3–4 Daemon (`M2`–`M4`) & Real-World Hardware Experiments (`E1`–`E10`) **`NOT TESTED`**
+**Current Gate Status:** **Phase 2 Gate PASSED + Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) Verification Gate PASSED** (`Engine=ON` `84/84` targets, `0` warnings; `ctest` `3/3`: `jumpup_unit_tests` `130/130` across `54` suites, `jumpup_steer_bridge_hook_tests` `4/4` in `unshare -Urn`, `jumpup_m2_lt_tests` `6/6` + `netns` gates + Challenger empirical stress probes); M3–M4 (`engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, full `tests/e2e/` & `tests/e2e_full/` suites) & Real-World Hardware Experiments (`E1`–`E10`) **`NOT TESTED`**
 
 > **Verification Scope & Evidence Integrity (`RULES.md` §1 & §3.10):**  
-> All host hardware, package, service, and network interface records below were directly measured on this host on `2026-11-30`. All Phase 0–2 networking, routing, socket-steering, firewall anti-leak, discovery, health-monitoring, and bandwidth-metering integration tests were executed inside **isolated Linux network namespaces (`unshare -Urn` + `veth` pairs)**, which verify kernel PBR, `nftables`, `rtnetlink`, and `bw_meter` logic in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. Physical multi-WAN interfaces (`enp63s0`, `wwan0`, `usb0`), remote VPS/MPTCP infrastructure, inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
+> All host hardware, package, service, and network interface records below were directly measured on this host on `2026-11-30`. All Phase 0–2 networking, routing, socket-steering, firewall anti-leak, discovery, health-monitoring, and bandwidth-metering integration tests—as well as Milestone M2 in-process hook and concurrency probes (`unshare -Urn`) and `libtorrent` adapter/plugin tests (loopback TCP sockets)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback unit harnesses, which verify kernel PBR, `nftables`, `rtnetlink`, `bw_meter`, and M2 component logic in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. M3–M4 daemon/E2E suites (`engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, `tests/e2e/`, `tests/e2e_full/`), physical multi-WAN interfaces (`enp63s0`, `wwan0`, `usb0`), remote VPS/MPTCP infrastructure, inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
 
 ---
 
@@ -118,9 +118,65 @@ Executed on root `build/` (GCC Engine-ON):
 
 ---
 
+## 2B. Milestone M2 Verification Gate (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`)
+
+All Milestone M2 checks below were executed on `2026-12-01` from `/media/pirate/Shared/currently working/jumpup` across independent verification roles (Reviewer `teamwork_reviewer_m2r4_1`, Worker `teamwork_worker_m2r4_2`, Challenger `teamwork_challenger_m2r4_1`, and Forensic Auditor `teamwork_auditor_m2r4_1`). All temporary scratch build and probe directories were removed after verification.
+
+### 2B.1 Build, Unit, Adapter, Hook, & `netns` Gate Matrix
+
+| Check / Suite | Exact Command | Scope / Observed Output | Result |
+|---|---|---|---|
+| **Clean `Engine=ON` Build (`build/`)** | `cmake -S . -B build -G Ninja -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON && cmake --build build --clean-first -j` | `[84/84]` targets built cleanly; **`0` compiler warnings** (Reviewer) | **PASSED** |
+| **Full `ctest` (`build/`)** | `ctest --test-dir build --output-on-failure` | `3/3` (`100% tests passed out of 3`, `3.94 sec` total: `jumpup_unit_tests` `0.70 sec`, `jumpup_steer_bridge_hook_tests` `0.02 sec`, `jumpup_m2_lt_tests` `3.21 sec`, Reviewer) | **PASSED** |
+| **Full Unit Suite (`jumpup_unit_tests`)** | `./build/tests/unit/jumpup_unit_tests --gtest_brief=1` | **`130/130`** tests passed across `54` suites (`732 ms total`, Reviewer) | **PASSED** |
+| **In-Process Hook Suite (`unshare -Urn`)** | `unshare -Urn bash -c 'ip link set lo up && ./build/tests/unit/jumpup_steer_bridge_hook_tests --gtest_brief=1'` | **`4/4`** tests passed (`9 ms total`, Reviewer; `10 ms`, Worker 2; `4/4`, Auditor) | **PASSED** |
+| **M2 `libtorrent` Adapter & Plugin Suite** | `./build/tests/unit/jumpup_m2_lt_tests --gtest_brief=1` | **`6/6`** tests passed (`3235 ms total` Reviewer; `3309 ms` Worker 2), including `LtVerifierPeerPluginQuarantinesOnTwoStrikesWithoutPeerBanAlert` and `LtVerifierPeerPluginDisconnectsWithTooManyCorruptPieces` | **PASSED** |
+| **Clean `Engine=OFF` Build & `ctest` (scratch)** | `cmake -S . -B <scratch>/off -G Ninja -DJUMPUP_ENABLE_ENGINE=OFF -DJUMPUP_BUILD_TESTS=ON && cmake --build <scratch>/off -j`<br>`ctest --test-dir <scratch>/off --output-on-failure` | **`75/75`** targets, **`0` warnings**; `ctest` **`2/2`** (`jumpup_unit_tests` `0.73 sec` Reviewer / `0.72 sec` Worker 2, `jumpup_steer_bridge_hook_tests` `0.01 sec`) | **PASSED** |
+| **`mk/steer.mk` Build & Test (scratch)** | `make BUILD_DIR=<scratch>/mk test -j` | **`0` warnings**; **`63/63`** tests passed across `23` suites (`1 ms`, Reviewer & Worker 2) | **PASSED** |
+| **RouteManager `netns` Gate** | `JUMPUP_BUILD_DIR=build bash tests/integration/test_route_mgr_netns.sh` | Exit `0`; `[test_route_mgr_netns] All isolated netns RouteManager assertions PASSED`; `Host namespace invariance verified (zero state leakage)` (Reviewer & Worker 2) | **PASSED** |
+| **Phase 2 `netns` Gate** | `JUMPUP_BUILD_DIR=build bash tests/integration/test_phase2_netns.sh` | Exit `0`; `[test_phase2_netns] All isolated netns Phase 2 assertions PASSED`; `Host namespace invariance verified (zero state leakage)` (Reviewer & Worker 2) | **PASSED** |
+
+### 2B.2 Repeat Stress Runs
+
+| Target | Repeat Count & Command | Observed Result | Verifier |
+|---|---|---|---|
+| **`RecoveryMgrTest` (`HealthMonitor` race fix)** | `./build/tests/unit/jumpup_unit_tests --gtest_filter=RecoveryMgrTest.WiredConfigNetDiscoverHealthMonDisableReenableAndWarmup --gtest_repeat=200 --gtest_break_on_failure --gtest_brief=1` | **`200/200`** passed (`50/50` Reviewer; `20/20` Auditor in clean `$TMP_AUDIT/build`) | Worker 2 / Reviewer / Auditor |
+| **`HealthMonTest.*`** | `./build/tests/unit/jumpup_unit_tests --gtest_filter=HealthMonTest.* --gtest_repeat=20 --gtest_break_on_failure --gtest_brief=1` | **`20/20`** (`6` tests x20) | Worker 2 |
+| **Full `jumpup_unit_tests`** | `./build/tests/unit/jumpup_unit_tests --gtest_brief=1 --gtest_repeat=10 --gtest_break_on_failure` | **`10/10`** x `130` tests across `54` suites (`5/5` x `130` Auditor) | Worker 2 / Auditor |
+| **`jumpup_m2_lt_tests`** | `./build/tests/unit/jumpup_m2_lt_tests --gtest_repeat=5 --gtest_break_on_failure --gtest_brief=1` | **`5/5`** x `6` tests (`3249 ms`–`3308 ms` each; `3/3` x `6` Auditor) | Reviewer / Auditor |
+| **`jumpup_steer_bridge_hook_tests` (`unshare -Urn`)** | `unshare -Urn bash -c 'ip link set lo up && ./build/tests/unit/jumpup_steer_bridge_hook_tests --gtest_repeat=10 --gtest_break_on_failure --gtest_brief=1'` | **`10/10`** x `4` tests (`7–18 ms` each) | Reviewer |
+
+### 2B.3 `RULES.md` §2.7 Symbol / License Isolation & Forensic Audit (`CLEAN`)
+
+- **Forensic Auditor Verdict (`teamwork_auditor_m2r4_1`):** **`CLEAN`** — zero pre-populated artifacts, zero warning suppressions (`-Wno-*` / `diagnostic ignored`), zero `GTEST_SKIP`/placeholder stubs, and independent clean target-scoped `$TMP_AUDIT/build` (`0` warnings, `ctest` `3/3`, `20/20` `RecoveryMgrTest` repeat, `2/2` `*LtVerifierPeerPlugin*` over loopback TCP `127.0.0.1`/`127.0.0.2`, `4/4` `unshare -Urn` hook tests).
+- **Dynamic Linkage & Undefined Symbols (`ldd` & `nm -u`, Reviewer & Auditor):**
+  - Inspected `build/libjumpup_steer.so`, `build/tests/unit/jumpup_unit_tests`, `build/tests/unit/jumpup_steer_bridge_hook_tests`, `build/tests/unit/jumpup_m2_lt_tests`, `build/jumpup_phase2_probe`, `build/jumpup_steer_probe`, and all `15` non-route/non-fw static archives (`common`, `config`, `diag`, `net_discover`, `health_mon`, `bw_meter`, `steer_core`, `peer_sched`, `piece_sched`, `piece_sched_lt`, `recovery_mgr`, `verifier`, `verifier_lt`, `route_core`, `platform_core`): **`CLEAN_NO_NFT_SYMBOLS`** (zero `libnftables`, `libnftnl`, `nft_ctx*`, `nft_run*`, or `libboost`; `libtorrent-rasterbar.so.2.1` linked only in `jumpup_m2_lt_tests` and `jumpup_steer_probe`).
+- **`libjumpup_steer.so` Exported `T` Symbols (`nm -D --defined-only build/libjumpup_steer.so | grep ' T '`):**
+  - Exactly `6` symbols: `bind`, `close`, `connect`, `jumpup_steer_bridge_clear_callback`, `jumpup_steer_bridge_set_callback`, `setsockopt`.
+  - *(Non-blocking Reviewer note: unmodified E2E-track script `tests/integration/test_libtorrent_steering.sh:320`, outside M2 scope, still asserts the pre-bridge 3-symbol set `{"bind", "connect", "setsockopt"}` and remains to be updated with the M3/E2E track.)*
+
+### 2B.4 Adversarial Challenger Probes (`teamwork_challenger_m2r4_1`, Verdict: `CONFIRMED`)
+
+- **Probe 1 (`probe1_steer` & `probe1_ldpreload` in `unshare -Urn` with `dummy0`/`dummy1`):**
+  - 50-round × 16-thread barrier-synchronized `max_peers=2` TOCTOU test: **`over_admit_runs=0/50`**, **`mismatch_runs=0/50`**, `bad_attrs=0`, `leak_after_close=0`, exact `SO_MARK=0x1002`, `SO_BINDTODEVICE="dummy0"`, source bind IP `10.201.0.2`.
+  - FD-reuse + `DISABLED_BY_USER` concurrency (16 threads × 200 cycles = 3,200 `socket()`/`connect()`/`close()` cycles): `steered=3200`, `denied=0`, `bad=0`, `dummy0_conn=0`, `dummy1_conn=0`.
+  - 0-WAN denial (`ENETUNREACH` & `EACCES`), loopback bypass (`127.0.0.1`), v4-mapped IPv6 (`::ffff:198.51.100.40`), high-FD (`65540`), `bind()` denial (`EACCES`), and `LD_PRELOAD` + `JUMPUP_STEER_POLICY` (20 sockets + loopback bypass) all `PASSED`.
+- **Probe 2 (`probe2_peer_sched`):**
+  - `sockfd_key=555` in both `Connecting` and `Established` states re-pinned from `DEGRADED` `eth0` to `wwan0` (`eth0_conn=0`, `eth0_est=0`, `wwan0_conn=1`); `metered_cap_reached`, `DISABLED_BY_USER`, and 0-WAN eviction `PASSED`.
+  - Spec §4.3 20k-sample weighted distribution (`eth0=19975`, `wwan0=25`; bg-saturated `eth0=18741`, `wwan0=1259`), non-metered tracker/DHT preference, `WARMUP 0.25x` (`healthy=100.00`, `warmup=25.00`), and 0-WAN `nullopt` `PASSED`.
+- **Probe 3 (`probe3_recovery_health`):**
+  - `HealthMonitor` / `RecoveryManager` startup race stress (`100/100` iterations alternating start order with `probe_interval_ms=1`, `run_initial_probe_on_start=true`, concurrent `probe_once()`): `0` missed transitions `PASSED`.
+  - Concurrent `probe_loop()` + 4 external `probe_once()` threads (150 calls each) + `ConfigManager`/`NetDiscover` churn: `transitions=49`, `out_of_order=0`, `deadlocks=0`, plus `WARMUP` / `all_wans_down_paused` `PASSED`.
+- **Probe 4 (`probe4_piece_verifier`):**
+  - `PieceScheduler::evaluate_endgame` 2,000-round random flips (8 pieces × 6 blocks × 4 WANs): **`total_pending_blocks=0`** (`0` leaked blocks).
+  - Concurrent `Verifier` + `LtQuarantineEnforcer` + `lt::session`: `monotonic_violations=0`, `verified_bytes=8183393/8183393`, **`quarantined=250/250`**, `disconnects=250`.
+  - Live `LtVerifierPeerPlugin` 2-strike disconnect (`lt::errors::too_many_corrupt_pieces`, zero `peer_ban_alert`) + stale alert `handle.is_valid()` safety in `LtVerifierAlertBridge::process_alert` (`stale_alerts=19`, `invalid_handles=19`, `removed=1`) `PASSED`.
+
+---
+
 ## 3. Phase 3–4 Daemon & E2E Verification Log (Reserved)
 
-- **Status:** **`NOT TESTED`** — Pending completion of Milestones M2–M6 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`, `engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, and full `tests/e2e/` + `tests/e2e_full/` verification).
+- **Status:** **`NOT TESTED`** — Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) passed its component/adapter verification gate (see `§2B` above); Milestones M3–M4 (`engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, and full `tests/e2e/` + `tests/e2e_full/` verification) remain **`NOT TESTED`**.
 
 ---
 
@@ -130,7 +186,7 @@ All canonical real-world experiments from `docs/REAL_WORLD_TEST_PLAN.md` §3 cur
 
 | ID | Experiment | Current Status | Exact Reason / Hardware Readiness |
 |---|---|---|---|
-| **E1** | **Single Connection Baseline (Wi-Fi)** | **`NOT TESTED`** | Host has active `wlan0` (`mt7921e`, IPv4+IPv6), but Phase 3 `jumpup` daemon (`M2`–`M3`) is not yet implemented; scheduled for Phase 5 (`M6`). |
+| **E1** | **Single Connection Baseline (Wi-Fi)** | **`NOT TESTED`** | Host has active `wlan0` (`mt7921e`, IPv4+IPv6), but Phase 3 `jumpup` daemon (`M3`) is not yet implemented; scheduled for Phase 5 (`M6`). |
 | **E2** | **Single Connection Baseline (Ethernet)** | **`NOT TESTED`** | `enp63s0` (`r8169`) has `operstate=down` (`<NO-CARRIER>`, `carrier=0`, no Ethernet link attached) + `jumpup` daemon pending. |
 | **E3** | **Two-Interface Operation (Wi-Fi + Ethernet)** | **`NOT TESTED`** | Requires active `enp63s0` Ethernet link alongside `wlan0` (`enp63s0` currently `NO-CARRIER`). |
 | **E4** | **Three-Interface Operation (Wi-Fi + Ethernet + USB Tether)** | **`NOT TESTED`** | Requires active `enp63s0` (`NO-CARRIER`) and `usb0` (`usb0` absent from `/sys/class/net/`). |
