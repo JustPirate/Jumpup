@@ -416,4 +416,41 @@ TEST(HealthMonTest, ConcurrentInterfaceProbingDoesNotSerializeStalledWan) {
     EXPECT_EQ(mon.interface_health("wan1")->state, common::WanState::UP_HEALTHY);
 }
 
+TEST(HealthMonTest, ActiveWanDisableThenReenableEntersWarmup) {
+    config::JumpUpConfig cfg_data{};
+    cfg_data.health.probe_targets = {"198.51.100.10:19010"};
+    cfg_data.health.recovery_successes = 1;
+    cfg_data.scheduler.warmup_duration_sec = 1;
+
+    auto cfg = std::make_shared<config::ConfigManager>(cfg_data);
+    auto transport = std::make_shared<FakeProbeTransport>();
+    transport->set_iface_behavior("wan0", {true, 5.0, 0, "", 0});
+
+    HealthMonitorOptions opts{};
+    opts.warmup_duration_override_ms = 80;
+    HealthMonitor mon(transport, cfg, nullptr, nullptr, opts);
+    mon.on_interfaces_updated({make_wan("wan0", 3)});
+
+    ASSERT_TRUE(mon.probe_once());
+    ASSERT_EQ(mon.interface_health("wan0")->state, common::WanState::UP_HEALTHY);
+
+    config::InterfacePolicyPatch disable_patch{};
+    disable_patch.enabled = false;
+    ASSERT_TRUE(cfg->update_interface_policy("wan0", disable_patch));
+    EXPECT_EQ(mon.interface_health("wan0")->state,
+              common::WanState::DISABLED_BY_USER);
+
+    config::InterfacePolicyPatch enable_patch{};
+    enable_patch.enabled = true;
+    ASSERT_TRUE(cfg->update_interface_policy("wan0", enable_patch));
+    EXPECT_EQ(mon.interface_health("wan0")->state, common::WanState::DOWN);
+
+    ASSERT_TRUE(mon.probe_once());
+    EXPECT_EQ(mon.interface_health("wan0")->state, common::WanState::WARMUP);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ASSERT_TRUE(mon.probe_once());
+    EXPECT_EQ(mon.interface_health("wan0")->state, common::WanState::UP_HEALTHY);
+}
+
 }  // namespace
