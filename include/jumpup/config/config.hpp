@@ -20,6 +20,7 @@ struct GeneralConfig {
     bool enable_tcp = true;
     bool enable_utp = true;
     bool enable_dht = true;
+    std::vector<std::string> dht_bootstrap_nodes{};
     bool strict_unmarked = false;
     bool block_dns_leaks = true;
 

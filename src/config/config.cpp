@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -48,6 +49,245 @@ bool is_whitespace_only(std::string_view sv) noexcept {
         }
     }
     return true;
+}
+
+bool is_ascii_digit(char ch) noexcept {
+    return ch >= '0' && ch <= '9';
+}
+
+bool is_ascii_hex(char ch) noexcept {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+           (ch >= 'A' && ch <= 'F');
+}
+
+bool is_ascii_alpha(char ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+bool is_valid_ipv4_literal(std::string_view ip) noexcept {
+    if (ip.empty()) {
+        return false;
+    }
+    uint32_t octet_count = 0;
+    std::size_t pos = 0;
+    while (pos <= ip.size()) {
+        const std::size_t dot = ip.find('.', pos);
+        const std::string_view part =
+            dot == std::string_view::npos ? ip.substr(pos)
+                                          : ip.substr(pos, dot - pos);
+        if (part.empty() || part.size() > 3u) {
+            return false;
+        }
+        if (part.size() > 1u && part.front() == '0') {
+            return false;
+        }
+        uint32_t val = 0;
+        for (const char ch : part) {
+            if (!is_ascii_digit(ch)) {
+                return false;
+            }
+            val = val * 10u + static_cast<uint32_t>(ch - '0');
+        }
+        if (val > 255u) {
+            return false;
+        }
+        ++octet_count;
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        pos = dot + 1u;
+        if (pos == ip.size()) {
+            return false;
+        }
+    }
+    return octet_count == 4u;
+}
+
+bool parse_ipv6_groups(std::string_view part,
+                       bool allow_trailing_ipv4,
+                       uint32_t& out_hextets) noexcept {
+    out_hextets = 0;
+    if (part.empty()) {
+        return true;
+    }
+    std::size_t pos = 0;
+    while (pos <= part.size()) {
+        const std::size_t colon = part.find(':', pos);
+        const bool is_last = (colon == std::string_view::npos);
+        const std::string_view token =
+            is_last ? part.substr(pos) : part.substr(pos, colon - pos);
+        if (token.empty()) {
+            return false;
+        }
+        if (is_last && allow_trailing_ipv4 &&
+            token.find('.') != std::string_view::npos) {
+            if (!is_valid_ipv4_literal(token)) {
+                return false;
+            }
+            out_hextets += 2u;
+            break;
+        }
+        if (token.size() > 4u) {
+            return false;
+        }
+        for (const char ch : token) {
+            if (!is_ascii_hex(ch)) {
+                return false;
+            }
+        }
+        ++out_hextets;
+        if (is_last) {
+            break;
+        }
+        pos = colon + 1u;
+        if (pos == part.size()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_valid_ipv6_literal(std::string_view ip) noexcept {
+    if (ip.size() < 2u || ip.find(":::") != std::string_view::npos) {
+        return false;
+    }
+    const std::size_t dbl = ip.find("::");
+    if (dbl == std::string_view::npos) {
+        if (ip.front() == ':' || ip.back() == ':') {
+            return false;
+        }
+        uint32_t hextets = 0;
+        return parse_ipv6_groups(ip, true, hextets) && hextets == 8u;
+    }
+
+    if (ip.find("::", dbl + 2u) != std::string_view::npos) {
+        return false;
+    }
+    const std::string_view left = ip.substr(0u, dbl);
+    const std::string_view right = ip.substr(dbl + 2u);
+    if (!left.empty() && (left.front() == ':' || left.back() == ':')) {
+        return false;
+    }
+    if (!right.empty() && (right.front() == ':' || right.back() == ':')) {
+        return false;
+    }
+
+    uint32_t left_hextets = 0;
+    uint32_t right_hextets = 0;
+    if (!parse_ipv6_groups(left, false, left_hextets)) {
+        return false;
+    }
+    if (!parse_ipv6_groups(right, true, right_hextets)) {
+        return false;
+    }
+    return (left_hextets + right_hextets) <= 7u;
+}
+
+bool is_valid_rfc1123_hostname(std::string_view host) noexcept {
+    if (host.empty() || host.size() > 253u) {
+        return false;
+    }
+    std::size_t pos = 0;
+    std::string_view last_label{};
+    while (pos <= host.size()) {
+        const std::size_t dot = host.find('.', pos);
+        const bool is_last = (dot == std::string_view::npos);
+        const std::string_view label =
+            is_last ? host.substr(pos) : host.substr(pos, dot - pos);
+        if (label.empty() || label.size() > 63u) {
+            return false;
+        }
+        if (label.front() == '-' || label.back() == '-') {
+            return false;
+        }
+        for (const char ch : label) {
+            if (!is_ascii_alpha(ch) && !is_ascii_digit(ch) && ch != '-') {
+                return false;
+            }
+        }
+        last_label = label;
+        if (is_last) {
+            break;
+        }
+        pos = dot + 1u;
+        if (pos == host.size()) {
+            return false;
+        }
+    }
+    for (const char ch : last_label) {
+        if (is_ascii_alpha(ch)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_valid_host_port(std::string_view spec) noexcept {
+    if (spec.empty()) {
+        return false;
+    }
+    for (const char raw_ch : spec) {
+        const unsigned char ch = static_cast<unsigned char>(raw_ch);
+        if (ch < 0x20u || ch >= 0x7Fu || std::isspace(ch) != 0 ||
+            raw_ch == ',') {
+            return false;
+        }
+    }
+
+    std::string_view port_sv;
+    if (spec.front() == '[') {
+        const auto close = spec.find(']');
+        if (close == std::string_view::npos || close <= 1u) {
+            return false;
+        }
+        const std::string_view inner = spec.substr(1u, close - 1u);
+        if (!is_valid_ipv6_literal(inner)) {
+            return false;
+        }
+        if (close + 2u >= spec.size() || spec[close + 1u] != ':') {
+            return false;
+        }
+        port_sv = spec.substr(close + 2u);
+    } else {
+        if (spec.find('[') != std::string_view::npos ||
+            spec.find(']') != std::string_view::npos) {
+            return false;
+        }
+        const auto colon = spec.find(':');
+        if (colon == std::string_view::npos || colon == 0u ||
+            colon + 1u >= spec.size()) {
+            return false;
+        }
+        if (spec.find(':', colon + 1u) != std::string_view::npos) {
+            return false;
+        }
+        const std::string_view host_sv = spec.substr(0u, colon);
+        if (!is_valid_ipv4_literal(host_sv) &&
+            !is_valid_rfc1123_hostname(host_sv)) {
+            return false;
+        }
+        port_sv = spec.substr(colon + 1u);
+    }
+
+    if (port_sv.empty()) {
+        return false;
+    }
+    if (port_sv.size() > 1u && port_sv.front() == '0') {
+        return false;
+    }
+    for (const char ch : port_sv) {
+        if (!is_ascii_digit(ch)) {
+            return false;
+        }
+    }
+    uint32_t port = 0;
+    const char* begin = port_sv.data();
+    const char* end = port_sv.data() + port_sv.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, port, 10);
+    if (ec != std::errc{} || ptr != end) {
+        return false;
+    }
+    return port >= 1u && port <= 65535u;
 }
 
 std::optional<std::string> get_env_nonempty(const char* name) {
@@ -180,6 +420,24 @@ common::Result<void> parse_general_section(
             const auto r = read_bool(v, "general.enable_dht");
             if (!r) return common::Result<void>::err(r.error());
             out.enable_dht = r.value();
+        } else if (key == "dht_bootstrap_nodes") {
+            if (!v.is_array()) {
+                return common::Result<void>::err(
+                    EINVAL,
+                    "expected string array for 'general.dht_bootstrap_nodes'");
+            }
+            const auto* arr = v.as_array();
+            std::vector<std::string> nodes;
+            nodes.reserve(arr->size());
+            for (const auto& elem : *arr) {
+                if (!elem.is_string()) {
+                    return common::Result<void>::err(
+                        EINVAL,
+                        "expected string element in 'general.dht_bootstrap_nodes'");
+                }
+                nodes.push_back(elem.as_string()->get());
+            }
+            out.dht_bootstrap_nodes = std::move(nodes);
         } else if (key == "strict_unmarked") {
             const auto r = read_bool(v, "general.strict_unmarked");
             if (!r) return common::Result<void>::err(r.error());
@@ -544,6 +802,13 @@ common::Result<void> validate_config(const JumpUpConfig& cfg) {
         return common::Result<void>::err(
             EINVAL, "general.log_level is invalid: '" + cfg.general.log_level + "'");
     }
+    for (const auto& node : cfg.general.dht_bootstrap_nodes) {
+        if (!is_valid_host_port(node)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "general.dht_bootstrap_nodes entry is invalid: '" + node + "'");
+        }
+    }
     if (cfg.ui.bind.empty() || is_whitespace_only(cfg.ui.bind)) {
         return common::Result<void>::err(EINVAL,
                                          "ui.bind must not be empty");
@@ -763,6 +1028,11 @@ common::Result<std::string> serialize_toml(const JumpUpConfig& cfg) {
     general.insert("enable_tcp", cfg.general.enable_tcp);
     general.insert("enable_utp", cfg.general.enable_utp);
     general.insert("enable_dht", cfg.general.enable_dht);
+    toml::array dht_nodes;
+    for (const auto& node : cfg.general.dht_bootstrap_nodes) {
+        dht_nodes.push_back(node);
+    }
+    general.insert("dht_bootstrap_nodes", std::move(dht_nodes));
     general.insert("strict_unmarked", cfg.general.strict_unmarked);
     general.insert("block_dns_leaks", cfg.general.block_dns_leaks);
     root.insert("general", std::move(general));

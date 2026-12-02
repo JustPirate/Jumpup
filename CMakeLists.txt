@@ -88,6 +88,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/peer_sched.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/piece_sched.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/recovery_mgr.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/verifier.cmake" OPTIONAL)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/stats.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/phase2_tools.cmake" OPTIONAL)
 
 if(JUMPUP_BUILD_TESTS)
