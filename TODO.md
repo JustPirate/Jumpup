@@ -14,7 +14,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 1** | Linux PBR & Socket-Steering Prototype (`route_mgr`, `steer` shim) | **FINISHED** | 100% |
 | **Cross-Platform PAL** | Windows, Linux, macOS platform abstraction layer | **FINISHED** | 100% |
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
-| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 74% |
+| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 83% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **PENDING** | 0% |
 | **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS** | 40% |
 
@@ -69,11 +69,11 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 ---
 
 ### 4. Phase 3: Dynamic Peer Scheduler, Core Engine, Recovery & UI (In Progress)
-- [ ] **Torrent Engine Wrapper (`engine`)**
-  - [ ] Unified `libtorrent::session` lifecycle management
-  - [ ] Outgoing peer connection steering integration with `steer` layer
-  - [ ] Per-WAN `listen_interfaces` binding for incoming peer and tracker traffic
-  - [ ] Torrent lifecycle management (add, pause, resume, remove, magnet resolution)
+- [x] **Torrent Engine Wrapper (`engine`)** *(Verified M3.2: `jumpup_engine`, `14/14` `jumpup_engine_tests` in GCC/Clang/ASan+UBSan)*
+  - [x] Unified `libtorrent::session` lifecycle management (`TorrentEngine` + owned `lt::io_context`, `JumpUpSessionPlugin`)
+  - [x] Outgoing peer connection steering integration with `steer` layer (`make_steer_resolver`, `TrackerEndpointSet`, PAL `outgoing_interfaces` fallback)
+  - [x] Per-WAN `listen_interfaces` binding for incoming peer and tracker traffic (`outbound_only` & metered-exclusion precedence)
+  - [x] Torrent lifecycle management (add `.torrent`/base64/magnet, pause, resume, remove, `set_all_wans_down_pause`, `DelegatingQuarantineEnforcer`)
 - [x] **Peer Connection Scheduler (`peer_sched`)**
   - [x] Dynamic score-based weighted scheduling algorithm
   - [x] Link utilization penalty and latency penalty calculations
