@@ -14,7 +14,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 1** | Linux PBR & Socket-Steering Prototype (`route_mgr`, `steer` shim) | **FINISHED** | 100% |
 | **Cross-Platform PAL** | Windows, Linux, macOS platform abstraction layer | **FINISHED** | 100% |
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
-| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 68% |
+| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 74% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **PENDING** | 0% |
 | **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS** | 40% |
 
@@ -89,8 +89,8 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 - [x] **Download Verification Engine (`verifier`)**
   - [x] BEP 3 (SHA-1) and BEP 52 (SHA-256) hash alert processing
   - [x] Automatic peer bad-block tracking and malicious peer quarantine
-- [ ] **Statistics & Telemetry (`stats`)**
-  - [ ] Central aggregator for real-time throughput, peer metrics, and health states
+- [ ] **Statistics & Telemetry (`stats`)** *(Partial: central aggregator done in M3.1; WebSocket/IPC server pending `ui` M3.3)*
+  - [x] Central aggregator for real-time throughput, peer metrics, and health states (`StatsAggregator` + `config.dht_bootstrap_nodes`, verified M3.1)
   - [ ] WebSocket / IPC server for real-time telemetry streaming
 - [x] **Configuration Management (`config`)**
   - [x] TOML parser and serializer (`include/jumpup/config/config.hpp`, `src/config/config.cpp`)
