@@ -14,7 +14,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 1** | Linux PBR & Socket-Steering Prototype (`route_mgr`, `steer` shim) | **FINISHED** | 100% |
 | **Cross-Platform PAL** | Windows, Linux, macOS platform abstraction layer | **FINISHED** | 100% |
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
-| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 83% |
+| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 92% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **PENDING** | 0% |
 | **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS** | 40% |
 
@@ -89,9 +89,9 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 - [x] **Download Verification Engine (`verifier`)**
   - [x] BEP 3 (SHA-1) and BEP 52 (SHA-256) hash alert processing
   - [x] Automatic peer bad-block tracking and malicious peer quarantine
-- [ ] **Statistics & Telemetry (`stats`)** *(Partial: central aggregator done in M3.1; WebSocket/IPC server pending `ui` M3.3)*
+- [x] **Statistics & Telemetry (`stats`)** *(Verified M3.1 & M3.3: `21/21` `Stats*` in `jumpup_unit_tests` across GCC/Clang/Engine=OFF/ASan+UBSan)*
   - [x] Central aggregator for real-time throughput, peer metrics, and health states (`StatsAggregator` + `config.dht_bootstrap_nodes`, verified M3.1)
-  - [ ] WebSocket / IPC server for real-time telemetry streaming
+  - [x] WebSocket / IPC server for real-time telemetry streaming *(Verified M3.3: RFC 6455 WS + `AF_UNIX` / Named Pipe IPC)*
 - [x] **Configuration Management (`config`)**
   - [x] TOML parser and serializer (`include/jumpup/config/config.hpp`, `src/config/config.cpp`)
   - [x] Configuration manager with path resolution and defaults (`src/config/config_manager.cpp`)
@@ -102,10 +102,11 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
   - [x] Structured logging implementation with file rotation and journald integration (`src/diag/logger.cpp`)
   - [x] Diagnostic snapshots (`src/diag/diagnostics.cpp`, `src/diag/alerts.cpp`)
   - [x] Unit test suite (`tests/unit/test_diag.cpp`)
-- [ ] **User Interface (`ui`)**
-  - [ ] Local Web Dashboard (HTTP / WebSocket)
-  - [ ] Real-time interface bandwidth graphs, health indicators, and toggle switches
-  - [ ] Torrent management table and peer WAN breakdown views
+- [x] **User Interface (`ui`)** *(Verified M3.3: `9/9` `jumpup_ui_tests`, `jumpup_ui_preview`, `spa_e2e_check.mjs`, `gw_services.py ws-client`)*
+  - [x] Local Web Dashboard (HTTP / WebSocket)
+  - [x] Real-time interface bandwidth graphs, health indicators, and toggle switches
+  - [x] Torrent management table and peer WAN breakdown views
+- [ ] **Daemon Entrypoint & Full E2E Integration (`jumpup`)** *(M3.4 pending)*
 
 ---
 
@@ -139,5 +140,5 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 - [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder)
 - [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak)
 - [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak)
-- [ ] Cross-platform Web Dashboard and configuration management
-- [ ] CI / cross-compilation configurations
+- [x] Cross-platform Web Dashboard and configuration management *(Implemented portably via Winsock2/Named Pipes & POSIX sockets/`AF_UNIX`; verified on Linux; Windows/macOS builds `NOT TESTED`)*
+- [ ] CI / cross-compilation configurations *(`CMakePresets.json` & `cmake/toolchains/mingw-w64-x86_64.cmake` added; `.github/workflows/` Windows/macOS runners pending)*
