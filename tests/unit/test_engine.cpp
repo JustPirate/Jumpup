@@ -1,0 +1,2236 @@
+#include "jumpup/engine/engine.hpp"
+
+#include "jumpup/bw_meter/bw_meter.hpp"
+#include "jumpup/common/types.hpp"
+#include "jumpup/config/config.hpp"
+#include "jumpup/config/config_manager.hpp"
+#include "jumpup/diag/alerts.hpp"
+#include "jumpup/diag/diagnostics.hpp"
+#include "jumpup/diag/logger.hpp"
+#include "jumpup/health_mon/health_mon.hpp"
+#include "jumpup/net_discover/net_discover.hpp"
+#include "jumpup/peer_sched/peer_sched.hpp"
+#include "jumpup/piece_sched/piece_sched.hpp"
+#include "jumpup/platform/interfaces.hpp"
+#include "jumpup/platform/types.hpp"
+#include "jumpup/recovery_mgr/recovery_mgr.hpp"
+#include "jumpup/stats/stats.hpp"
+#include "jumpup/verifier/verifier.hpp"
+#include "jumpup/verifier/verifier_lt.hpp"
+#if defined(__linux__)
+#include "jumpup/steer/steer_policy_bridge.hpp"
+#endif
+
+#include <boost/asio/steady_timer.hpp>
+#include <gtest/gtest.h>
+#include <libtorrent/add_torrent_params.hpp>
+#include <libtorrent/address.hpp>
+#include <libtorrent/alert_types.hpp>
+#include <libtorrent/create_torrent.hpp>
+#include <libtorrent/error_code.hpp>
+#include <libtorrent/io_context.hpp>
+#include <libtorrent/ip_filter.hpp>
+#include <libtorrent/load_torrent.hpp>
+#include <libtorrent/magnet_uri.hpp>
+#include <libtorrent/session.hpp>
+#include <libtorrent/settings_pack.hpp>
+#include <libtorrent/socket.hpp>
+#include <libtorrent/torrent_handle.hpp>
+#include <libtorrent/version.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace jumpup;
+using namespace jumpup::engine;
+
+class ScopedDir {
+public:
+    explicit ScopedDir(std::filesystem::path p) : path_(std::move(p)) {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+        std::filesystem::create_directories(path_, ec);
+    }
+
+    ~ScopedDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+
+    ScopedDir(const ScopedDir&) = delete;
+    ScopedDir& operator=(const ScopedDir&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept {
+        return path_;
+    }
+
+private:
+    std::filesystem::path path_;
+};
+
+std::string base64_encode(const std::vector<char>& input) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((input.size() + 2u) / 3u) * 4u);
+    std::size_t i = 0;
+    while (i + 3u <= input.size()) {
+        const uint32_t v =
+            (static_cast<uint32_t>(static_cast<uint8_t>(input[i])) << 16) |
+            (static_cast<uint32_t>(static_cast<uint8_t>(input[i + 1u])) << 8) |
+            static_cast<uint32_t>(static_cast<uint8_t>(input[i + 2u]));
+        out.push_back(kAlphabet[(v >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 6) & 0x3Fu]);
+        out.push_back(kAlphabet[v & 0x3Fu]);
+        i += 3u;
+    }
+    const std::size_t rem = input.size() - i;
+    if (rem == 1u) {
+        const uint32_t v =
+            static_cast<uint32_t>(static_cast<uint8_t>(input[i])) << 16;
+        out.push_back(kAlphabet[(v >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 12) & 0x3Fu]);
+        out.push_back('=');
+        out.push_back('=');
+    } else if (rem == 2u) {
+        const uint32_t v =
+            (static_cast<uint32_t>(static_cast<uint8_t>(input[i])) << 16) |
+            (static_cast<uint32_t>(static_cast<uint8_t>(input[i + 1u])) << 8);
+        out.push_back(kAlphabet[(v >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 6) & 0x3Fu]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+struct GeneratedTorrent {
+    std::shared_ptr<lt::torrent_info> ti{};
+    std::vector<char> torrent_bytes{};
+    std::string base64{};
+    std::string magnet_uri{};
+    std::string canonical_id{};
+    uint64_t expected_bytes = 0;
+    std::vector<char> payload{};
+    std::filesystem::path relative_file_path{};
+};
+
+GeneratedTorrent build_test_torrent_payload(
+    const std::filesystem::path& seed_root,
+    const std::string& folder_name,
+    const std::string& file_name,
+    std::size_t payload_size,
+    int piece_size,
+    const std::string& announce_url = {},
+    lt::create_flags_t flags = lt::create_torrent::v1_only,
+    const std::vector<std::pair<std::string, int>>& dht_nodes = {}) {
+    GeneratedTorrent out;
+    out.relative_file_path = std::filesystem::path(folder_name) / file_name;
+    const auto full_file = seed_root / out.relative_file_path;
+    std::filesystem::create_directories(full_file.parent_path());
+
+    out.payload.resize(payload_size);
+    for (std::size_t i = 0; i < payload_size; ++i) {
+        out.payload[i] = static_cast<char>('A' + (i % 26u));
+    }
+    {
+        std::ofstream os(full_file, std::ios::binary);
+        os.write(out.payload.data(),
+                 static_cast<std::streamsize>(out.payload.size()));
+    }
+
+    auto fs_entries = lt::list_files((seed_root / folder_name).string());
+    lt::create_torrent ct(std::move(fs_entries), piece_size, flags);
+    if (!announce_url.empty()) {
+        ct.add_tracker(announce_url, 0);
+    }
+    for (const auto& node : dht_nodes) {
+        ct.add_node(node);
+    }
+    lt::set_piece_hashes(ct, seed_root.string());
+    out.torrent_bytes = ct.generate_buf();
+    out.base64 = base64_encode(out.torrent_bytes);
+    const auto atp = lt::load_torrent_buffer(out.torrent_bytes);
+    out.ti = atp.ti;
+    out.canonical_id = verifier::info_hash_hex(out.ti->info_hashes());
+    out.expected_bytes = static_cast<uint64_t>(out.ti->size_on_disk());
+    out.magnet_uri = lt::make_magnet_uri(atp);
+    return out;
+}
+
+struct SeederHandle {
+    std::unique_ptr<lt::session> session{};
+    lt::torrent_handle handle{};
+    uint16_t port = 0;
+};
+
+SeederHandle start_loopback_seeder(const GeneratedTorrent& gt,
+                                   const std::filesystem::path& seed_root,
+                                   int upload_limit = -1) {
+    lt::settings_pack sp;
+    sp.set_str(lt::settings_pack::listen_interfaces, "127.0.0.1:0");
+    sp.set_bool(lt::settings_pack::enable_dht, false);
+    sp.set_bool(lt::settings_pack::enable_lsd, false);
+    sp.set_bool(lt::settings_pack::enable_upnp, false);
+    sp.set_bool(lt::settings_pack::enable_natpmp, false);
+    sp.set_bool(lt::settings_pack::enable_incoming_utp, false);
+    sp.set_bool(lt::settings_pack::enable_outgoing_utp, false);
+    sp.set_bool(lt::settings_pack::allow_multiple_connections_per_ip, true);
+
+    SeederHandle sh;
+    sh.session = std::make_unique<lt::session>(sp);
+
+    lt::add_torrent_params atp;
+    atp.ti = gt.ti;
+    atp.save_path = seed_root.string();
+    atp.flags |= lt::torrent_flags::seed_mode;
+    atp.flags &= ~lt::torrent_flags::auto_managed;
+    sh.handle = sh.session->add_torrent(atp);
+    if (upload_limit > 0) {
+        sh.handle.set_upload_limit(upload_limit);
+    }
+    sh.handle.resume();
+    sh.port = sh.session->listen_port();
+    return sh;
+}
+
+platform::PlatformInterfaceInfo make_eth_iface(std::string name,
+                                              uint32_t ifindex,
+                                              std::string ipv4,
+                                              std::string gw4 = "127.0.0.1") {
+    platform::PlatformInterfaceInfo info{};
+    info.name = std::move(name);
+    info.native_id = info.name;
+    info.ifindex = ifindex;
+    info.type = platform::PlatformInterfaceType::Ethernet;
+    info.admin_up = true;
+    info.carrier_up = true;
+    info.mtu = 1500;
+    info.mac_addr = "02:00:00:00:00:01";
+    if (!ipv4.empty()) {
+        info.ipv4_addrs.push_back({std::move(ipv4), 24});
+    }
+    if (!gw4.empty()) {
+        info.gateway_v4 = std::move(gw4);
+    }
+    return info;
+}
+
+struct SharedNetDiscoveryState {
+    std::mutex mutex{};
+    std::vector<platform::PlatformInterfaceInfo> interfaces{};
+    platform::INetDiscovery::WatchCallback watch_cb{};
+
+    void set_interfaces(std::vector<platform::PlatformInterfaceInfo> next) {
+        std::lock_guard<std::mutex> lock(mutex);
+        interfaces = std::move(next);
+    }
+
+    std::vector<platform::PlatformInterfaceInfo> get_interfaces() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return interfaces;
+    }
+
+    void emit_resync() {
+        platform::INetDiscovery::WatchCallback cb;
+        std::vector<platform::PlatformInterfaceInfo> snap;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cb = watch_cb;
+            snap = interfaces;
+        }
+        if (cb) {
+            platform::NetworkChangeEvent ev{};
+            ev.kind = platform::NetworkEventKind::Resync;
+            ev.snapshot = std::move(snap);
+            cb(ev);
+        }
+    }
+};
+
+class FakeNetDiscoveryProxy final : public platform::INetDiscovery {
+public:
+    explicit FakeNetDiscoveryProxy(std::shared_ptr<SharedNetDiscoveryState> state)
+        : state_(std::move(state)) {}
+
+    common::Result<std::vector<platform::PlatformInterfaceInfo>>
+    enumerate_interfaces() override {
+        return common::Result<std::vector<platform::PlatformInterfaceInfo>>::ok(
+            state_->get_interfaces());
+    }
+
+    common::Result<void> start_watch(WatchCallback on_change) override {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->watch_cb = std::move(on_change);
+        return common::Result<void>::ok();
+    }
+
+    void stop_watch() override {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->watch_cb = nullptr;
+    }
+
+private:
+    std::shared_ptr<SharedNetDiscoveryState> state_;
+};
+
+class FakeProbeTransport final : public platform::IProbeTransport {
+public:
+    common::Result<platform::ProbeSample> probe(
+        const platform::ProbeTarget&,
+        std::string_view iface_native_id,
+        uint32_t,
+        std::chrono::milliseconds,
+        std::string_view) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        platform::ProbeSample sample{};
+        sample.timestamp = std::chrono::steady_clock::now();
+        if (const auto it = behaviors_.find(std::string(iface_native_id));
+            it != behaviors_.end()) {
+            sample.success = it->second.first;
+            sample.rtt_ms = it->second.second;
+        } else {
+            sample.success = true;
+            sample.rtt_ms = 10.0;
+        }
+        if (!sample.success) {
+            sample.err_no = 110;
+            sample.error_message = "simulated probe failure";
+        }
+        return common::Result<platform::ProbeSample>::ok(std::move(sample));
+    }
+
+    void set_behavior(std::string iface, bool success, double rtt_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        behaviors_[std::move(iface)] = {success, rtt_ms};
+    }
+
+private:
+    std::mutex mutex_{};
+    std::map<std::string, std::pair<bool, double>> behaviors_{};
+};
+
+class FakeBwCounters final : public platform::IBwCounters {
+public:
+    common::Result<platform::InterfaceCounters> read_counters(
+        std::string_view iface_native_id) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& c : counters_) {
+            if (c.native_id == iface_native_id) {
+                return common::Result<platform::InterfaceCounters>::ok(c);
+            }
+        }
+        return common::Result<platform::InterfaceCounters>::err(
+            std::errc::no_such_device, "counter not found");
+    }
+
+    common::Result<std::vector<platform::InterfaceCounters>>
+    read_all_counters() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return common::Result<std::vector<platform::InterfaceCounters>>::ok(
+            counters_);
+    }
+
+    void set_counters(std::vector<platform::InterfaceCounters> next) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        counters_ = std::move(next);
+    }
+
+private:
+    std::mutex mutex_{};
+    std::vector<platform::InterfaceCounters> counters_{};
+};
+
+class MockRouteController final : public platform::IRouteController {
+public:
+    common::Result<platform::WanRouteStatus> apply_wan_route(
+        const platform::WanRouteSpec& spec,
+        std::vector<std::string>*) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        applied[spec.native_id] = spec;
+        ++apply_calls;
+        platform::WanRouteStatus st{};
+        st.native_id = spec.native_id;
+        st.ifindex = spec.ifindex;
+        st.active = true;
+        st.link_up = true;
+        st.fwmark = spec.fwmark.value_or(0);
+        st.table_id = spec.table_id.value_or(0);
+        return common::Result<platform::WanRouteStatus>::ok(st);
+    }
+
+    common::Result<void> remove_wan_route(std::string_view iface_native_id,
+                                          uint32_t) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        applied.erase(std::string(iface_native_id));
+        removed.push_back(std::string(iface_native_id));
+        return common::Result<void>::ok();
+    }
+
+    common::Result<void> teardown() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        applied.clear();
+        return common::Result<void>::ok();
+    }
+
+    common::Result<std::vector<platform::WanRouteStatus>> status() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<platform::WanRouteStatus> out;
+        for (const auto& [id, spec] : applied) {
+            platform::WanRouteStatus st{};
+            st.native_id = id;
+            st.ifindex = spec.ifindex;
+            st.active = true;
+            st.link_up = true;
+            st.fwmark = spec.fwmark.value_or(0);
+            st.table_id = spec.table_id.value_or(0);
+            out.push_back(std::move(st));
+        }
+        return common::Result<std::vector<platform::WanRouteStatus>>::ok(
+            std::move(out));
+    }
+
+    bool has_applied(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return applied.find(id) != applied.end();
+    }
+
+    std::mutex mutex_{};
+    std::map<std::string, platform::WanRouteSpec> applied{};
+    std::vector<std::string> removed{};
+    int apply_calls = 0;
+};
+
+class MockAntiLeakController final : public platform::IAntiLeakController {
+public:
+    common::Result<platform::AntileakStatus> sync_antileak(
+        const platform::AntileakPolicy& policy) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_policy = policy;
+        ++sync_calls;
+        platform::AntileakStatus st{};
+        st.active = true;
+        st.enforced = true;
+        st.backend_name = "mock";
+        st.policy = policy;
+        return common::Result<platform::AntileakStatus>::ok(st);
+    }
+
+    common::Result<void> disable_interface(
+        std::string_view iface_native_id) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        disabled.push_back(std::string(iface_native_id));
+        return common::Result<void>::ok();
+    }
+
+    common::Result<void> teardown() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_policy = {};
+        return common::Result<void>::ok();
+    }
+
+    common::Result<platform::AntileakStatus> status() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        platform::AntileakStatus st{};
+        st.active = true;
+        st.enforced = true;
+        st.backend_name = "mock";
+        st.policy = last_policy;
+        return common::Result<platform::AntileakStatus>::ok(st);
+    }
+
+    bool allows_wan(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& b : last_policy.allowed_wans) {
+            if (b.native_id == id || b.display_name == id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::mutex mutex_{};
+    platform::AntileakPolicy last_policy{};
+    std::vector<std::string> disabled{};
+    int sync_calls = 0;
+};
+
+// Cross-platform Boost.Asio BEP 3 peer that responds to every REQUEST with
+// corrupt PIECE bytes so libtorrent/Verifier detects hash failure and quarantines it.
+class BoostCorruptPeerServer {
+public:
+    BoostCorruptPeerServer() : acceptor_(io_ctx_) {}
+
+    ~BoostCorruptPeerServer() {
+        stop();
+    }
+
+    BoostCorruptPeerServer(const BoostCorruptPeerServer&) = delete;
+    BoostCorruptPeerServer& operator=(const BoostCorruptPeerServer&) = delete;
+
+    void start(const lt::sha1_hash& info_hash,
+               uint8_t bitfield_byte,
+               std::string_view bind_ip = "127.0.0.1",
+               std::string_view peer_id = "-JU0001-012345678902") {
+        info_hash_ = info_hash;
+        bitfield_byte_ = bitfield_byte;
+        peer_id_ = std::string(peer_id);
+
+        lt::error_code ec;
+        const boost::asio::ip::tcp::endpoint ep(
+            lt::make_address(std::string(bind_ip), ec), 0);
+        ASSERT_FALSE(ec);
+        acceptor_.open(ep.protocol(), ec);
+        ASSERT_FALSE(ec);
+        acceptor_.set_option(
+            boost::asio::ip::tcp::acceptor::reuse_address(true), ec);
+        ASSERT_FALSE(ec);
+        acceptor_.bind(ep, ec);
+        ASSERT_FALSE(ec);
+        acceptor_.listen(8, ec);
+        ASSERT_FALSE(ec);
+        port_ = acceptor_.local_endpoint().port();
+
+        do_accept();
+        worker_ = std::thread([this]() { io_ctx_.run(); });
+    }
+
+    void stop() {
+        if (stopped_.exchange(true)) {
+            return;
+        }
+        boost::asio::post(io_ctx_, [this]() {
+            boost::system::error_code ec;
+            acceptor_.close(ec);
+            for (const auto& wp : sessions_) {
+                if (auto sp = wp.lock()) {
+                    sp->close();
+                }
+            }
+        });
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+    }
+
+    [[nodiscard]] uint16_t port() const noexcept { return port_; }
+
+private:
+    struct PeerSession : public std::enable_shared_from_this<PeerSession> {
+        PeerSession(boost::asio::ip::tcp::socket sock,
+                    lt::sha1_hash ih,
+                    uint8_t bf,
+                    std::string pid)
+            : sock_(std::move(sock)),
+              info_hash_(ih),
+              bitfield_byte_(bf),
+              peer_id_(std::move(pid)) {}
+
+        void start() {
+            auto self = shared_from_this();
+            boost::asio::async_read(
+                sock_, boost::asio::buffer(hs_prefix_),
+                [self](const boost::system::error_code& ec, std::size_t) {
+                    if (ec) {
+                        self->close();
+                        return;
+                    }
+                    // Reject non-BEP3 (e.g., MSE/PE encrypted handshake) immediately so
+                    // libtorrent falls back to plaintext BEP 3 on retry.
+                    if (self->hs_prefix_[0] != 19u ||
+                        std::memcmp(self->hs_prefix_.data() + 1,
+                                    "BitTorrent protocol", 19) != 0) {
+                        self->close();
+                        return;
+                    }
+                    boost::asio::async_read(
+                        self->sock_, boost::asio::buffer(self->hs_rest_),
+                        [self](const boost::system::error_code& ec2,
+                               std::size_t) {
+                            if (ec2) {
+                                self->close();
+                                return;
+                            }
+                            self->send_handshake_and_unchoke();
+                        });
+                });
+        }
+
+        void close() {
+            boost::system::error_code ec;
+            sock_.close(ec);
+        }
+
+        void send_handshake_and_unchoke() {
+            out_buf_.assign(68u + 6u + 5u, 0u);
+            out_buf_[0] = 19u;
+            std::memcpy(out_buf_.data() + 1, "BitTorrent protocol", 19);
+            std::memcpy(out_buf_.data() + 28, info_hash_.data(), 20);
+            std::memcpy(out_buf_.data() + 48, peer_id_.data(),
+                        std::min<std::size_t>(20u, peer_id_.size()));
+            // BITFIELD (len=2, id=5, bitfield_byte_)
+            out_buf_[68 + 3] = 2u;
+            out_buf_[68 + 4] = 5u;
+            out_buf_[68 + 5] = bitfield_byte_;
+            // UNCHOKE (len=1, id=1)
+            out_buf_[74 + 3] = 1u;
+            out_buf_[74 + 4] = 1u;
+
+            auto self = shared_from_this();
+            boost::asio::async_write(
+                sock_, boost::asio::buffer(out_buf_),
+                [self](const boost::system::error_code& ec, std::size_t) {
+                    if (ec) {
+                        self->close();
+                        return;
+                    }
+                    self->read_msg_len();
+                });
+        }
+
+        void read_msg_len() {
+            auto self = shared_from_this();
+            boost::asio::async_read(
+                sock_, boost::asio::buffer(len_buf_),
+                [self](const boost::system::error_code& ec, std::size_t) {
+                    if (ec) {
+                        self->close();
+                        return;
+                    }
+                    const uint32_t msg_len =
+                        (static_cast<uint32_t>(self->len_buf_[0]) << 24) |
+                        (static_cast<uint32_t>(self->len_buf_[1]) << 16) |
+                        (static_cast<uint32_t>(self->len_buf_[2]) << 8) |
+                        static_cast<uint32_t>(self->len_buf_[3]);
+                    if (msg_len == 0u) {
+                        self->read_msg_len();
+                        return;
+                    }
+                    if (msg_len > 65536u) {
+                        self->close();
+                        return;
+                    }
+                    self->in_buf_.resize(msg_len);
+                    boost::asio::async_read(
+                        self->sock_, boost::asio::buffer(self->in_buf_),
+                        [self](const boost::system::error_code& ec2,
+                               std::size_t) {
+                            if (ec2) {
+                                self->close();
+                                return;
+                            }
+                            self->handle_message();
+                        });
+                });
+        }
+
+        void handle_message() {
+            if (in_buf_.size() == 13u && in_buf_[0] == 6u) {
+                const uint32_t piece =
+                    (static_cast<uint32_t>(in_buf_[1]) << 24) |
+                    (static_cast<uint32_t>(in_buf_[2]) << 16) |
+                    (static_cast<uint32_t>(in_buf_[3]) << 8) |
+                    static_cast<uint32_t>(in_buf_[4]);
+                const uint32_t begin =
+                    (static_cast<uint32_t>(in_buf_[5]) << 24) |
+                    (static_cast<uint32_t>(in_buf_[6]) << 16) |
+                    (static_cast<uint32_t>(in_buf_[7]) << 8) |
+                    static_cast<uint32_t>(in_buf_[8]);
+                const uint32_t req_len =
+                    (static_cast<uint32_t>(in_buf_[9]) << 24) |
+                    (static_cast<uint32_t>(in_buf_[10]) << 16) |
+                    (static_cast<uint32_t>(in_buf_[11]) << 8) |
+                    static_cast<uint32_t>(in_buf_[12]);
+
+                const uint32_t out_len = 9u + req_len;
+                piece_buf_.assign(4u + out_len, static_cast<uint8_t>('X'));
+                piece_buf_[0] = static_cast<uint8_t>((out_len >> 24) & 0xFFu);
+                piece_buf_[1] = static_cast<uint8_t>((out_len >> 16) & 0xFFu);
+                piece_buf_[2] = static_cast<uint8_t>((out_len >> 8) & 0xFFu);
+                piece_buf_[3] = static_cast<uint8_t>(out_len & 0xFFu);
+                piece_buf_[4] = 7u;
+                piece_buf_[5] = static_cast<uint8_t>((piece >> 24) & 0xFFu);
+                piece_buf_[6] = static_cast<uint8_t>((piece >> 16) & 0xFFu);
+                piece_buf_[7] = static_cast<uint8_t>((piece >> 8) & 0xFFu);
+                piece_buf_[8] = static_cast<uint8_t>(piece & 0xFFu);
+                piece_buf_[9] = static_cast<uint8_t>((begin >> 24) & 0xFFu);
+                piece_buf_[10] = static_cast<uint8_t>((begin >> 16) & 0xFFu);
+                piece_buf_[11] = static_cast<uint8_t>((begin >> 8) & 0xFFu);
+                piece_buf_[12] = static_cast<uint8_t>(begin & 0xFFu);
+
+                auto self = shared_from_this();
+                boost::asio::async_write(
+                    sock_, boost::asio::buffer(piece_buf_),
+                    [self](const boost::system::error_code& ec, std::size_t) {
+                        if (ec) {
+                            self->close();
+                            return;
+                        }
+                        self->read_msg_len();
+                    });
+                return;
+            }
+            read_msg_len();
+        }
+
+        boost::asio::ip::tcp::socket sock_;
+        lt::sha1_hash info_hash_;
+        uint8_t bitfield_byte_;
+        std::string peer_id_;
+        std::array<uint8_t, 20> hs_prefix_{};
+        std::array<uint8_t, 48> hs_rest_{};
+        std::array<uint8_t, 4> len_buf_{};
+        std::vector<uint8_t> in_buf_{};
+        std::vector<uint8_t> out_buf_{};
+        std::vector<uint8_t> piece_buf_{};
+    };
+
+    void do_accept() {
+        acceptor_.async_accept(
+            [this](const boost::system::error_code& ec,
+                   boost::asio::ip::tcp::socket sock) {
+                if (ec || stopped_.load()) {
+                    return;
+                }
+                auto sess = std::make_shared<PeerSession>(
+                    std::move(sock), info_hash_, bitfield_byte_, peer_id_);
+                sessions_.push_back(sess);
+                sess->start();
+                do_accept();
+            });
+    }
+
+    lt::io_context io_ctx_{};
+    boost::asio::ip::tcp::acceptor acceptor_;
+    lt::sha1_hash info_hash_{};
+    uint8_t bitfield_byte_ = 0;
+    std::string peer_id_{};
+    uint16_t port_ = 0;
+    std::atomic<bool> stopped_{false};
+    std::vector<std::weak_ptr<PeerSession>> sessions_{};
+    std::thread worker_{};
+};
+
+template <typename Pred>
+bool wait_until(Pred&& pred,
+                std::chrono::milliseconds timeout = std::chrono::seconds(8),
+                std::chrono::milliseconds step = std::chrono::milliseconds(10)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) {
+            return true;
+        }
+        std::this_thread::sleep_for(step);
+    }
+    return pred();
+}
+
+config::JumpUpConfig make_test_config(const std::filesystem::path& save_dir,
+                                      uint16_t listen_port = 0) {
+    config::JumpUpConfig cfg;
+    cfg.general.save_dir = save_dir.string();
+    cfg.general.listen_port = listen_port;
+    cfg.general.enable_dht = false;
+    cfg.general.enable_tcp = true;
+    cfg.general.enable_utp = false;
+    cfg.health.probe_targets = {"127.0.0.1:80"};
+    cfg.health.probe_interval_ms = 60000;
+    cfg.health.probe_timeout_ms = 500;
+    cfg.health.down_failures = 1;
+    cfg.health.recovery_successes = 1;
+    return cfg;
+}
+
+// -----------------------------------------------------------------------------
+// 1. LifecycleStartStopIsIdempotentAndReportsVersion
+// -----------------------------------------------------------------------------
+TEST(EngineTest, LifecycleStartStopIsIdempotentAndReportsVersion) {
+    const ScopedDir dir(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "lifecycle");
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dir.path(), 0));
+
+    EngineOptions opts;
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.disable_disk_io = true;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+
+    TorrentEngine engine(deps, opts);
+    EXPECT_FALSE(engine.is_running());
+    EXPECT_EQ(engine.libtorrent_version(), lt::version());
+
+    ASSERT_TRUE(engine.start().has_value());
+    EXPECT_TRUE(engine.is_running());
+    // Double start is idempotent
+    ASSERT_TRUE(engine.start().has_value());
+    EXPECT_TRUE(engine.is_running());
+
+    EXPECT_TRUE(engine.is_listening());
+    EXPECT_GT(engine.listen_port(), 0u);
+    EXPECT_EQ(engine.libtorrent_version(), lt::version());
+
+    engine.stop();
+    EXPECT_FALSE(engine.is_running());
+    // Double stop is idempotent
+    engine.stop();
+    EXPECT_FALSE(engine.is_running());
+}
+
+// -----------------------------------------------------------------------------
+// 2. AddTorrentBase64DownloadsAndVerifiesRealPayload
+// -----------------------------------------------------------------------------
+TEST(EngineTest, AddTorrentBase64DownloadsAndVerifiesRealPayload) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "add_base64");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "payload", "sample.bin", 65536u, 16384);
+    auto seeder = start_loopback_seeder(gt, seed_dir);
+    ASSERT_GT(seeder.port, 0u);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    diag::AlertRingBuffer alerts(64);
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({make_eth_iface("wan0", 2, "127.0.0.1")});
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        &alerts, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, &alerts, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    auto counters = std::make_shared<FakeBwCounters>();
+    bw_meter::BwMeterOptions bw_opts;
+    bw_opts.sample_interval_ms = 50;
+    bw_meter::BwMeter bw_meter(counters, cfg_mgr, nullptr, &alerts, bw_opts);
+    ASSERT_TRUE(bw_meter.start().has_value());
+
+    verifier::Verifier verifier(&alerts);
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.bw_meter = &bw_meter;
+    deps.verifier = &verifier;
+    deps.alerts = &alerts;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.stats_poll_interval = std::chrono::milliseconds(50);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    const auto add_res = engine.add_torrent_base64(gt.base64);
+    ASSERT_TRUE(add_res.has_value()) << add_res.error().message;
+    EXPECT_EQ(add_res.value().id, gt.canonical_id);
+    EXPECT_EQ(add_res.value().infohash, gt.canonical_id);
+    EXPECT_FALSE(add_res.value().already_existed);
+    EXPECT_TRUE(engine.has_torrent(gt.canonical_id));
+    EXPECT_EQ(engine.torrent_count(), 1u);
+
+    // Duplicate add returns already_existed = true
+    const auto dup_res = engine.add_torrent_base64(gt.base64);
+    ASSERT_TRUE(dup_res.has_value());
+    EXPECT_TRUE(dup_res.value().already_existed);
+    EXPECT_EQ(engine.torrent_count(), 1u);
+
+    ASSERT_TRUE(
+        engine.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port).has_value());
+
+    const auto downloaded_file = dl_dir / gt.relative_file_path;
+    ASSERT_TRUE(wait_until([&]() {
+        const auto st = verifier.torrent_status(gt.canonical_id);
+        const auto bw = bw_meter.interface_snapshot("wan0");
+        std::error_code fec;
+        return st.has_value() && st->verified_bytes == gt.expected_bytes &&
+               bw.has_value() && bw->torrent_rx_bytes > 0u &&
+               std::filesystem::exists(downloaded_file, fec) &&
+               std::filesystem::file_size(downloaded_file, fec) ==
+                   gt.expected_bytes;
+    }));
+
+    ASSERT_TRUE(std::filesystem::exists(downloaded_file));
+    std::ifstream is(downloaded_file, std::ios::binary);
+    std::vector<char> actual_bytes(gt.payload.size());
+    is.read(actual_bytes.data(),
+            static_cast<std::streamsize>(actual_bytes.size()));
+    EXPECT_EQ(actual_bytes, gt.payload);
+
+    engine.stop();
+    bw_meter.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 3. AddMagnetUriFetchesMetadataAndDownloads
+// -----------------------------------------------------------------------------
+TEST(EngineTest, AddMagnetUriFetchesMetadataAndDownloads) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "add_magnet");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "mag_payload", "data.bin", 32768u, 16384);
+    auto seeder = start_loopback_seeder(gt, seed_dir);
+    ASSERT_GT(seeder.port, 0u);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    diag::AlertRingBuffer alerts(64);
+    verifier::Verifier verifier(&alerts);
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.verifier = &verifier;
+    deps.alerts = &alerts;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    const auto add_res = engine.add_magnet(gt.magnet_uri);
+    ASSERT_TRUE(add_res.has_value()) << add_res.error().message;
+    EXPECT_EQ(add_res.value().id, gt.canonical_id);
+    EXPECT_FALSE(add_res.value().already_existed);
+    EXPECT_TRUE(verifier.torrent_status(gt.canonical_id).has_value());
+
+    ASSERT_TRUE(
+        engine.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port).has_value());
+
+    ASSERT_TRUE(wait_until([&]() {
+        const auto st = verifier.torrent_status(gt.canonical_id);
+        return st.has_value() && st->verified_bytes == gt.expected_bytes &&
+               st->total_payload_bytes == gt.expected_bytes;
+    }));
+
+    const auto snaps = engine.torrents_snapshot();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_EQ(snaps[0].name, "mag_payload");
+    EXPECT_EQ(snaps[0].verified_bytes, gt.expected_bytes);
+
+    engine.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 4. PauseResumeRemoveAndErrorCases
+// -----------------------------------------------------------------------------
+TEST(EngineTest, PauseResumeRemoveAndErrorCases) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "pause_remove");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt1 = build_test_torrent_payload(
+        seed_dir, "tor1", "file1.bin", 16384u, 16384);
+    const auto gt2 = build_test_torrent_payload(
+        seed_dir, "tor2", "file2.bin", 16384u, 16384);
+    auto seeder1 = start_loopback_seeder(gt1, seed_dir);
+    auto seeder2 = start_loopback_seeder(gt2, seed_dir);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    verifier::Verifier verifier;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.verifier = &verifier;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    // Error cases
+    EXPECT_FALSE(engine.add_torrent_base64("not!valid@base64===").has_value());
+    EXPECT_FALSE(engine.add_torrent_base64("abc").has_value());
+    EXPECT_FALSE(engine.add_torrent_base64("AAAA").has_value());
+    EXPECT_FALSE(engine.add_magnet("not-a-magnet-uri").has_value());
+    EXPECT_FALSE(engine.pause_torrent("missing_id").has_value());
+    EXPECT_FALSE(engine.resume_torrent("missing_id").has_value());
+    EXPECT_FALSE(engine.remove_torrent("missing_id", false).has_value());
+    EXPECT_FALSE(
+        engine.connect_peer("missing_id", "127.0.0.1", 6881).has_value());
+
+    // Download both torrents so files exist on disk before remove tests
+    ASSERT_TRUE(engine.add_torrent_base64(gt1.base64).has_value());
+    ASSERT_TRUE(engine.add_torrent_base64(gt2.base64).has_value());
+    ASSERT_TRUE(
+        engine.connect_peer(gt1.canonical_id, "127.0.0.1", seeder1.port).has_value());
+    ASSERT_TRUE(
+        engine.connect_peer(gt2.canonical_id, "127.0.0.1", seeder2.port).has_value());
+
+    const auto file1 = dl_dir / gt1.relative_file_path;
+    const auto file2 = dl_dir / gt2.relative_file_path;
+    ASSERT_TRUE(wait_until([&]() {
+        const auto s1 = verifier.torrent_status(gt1.canonical_id);
+        const auto s2 = verifier.torrent_status(gt2.canonical_id);
+        std::error_code fec;
+        return s1.has_value() && s1->verified_bytes == gt1.expected_bytes &&
+               s2.has_value() && s2->verified_bytes == gt2.expected_bytes &&
+               std::filesystem::exists(file1, fec) &&
+               std::filesystem::exists(file2, fec);
+    }));
+
+    ASSERT_TRUE(std::filesystem::exists(file1));
+    ASSERT_TRUE(std::filesystem::exists(file2));
+
+    // User-pause t1 while leaving t2 active
+    ASSERT_TRUE(engine.pause_torrent(gt1.canonical_id).has_value());
+
+    auto find_snap = [&](const std::string& id)
+        -> std::optional<stats::TorrentTelemetrySnapshot> {
+        for (const auto& s : engine.torrents_snapshot()) {
+            if (s.id == id) {
+                return s;
+            }
+        }
+        return std::nullopt;
+    };
+
+    ASSERT_TRUE(wait_until([&]() {
+        const auto s1 = find_snap(gt1.canonical_id);
+        const auto s2 = find_snap(gt2.canonical_id);
+        return s1.has_value() && s1->paused && s2.has_value() && !s2->paused;
+    }));
+
+    // Duplicate add while user_paused MUST NOT reset user_paused
+    const auto dup = engine.add_torrent_base64(gt1.base64);
+    ASSERT_TRUE(dup.has_value());
+    EXPECT_TRUE(dup.value().already_existed);
+    EXPECT_TRUE(find_snap(gt1.canonical_id)->paused);
+
+    // All-WANs-down pause / recovery preserves user_paused on t1
+    engine.set_all_wans_down_pause(true);
+    EXPECT_TRUE(engine.all_wans_down_paused());
+    ASSERT_TRUE(wait_until([&]() {
+        const auto s1 = find_snap(gt1.canonical_id);
+        const auto s2 = find_snap(gt2.canonical_id);
+        return s1.has_value() && s1->paused && s2.has_value() && s2->paused;
+    }));
+
+    engine.set_all_wans_down_pause(false);
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    ASSERT_TRUE(wait_until([&]() {
+        const auto s1 = find_snap(gt1.canonical_id);
+        const auto s2 = find_snap(gt2.canonical_id);
+        return s1.has_value() && s1->paused && s2.has_value() && !s2->paused;
+    }));
+
+    // remove_torrent(id, false) keeps file; remove_torrent(id, true) deletes file
+    ASSERT_TRUE(engine.remove_torrent(gt1.canonical_id, false).has_value());
+    EXPECT_FALSE(engine.has_torrent(gt1.canonical_id));
+    EXPECT_TRUE(std::filesystem::exists(file1));
+
+    ASSERT_TRUE(engine.remove_torrent(gt2.canonical_id, true).has_value());
+    EXPECT_FALSE(engine.has_torrent(gt2.canonical_id));
+    EXPECT_TRUE(wait_until([&]() { return !std::filesystem::exists(file2); }));
+    EXPECT_EQ(engine.torrent_count(), 0u);
+
+    engine.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 5. QuarantineEnforcerDisconnectsAndBlocksCorruptPeer
+// -----------------------------------------------------------------------------
+TEST(EngineTest, QuarantineEnforcerDisconnectsAndBlocksCorruptPeer) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "quarantine");
+    const auto src_dir = root.path() / "src";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(src_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        src_dir, "corrupt_payload", "data.bin", 65536u, 16384);
+
+    BoostCorruptPeerServer corrupt_peer;
+    corrupt_peer.start(gt.ti->info_hashes().v1, 0xF0u /* pieces 0..3 */);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    diag::AlertRingBuffer alerts(64);
+    DelegatingQuarantineEnforcer quarantine_proxy;
+    verifier::Verifier verifier(
+        &alerts, nullptr, &quarantine_proxy, verifier::VerifierOptions{2, 64});
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.verifier = &verifier;
+    deps.quarantine_proxy = &quarantine_proxy;
+    deps.alerts = &alerts;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    ASSERT_NE(engine.quarantine_enforcer(), nullptr);
+    EXPECT_EQ(quarantine_proxy.target(), engine.quarantine_enforcer());
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    ASSERT_TRUE(
+        engine.connect_peer(gt.canonical_id, "127.0.0.1", corrupt_peer.port())
+            .has_value());
+
+    ASSERT_TRUE(wait_until([&]() {
+        if (!verifier.is_ip_quarantined("127.0.0.1")) {
+            return false;
+        }
+        const auto st = verifier.torrent_status(gt.canonical_id);
+        if (!st.has_value() || st->hash_fail_count < 1u) {
+            return false;
+        }
+        lt::error_code ec;
+        const auto addr = lt::make_address("127.0.0.1", ec);
+        if (ec) {
+            return false;
+        }
+        const auto* enf = engine.quarantine_enforcer();
+        if (enf == nullptr ||
+            enf->current_filter().access(addr) !=
+                static_cast<std::uint32_t>(lt::ip_filter::blocked)) {
+            return false;
+        }
+        return engine.active_peer_sockets().empty();
+    }));
+
+    const auto status = verifier.torrent_status(gt.canonical_id);
+    ASSERT_TRUE(status.has_value());
+    EXPECT_GE(status->hash_fail_count, 1u);
+
+    engine.stop();
+    EXPECT_EQ(quarantine_proxy.target(), nullptr);
+}
+
+// -----------------------------------------------------------------------------
+// 6. RecoveryManagerEngineControlIntegration
+// -----------------------------------------------------------------------------
+TEST(EngineTest, RecoveryManagerEngineControlIntegration) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "recovery_ctrl");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt1 = build_test_torrent_payload(
+        seed_dir, "rec1", "a.bin", 16384u, 16384);
+    const auto gt2 = build_test_torrent_payload(
+        seed_dir, "rec2", "b.bin", 16384u, 16384);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    diag::AlertRingBuffer alerts(64);
+
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({
+        make_eth_iface("wan0", 2, "127.0.0.1"),
+        make_eth_iface("wan1", 3, "127.0.0.2"),
+    });
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        &alerts, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    probe_tx->set_behavior("wan1", true, 10.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 500;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, &alerts, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    MockRouteController route_ctrl;
+    MockAntiLeakController antileak_ctrl;
+    verifier::Verifier verifier(&alerts);
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.verifier = &verifier;
+    deps.route_ctrl = &route_ctrl;
+    deps.antileak_ctrl = &antileak_ctrl;
+    deps.alerts = &alerts;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    recovery_mgr::RecoveryManager recovery_mgr(
+        &engine, cfg_mgr, &health_mon, &net_discover, nullptr, &alerts);
+    recovery_mgr.start();
+    ASSERT_TRUE(engine.start().has_value());
+
+    EXPECT_TRUE(route_ctrl.has_applied("wan0"));
+    EXPECT_TRUE(route_ctrl.has_applied("wan1"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("wan0"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("wan1"));
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt1.base64).has_value());
+    ASSERT_TRUE(engine.add_torrent_base64(gt2.base64).has_value());
+    ASSERT_TRUE(engine.pause_torrent(gt1.canonical_id).has_value());
+
+    auto is_paused = [&](const std::string& id) {
+        for (const auto& s : engine.torrents_snapshot()) {
+            if (s.id == id) {
+                return s.paused;
+            }
+        }
+        return false;
+    };
+
+    ASSERT_TRUE(wait_until([&]() {
+        return is_paused(gt1.canonical_id) && !is_paused(gt2.canonical_id);
+    }));
+
+    // Bring wan0 DOWN -> wan1 remains active, policy synced, not paused
+    probe_tx->set_behavior("wan0", false, 0.0);
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    EXPECT_FALSE(route_ctrl.has_applied("wan0"));
+    EXPECT_TRUE(route_ctrl.has_applied("wan1"));
+    EXPECT_FALSE(antileak_ctrl.allows_wan("wan0"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("wan1"));
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    EXPECT_FALSE(is_paused(gt2.canonical_id));
+
+    // Bring wan1 DOWN -> 0 active WANs -> all_wans_down_paused(true)
+    probe_tx->set_behavior("wan1", false, 0.0);
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    EXPECT_TRUE(engine.all_wans_down_paused());
+    EXPECT_FALSE(route_ctrl.has_applied("wan1"));
+    EXPECT_FALSE(antileak_ctrl.allows_wan("wan1"));
+    ASSERT_TRUE(wait_until([&]() {
+        return is_paused(gt1.canonical_id) && is_paused(gt2.canonical_id);
+    }));
+
+    // Recover wan0 -> all_wans_down_paused(false), t2 resumes, user-paused t1 stays paused
+    probe_tx->set_behavior("wan0", true, 5.0);
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    EXPECT_TRUE(route_ctrl.has_applied("wan0"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("wan0"));
+    ASSERT_TRUE(wait_until([&]() {
+        return is_paused(gt1.canonical_id) && !is_paused(gt2.canonical_id);
+    }));
+
+    engine.stop();
+    recovery_mgr.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 7. ListenInterfacesPolicyAndOutboundOnlyPortZero
+// -----------------------------------------------------------------------------
+TEST(EngineTest, ListenInterfacesPolicyAndOutboundOnlyPortZero) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "listen_policy");
+
+    auto cfg = make_test_config(root.path(), 16881);
+    cfg.interfaces["wan0"].is_metered = false;
+    cfg.interfaces["wan0"].outbound_only = false;
+    cfg.interfaces["wan1"].is_metered = true;
+    cfg.interfaces["wan1"].outbound_only = false;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({
+        make_eth_iface("wan0", 2, "127.0.0.1"),
+        make_eth_iface("wan1", 3, "127.0.0.2"),
+    });
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        nullptr, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    probe_tx->set_behavior("wan1", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    // Precedence 1: non-metered wan0 active -> metered wan1 excluded
+    EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.1:16881");
+
+    // Precedence 2: only metered wan1 active -> falls back to metered wan1
+    {
+        config::InterfacePolicyPatch p0;
+        p0.enabled = false;
+        ASSERT_TRUE(cfg_mgr->update_interface_policy("wan0", p0).has_value());
+    }
+    ASSERT_TRUE(net_discover.refresh().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+    engine.sync_wan_network_policy();
+    EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.2:16881");
+
+    // Mixed outbound_only: wan0 incoming, wan1 outbound_only -> wan1 excluded
+    {
+        config::InterfacePolicyPatch p0;
+        p0.enabled = true;
+        p0.is_metered = false;
+        p0.outbound_only = false;
+        ASSERT_TRUE(cfg_mgr->update_interface_policy("wan0", p0).has_value());
+        config::InterfacePolicyPatch p1;
+        p1.is_metered = false;
+        p1.outbound_only = true;
+        ASSERT_TRUE(cfg_mgr->update_interface_policy("wan1", p1).has_value());
+    }
+    ASSERT_TRUE(net_discover.refresh().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+    engine.sync_wan_network_policy();
+    EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.1:16881");
+
+    // Precedence 3: ALL active WANs are outbound_only -> binds <ip>:0 and disables incoming
+    {
+        config::InterfacePolicyPatch p0;
+        p0.outbound_only = true;
+        ASSERT_TRUE(cfg_mgr->update_interface_policy("wan0", p0).has_value());
+    }
+    ASSERT_TRUE(net_discover.refresh().has_value());
+    engine.sync_wan_network_policy();
+    EXPECT_NE(engine.current_listen_interfaces().find("127.0.0.1:0"),
+              std::string::npos);
+    EXPECT_NE(engine.current_listen_interfaces().find("127.0.0.2:0"),
+              std::string::npos);
+    EXPECT_EQ(engine.current_listen_interfaces().find(":16881"),
+              std::string::npos);
+
+    // Verify incoming BEP 3 handshake is rejected/closed when outbound_only.
+    if (const uint16_t ob_port = engine.listen_port(); ob_port > 0u) {
+        lt::io_context probe_ios;
+        boost::asio::ip::tcp::socket sock(probe_ios);
+        boost::asio::steady_timer timer(probe_ios);
+        bool timed_out = false;
+        boost::system::error_code conn_ec;
+        boost::system::error_code read_ec;
+        std::size_t bytes_read = 0;
+        std::array<uint8_t, 68> hs_out{};
+        hs_out[0] = 19u;
+        std::memcpy(hs_out.data() + 1, "BitTorrent protocol", 19);
+        std::array<uint8_t, 68> hs_in{};
+
+        const boost::asio::ip::tcp::endpoint ep(
+            lt::make_address("127.0.0.1"), ob_port);
+        timer.expires_after(std::chrono::milliseconds(500));
+        timer.async_wait([&](const boost::system::error_code& tec) {
+            if (!tec) {
+                timed_out = true;
+                boost::system::error_code ignored;
+                sock.close(ignored);
+            }
+        });
+        sock.async_connect(ep, [&](const boost::system::error_code& ec) {
+            conn_ec = ec;
+            if (ec) {
+                timer.cancel();
+                return;
+            }
+            boost::asio::async_write(
+                sock, boost::asio::buffer(hs_out),
+                [&](const boost::system::error_code& wec, std::size_t) {
+                    if (wec) {
+                        read_ec = wec;
+                        timer.cancel();
+                        return;
+                    }
+                    sock.async_read_some(
+                        boost::asio::buffer(hs_in),
+                        [&](const boost::system::error_code& rec,
+                            std::size_t n) {
+                            read_ec = rec;
+                            bytes_read = n;
+                            timer.cancel();
+                        });
+                });
+        });
+        probe_ios.run();
+        EXPECT_FALSE(timed_out);
+        EXPECT_EQ(bytes_read, 0u);
+        EXPECT_TRUE(static_cast<bool>(conn_ec) || static_cast<bool>(read_ec));
+    }
+
+    // Precedence 4: 0 active WANs -> empty listen_interfaces & outgoing_interfaces
+    probe_tx->set_behavior("wan0", false, 0.0);
+    probe_tx->set_behavior("wan1", false, 0.0);
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+    engine.sync_wan_network_policy();
+    EXPECT_TRUE(engine.current_listen_interfaces().empty());
+    EXPECT_TRUE(engine.current_outgoing_interfaces().empty());
+
+    // 0-WAN -> active-WAN recovery re-opens listen sockets cleanly
+    {
+        config::InterfacePolicyPatch p0;
+        p0.outbound_only = false;
+        ASSERT_TRUE(cfg_mgr->update_interface_policy("wan0", p0).has_value());
+    }
+    probe_tx->set_behavior("wan0", true, 5.0);
+    ASSERT_TRUE(net_discover.refresh().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+    engine.sync_wan_network_policy();
+    EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.1:16881");
+    EXPECT_TRUE(engine.is_listening());
+    EXPECT_GT(engine.listen_port(), 0u);
+
+    engine.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 8. TrackerAndDhtClassificationPrefersNonMeteredWan
+// -----------------------------------------------------------------------------
+TEST(EngineTest, TrackerAndDhtClassificationPrefersNonMeteredWan) {
+    // Part A: TrackerEndpointSet parsing and gated hostname resolution
+    TrackerEndpointSet tes;
+    tes.add_url_or_hostport("http://198.51.100.10:19030/announce");
+    tes.add_url_or_hostport("https://198.51.100.11/announce");
+    tes.add_url_or_hostport("http://198.51.100.12/announce");
+    tes.add_url_or_hostport("udp://[2001:db8::1]:6969/announce");
+
+    EXPECT_TRUE(tes.contains("198.51.100.10", 19030));
+    EXPECT_FALSE(tes.contains("198.51.100.10", 19050));
+    EXPECT_TRUE(tes.contains("198.51.100.11", 443));
+    EXPECT_TRUE(tes.contains("198.51.100.12", 80));
+    EXPECT_TRUE(tes.contains("2001:db8::1", 6969));
+
+    // Hostname resolution MUST NOT happen when resolver_ios == nullptr
+    tes.add_url_or_hostport("localhost:19031", nullptr);
+    EXPECT_FALSE(tes.contains("127.0.0.1", 19031));
+    EXPECT_FALSE(tes.contains("::1", 19031));
+
+    lt::io_context ios;
+    tes.add_url_or_hostport("localhost:19031", &ios);
+    EXPECT_TRUE(tes.contains("127.0.0.1", 19031) || tes.contains("::1", 19031));
+
+#if defined(__linux__)
+    // Part B: Linux SteerPolicyBridge colocated tracker vs peer disambiguation
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "tracker_steer");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "trk_payload", "a.bin", 16384u, 16384,
+        "http://198.51.100.10:19030/announce");
+
+    auto cfg = make_test_config(dl_dir, 0);
+    cfg.interfaces["wan0"].is_metered = false;
+    cfg.interfaces["wan0"].cost_weight = 1.0;
+    cfg.interfaces["wan1"].is_metered = true;
+    cfg.interfaces["wan1"].cost_weight = 1.0;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({
+        make_eth_iface("wan0", 2, "10.201.0.2", "10.201.0.1"),
+        make_eth_iface("wan1", 3, "10.202.0.2", "10.202.0.1"),
+    });
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        nullptr, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 10.0);
+    probe_tx->set_behavior("wan1", true, 10.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    peer_sched::PeerScheduler peer_sched(cfg_mgr);
+    peer_sched.on_interfaces_updated(net_discover.snapshot());
+    peer_sched.on_health_updated(health_mon.snapshot());
+
+    steer::SteerPolicyBridge steer_bridge;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.peer_sched = &peer_sched;
+    deps.steer_bridge = &steer_bridge;
+
+    EngineOptions opts;
+    opts.listen_interfaces_override = "127.0.0.1:0";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    // When steer_bridge is provided on Linux, outgoing_interfaces must be empty
+    EXPECT_TRUE(engine.current_outgoing_interfaces().empty());
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    EXPECT_TRUE(engine.tracker_endpoints().contains("198.51.100.10", 19030));
+
+    auto resolver = engine.make_steer_resolver();
+
+    steer::SteerRequest trk_req{};
+    trk_req.hook = steer::HookKind::Connect;
+    trk_req.family = steer::AddressFamily::IPv4;
+    trk_req.protocol = steer::SteerProtocol::Tcp;
+    trk_req.addr_str = "198.51.100.10";
+    trk_req.port = 19030;
+    trk_req.sockfd_key = 1001;
+
+    const auto trk_dec = resolver(trk_req);
+    ASSERT_TRUE(trk_dec.has_value());
+    EXPECT_EQ(trk_dec->ifname, "wan0");  // Prefers non-metered wan0
+    // Tracker/DHT socket must NOT consume PeerScheduler peer slots
+    EXPECT_EQ(peer_sched.interface_snapshot("wan0")->connecting_peers, 0u);
+    EXPECT_EQ(peer_sched.interface_snapshot("wan1")->connecting_peers, 0u);
+
+    steer::SteerRequest peer_req = trk_req;
+    peer_req.port = 19050;
+    peer_req.sockfd_key = 1002;
+    const auto peer_dec = resolver(peer_req);
+    ASSERT_TRUE(peer_dec.has_value());
+    EXPECT_TRUE(peer_dec->ifname == "wan0" || peer_dec->ifname == "wan1");
+    EXPECT_EQ(peer_sched.interface_snapshot(peer_dec->ifname)->connecting_peers,
+              1u);
+
+    engine.stop();
+    health_mon.stop();
+    net_discover.stop();
+#endif
+}
+
+// -----------------------------------------------------------------------------
+// 9. StatsAggregatorEndToEndSnapshot
+// -----------------------------------------------------------------------------
+TEST(EngineTest, StatsAggregatorEndToEndSnapshot) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "stats_e2e");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "stats_payload", "data.bin", 524288u, 16384);
+    // Throttle slightly at start so active_peer_sockets() catches live peer
+    auto seeder = start_loopback_seeder(gt, seed_dir, 65536);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    diag::AlertRingBuffer alerts(64);
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({make_eth_iface("wan0", 2, "127.0.0.1")});
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        &alerts, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, &alerts, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    auto counters = std::make_shared<FakeBwCounters>();
+    bw_meter::BwMeterOptions bw_opts;
+    bw_opts.sample_interval_ms = 50;
+    bw_meter::BwMeter bw_meter(counters, cfg_mgr, nullptr, &alerts, bw_opts);
+    ASSERT_TRUE(bw_meter.start().has_value());
+
+    peer_sched::PeerScheduler peer_sched(cfg_mgr);
+    peer_sched.on_interfaces_updated(net_discover.snapshot());
+    peer_sched.on_health_updated(health_mon.snapshot());
+
+    piece_sched::PieceScheduler piece_sched;
+    verifier::Verifier verifier(&alerts);
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.bw_meter = &bw_meter;
+    deps.peer_sched = &peer_sched;
+    deps.piece_sched = &piece_sched;
+    deps.verifier = &verifier;
+    deps.alerts = &alerts;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.stats_poll_interval = std::chrono::milliseconds(30);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    recovery_mgr::RecoveryManager recovery_mgr(
+        &engine, cfg_mgr, &health_mon, &net_discover, nullptr, &alerts);
+    recovery_mgr.start();
+    ASSERT_TRUE(engine.start().has_value());
+
+    stats::StatsDependencies stats_deps;
+    stats_deps.config_mgr = cfg_mgr;
+    stats_deps.net_discover = &net_discover;
+    stats_deps.health_mon = &health_mon;
+    stats_deps.bw_meter = &bw_meter;
+    stats_deps.peer_sched = &peer_sched;
+    stats_deps.piece_sched = &piece_sched;
+    stats_deps.recovery_mgr = &recovery_mgr;
+    stats_deps.verifier = &verifier;
+    stats_deps.alerts = &alerts;
+    stats_deps.engine_provider = &engine;
+    stats::StatsAggregator stats_agg(stats_deps);
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    ASSERT_TRUE(
+        engine.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port).has_value());
+
+    std::vector<diag::SocketDiagEntry> live_sockets;
+    ASSERT_TRUE(wait_until([&]() {
+        live_sockets = engine.active_peer_sockets();
+        return !live_sockets.empty() && live_sockets[0].state == "ESTAB";
+    }));
+    EXPECT_EQ(live_sockets[0].proto, "tcp");
+    EXPECT_EQ(live_sockets[0].process, "jumpup");
+
+    seeder.handle.set_upload_limit(-1);
+
+    ASSERT_TRUE(wait_until([&]() {
+        stats_agg.tick();
+        const auto status = stats_agg.status_snapshot();
+        return status.verified_bytes == gt.expected_bytes;
+    }));
+
+    const auto eng_torrents = engine.torrents_snapshot();
+    const auto agg_torrents = stats_agg.torrents_snapshot();
+    ASSERT_EQ(eng_torrents.size(), 1u);
+    ASSERT_EQ(agg_torrents.size(), 1u);
+    EXPECT_EQ(eng_torrents[0].id, gt.canonical_id);
+    EXPECT_EQ(agg_torrents[0].id, gt.canonical_id);
+    EXPECT_EQ(agg_torrents[0].verified_bytes, gt.expected_bytes);
+    EXPECT_EQ(stats_agg.diagnostics_snapshot().libtorrent_version,
+              lt::version());
+
+    engine.stop();
+    recovery_mgr.stop();
+    bw_meter.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 10. PieceSchedulerPeerLifecycleAndBwMeterDisconnectFlush
+// -----------------------------------------------------------------------------
+TEST(EngineTest, PieceSchedulerPeerLifecycleAndBwMeterDisconnectFlush) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "piece_bw_lifecycle");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    // 1 MiB (64 pieces x 16 KiB) with throttled seeder so Established state,
+    // block completions, and endgame evaluation are cleanly observable.
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "lifecycle_payload", "data.bin", 1048576u, 16384);
+    auto seeder = start_loopback_seeder(gt, seed_dir, 32768);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    diag::AlertRingBuffer alerts(64);
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({make_eth_iface("wan0", 2, "127.0.0.1")});
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        &alerts, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, &alerts, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    auto counters = std::make_shared<FakeBwCounters>();
+    bw_meter::BwMeterOptions bw_opts;
+    bw_opts.sample_interval_ms = 200;
+    bw_meter::BwMeter bw_meter(counters, cfg_mgr, nullptr, &alerts, bw_opts);
+    ASSERT_TRUE(bw_meter.start().has_value());
+
+    peer_sched::PeerScheduler peer_sched(cfg_mgr);
+    peer_sched.on_interfaces_updated(net_discover.snapshot());
+    peer_sched.on_health_updated(health_mon.snapshot());
+
+    piece_sched::PieceScheduler piece_sched;
+    verifier::Verifier verifier(&alerts);
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.bw_meter = &bw_meter;
+    deps.peer_sched = &peer_sched;
+    deps.piece_sched = &piece_sched;
+    deps.verifier = &verifier;
+    deps.alerts = &alerts;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.endgame_eval_interval = std::chrono::milliseconds(40);
+    // Keep periodic stats_poll_interval large so final disconnect flush is tested
+    opts.stats_poll_interval = std::chrono::milliseconds(5000);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    ASSERT_TRUE(
+        engine.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port).has_value());
+
+    ASSERT_TRUE(wait_until([&]() {
+        const auto ps = peer_sched.interface_snapshot("wan0");
+        const auto pstat = piece_sched.wan_stat("wan0");
+        return ps.has_value() && ps->established_peers >= 1u &&
+               pstat.has_value() && pstat->completed_blocks > 0u;
+    }));
+
+    // Disconnect peer on wan0 -> triggers on_disconnect() BwMeter flush and
+    // PeerScheduler on_peer_closed().
+    engine.disconnect_peers_on_wan("wan0", {"127.0.0.1"});
+
+    ASSERT_TRUE(wait_until([&]() {
+        const auto ps = peer_sched.interface_snapshot("wan0");
+        const auto bw = bw_meter.interface_snapshot("wan0");
+        return ps.has_value() && ps->established_peers == 0u &&
+               ps->connecting_peers == 0u && bw.has_value() &&
+               bw->torrent_rx_bytes > 0u;
+    }));
+
+    engine.stop();
+    bw_meter.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 11. ConcurrentDuplicateAddIdempotency
+// -----------------------------------------------------------------------------
+TEST(EngineTest, ConcurrentDuplicateAddIdempotency) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "concurrent_dup_add");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt1 = build_test_torrent_payload(
+        seed_dir, "dup1", "a.bin", 16384u, 16384);
+    const auto gt2 = build_test_torrent_payload(
+        seed_dir, "dup2", "b.bin", 16384u, 16384);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    verifier::Verifier verifier;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.verifier = &verifier;
+
+    EngineOptions opts;
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.disable_disk_io = true;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    constexpr std::size_t kThreads = 4;
+
+    // Case A: 4 threads concurrently calling add_torrent_base64
+    {
+        std::mutex gate_mu;
+        std::condition_variable gate_cv;
+        std::size_t ready = 0;
+        bool go = false;
+        std::vector<common::Result<TorrentAddResult>> results;
+        results.reserve(kThreads);
+        for (std::size_t i = 0; i < kThreads; ++i) {
+            results.push_back(common::Result<TorrentAddResult>::err(
+                EINVAL, "uninitialized"));
+        }
+
+        std::vector<std::thread> threads;
+        threads.reserve(kThreads);
+        for (std::size_t i = 0; i < kThreads; ++i) {
+            threads.emplace_back([&, i]() {
+                {
+                    std::unique_lock<std::mutex> lk(gate_mu);
+                    ++ready;
+                    if (ready == kThreads) {
+                        gate_cv.notify_all();
+                    }
+                    gate_cv.wait(lk, [&]() { return go; });
+                }
+                results[i] = engine.add_torrent_base64(gt1.base64);
+            });
+        }
+        {
+            std::unique_lock<std::mutex> lk(gate_mu);
+            gate_cv.wait(lk, [&]() { return ready == kThreads; });
+            go = true;
+            gate_cv.notify_all();
+        }
+        for (auto& t : threads) {
+            t.join();
+        }
+
+        EXPECT_EQ(engine.torrent_count(), 1u);
+        std::size_t created_count = 0;
+        std::size_t dup_count = 0;
+        for (const auto& res : results) {
+            ASSERT_TRUE(res.has_value()) << res.error().message;
+            EXPECT_EQ(res.value().id, gt1.canonical_id);
+            if (!res.value().already_existed) {
+                ++created_count;
+            } else {
+                ++dup_count;
+            }
+        }
+        EXPECT_EQ(created_count, 1u);
+        EXPECT_EQ(dup_count, kThreads - 1u);
+    }
+
+    // Case B: 4 threads concurrently calling add_magnet
+    {
+        std::mutex gate_mu;
+        std::condition_variable gate_cv;
+        std::size_t ready = 0;
+        bool go = false;
+        std::vector<common::Result<TorrentAddResult>> results;
+        results.reserve(kThreads);
+        for (std::size_t i = 0; i < kThreads; ++i) {
+            results.push_back(common::Result<TorrentAddResult>::err(
+                EINVAL, "uninitialized"));
+        }
+
+        std::vector<std::thread> threads;
+        threads.reserve(kThreads);
+        for (std::size_t i = 0; i < kThreads; ++i) {
+            threads.emplace_back([&, i]() {
+                {
+                    std::unique_lock<std::mutex> lk(gate_mu);
+                    ++ready;
+                    if (ready == kThreads) {
+                        gate_cv.notify_all();
+                    }
+                    gate_cv.wait(lk, [&]() { return go; });
+                }
+                results[i] = engine.add_magnet(gt2.magnet_uri);
+            });
+        }
+        {
+            std::unique_lock<std::mutex> lk(gate_mu);
+            gate_cv.wait(lk, [&]() { return ready == kThreads; });
+            go = true;
+            gate_cv.notify_all();
+        }
+        for (auto& t : threads) {
+            t.join();
+        }
+
+        EXPECT_EQ(engine.torrent_count(), 2u);
+        std::size_t created_count = 0;
+        std::size_t dup_count = 0;
+        for (const auto& res : results) {
+            ASSERT_TRUE(res.has_value()) << res.error().message;
+            EXPECT_EQ(res.value().id, gt2.canonical_id);
+            if (!res.value().already_existed) {
+                ++created_count;
+            } else {
+                ++dup_count;
+            }
+        }
+        EXPECT_EQ(created_count, 1u);
+        EXPECT_EQ(dup_count, kThreads - 1u);
+    }
+
+    engine.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 12. PauseResumeAllWansDownAndSyncConcurrency
+// -----------------------------------------------------------------------------
+TEST(EngineTest, PauseResumeAllWansDownAndSyncConcurrency) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "pause_sync_race");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "race_tor", "file.bin", 16384u, 16384);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({make_eth_iface("wan0", 2, "127.0.0.1")});
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        nullptr, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    MockRouteController route_ctrl;
+    MockAntiLeakController antileak_ctrl;
+    verifier::Verifier verifier;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.verifier = &verifier;
+    deps.route_ctrl = &route_ctrl;
+    deps.antileak_ctrl = &antileak_ctrl;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.disable_disk_io = true;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+
+    auto find_snap = [&]() -> std::optional<stats::TorrentTelemetrySnapshot> {
+        for (const auto& s : engine.torrents_snapshot()) {
+            if (s.id == gt.canonical_id) {
+                return s;
+            }
+        }
+        return std::nullopt;
+    };
+
+    // resume_torrent() while all WANs are down MUST keep the torrent paused,
+    // then clear user_paused so recovery unpauses it.
+    engine.set_all_wans_down_pause(true);
+    ASSERT_TRUE(engine.resume_torrent(gt.canonical_id).has_value());
+    EXPECT_TRUE(engine.all_wans_down_paused());
+    {
+        const auto snap = find_snap();
+        ASSERT_TRUE(snap.has_value());
+        EXPECT_TRUE(snap->paused);
+        const auto vst = verifier.torrent_status(gt.canonical_id);
+        ASSERT_TRUE(vst.has_value());
+        EXPECT_TRUE(vst->paused);
+    }
+
+    engine.set_all_wans_down_pause(false);
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snap = find_snap();
+        return snap.has_value() && !snap->paused;
+    }));
+    EXPECT_FALSE(verifier.torrent_status(gt.canonical_id)->paused);
+
+    // pause_torrent() while all WANs are down MUST remain paused on recovery.
+    engine.set_all_wans_down_pause(true);
+    ASSERT_TRUE(engine.pause_torrent(gt.canonical_id).has_value());
+    engine.set_all_wans_down_pause(false);
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    {
+        const auto snap = find_snap();
+        ASSERT_TRUE(snap.has_value());
+        EXPECT_TRUE(snap->paused);
+        EXPECT_TRUE(verifier.torrent_status(gt.canonical_id)->paused);
+    }
+
+    // Concurrent stress: pause/resume/set_all_wans_down_pause + sync_wan_network_policy
+    std::thread t_pause([&]() {
+        for (int i = 0; i < 20; ++i) {
+            if ((i % 2) == 0) {
+                (void)engine.pause_torrent(gt.canonical_id);
+            } else {
+                (void)engine.resume_torrent(gt.canonical_id);
+            }
+        }
+    });
+    std::thread t_wans([&]() {
+        for (int i = 0; i < 20; ++i) {
+            engine.set_all_wans_down_pause((i % 2) == 0);
+        }
+    });
+    std::thread t_sync1([&]() {
+        for (int i = 0; i < 15; ++i) {
+            engine.sync_wan_network_policy();
+        }
+    });
+    std::thread t_sync2([&]() {
+        for (int i = 0; i < 15; ++i) {
+            engine.sync_wan_network_policy();
+        }
+    });
+    t_pause.join();
+    t_wans.join();
+    t_sync1.join();
+    t_sync2.join();
+
+    // Deterministic convergence check after concurrent stress
+    engine.set_all_wans_down_pause(true);
+    ASSERT_TRUE(engine.resume_torrent(gt.canonical_id).has_value());
+    EXPECT_TRUE(find_snap()->paused);
+    EXPECT_TRUE(verifier.torrent_status(gt.canonical_id)->paused);
+
+    engine.set_all_wans_down_pause(false);
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snap = find_snap();
+        return snap.has_value() && !snap->paused;
+    }));
+    EXPECT_FALSE(verifier.torrent_status(gt.canonical_id)->paused);
+
+    engine.sync_wan_network_policy();
+    EXPECT_TRUE(route_ctrl.has_applied("wan0"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("wan0"));
+
+    engine.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 13. UnbracketedIpv6DhtNodesAreTracked
+// -----------------------------------------------------------------------------
+TEST(EngineTest, UnbracketedIpv6DhtNodesAreTracked) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "ipv6_dht_nodes");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir,
+        "ipv6_dht",
+        "data.bin",
+        16384u,
+        16384,
+        "http://198.51.100.10:19030/announce",
+        lt::create_torrent::v1_only,
+        {{"2001:db8::42", 6881}});
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+
+    EngineOptions opts;
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.resolve_tracker_hostnames = false;
+    opts.disable_disk_io = true;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    EXPECT_TRUE(engine.tracker_endpoints().contains("2001:db8::42", 6881));
+    EXPECT_TRUE(engine.tracker_endpoints().contains("198.51.100.10", 19030));
+
+    engine.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 14. StopResetsStateForCleanRestart
+// -----------------------------------------------------------------------------
+TEST(EngineTest, StopResetsStateForCleanRestart) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "restart_hygiene");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt1 = build_test_torrent_payload(
+        seed_dir,
+        "restart1",
+        "a.bin",
+        16384u,
+        16384,
+        "http://198.51.100.20:19030/announce");
+    const auto gt2 = build_test_torrent_payload(
+        seed_dir, "restart2", "b.bin", 16384u, 16384);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+
+    EngineOptions opts;
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.resolve_tracker_hostnames = false;
+    opts.disable_disk_io = true;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    ASSERT_TRUE(engine.add_torrent_base64(gt1.base64).has_value());
+    engine.set_all_wans_down_pause(true);
+
+    EXPECT_TRUE(engine.all_wans_down_paused());
+    EXPECT_GT(engine.tracker_endpoints().size(), 0u);
+    EXPECT_TRUE(engine.tracker_endpoints().contains("198.51.100.20", 19030));
+
+    engine.stop();
+    EXPECT_FALSE(engine.is_running());
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    EXPECT_EQ(engine.tracker_endpoints().size(), 0u);
+    EXPECT_EQ(engine.torrent_count(), 0u);
+
+    // Clean restart
+    ASSERT_TRUE(engine.start().has_value());
+    EXPECT_TRUE(engine.is_running());
+    EXPECT_FALSE(engine.all_wans_down_paused());
+    EXPECT_EQ(engine.tracker_endpoints().size(), 0u);
+
+    const auto add_res = engine.add_torrent_base64(gt2.base64);
+    ASSERT_TRUE(add_res.has_value()) << add_res.error().message;
+    EXPECT_FALSE(add_res.value().already_existed);
+    EXPECT_EQ(engine.torrent_count(), 1u);
+
+    engine.stop();
+}
+
+}  // namespace
