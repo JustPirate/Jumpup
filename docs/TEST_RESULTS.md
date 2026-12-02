@@ -1,12 +1,12 @@
 # JumpUp Test & Verification Results
 
 **Project:** JumpUp — Multi-WAN BitTorrent Client  
-**Last Updated:** 2026-12-01T04:36:16Z  
+**Last Updated:** 2026-12-02T05:20:05Z  
 **Target OS:** Arch Linux (`x86_64`, Kernel `7.2.11-arch1-1`)  
-**Current Gate Status:** **Phase 2 Gate PASSED + Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) Verification Gate PASSED** (`Engine=ON` `84/84` targets, `0` warnings; `ctest` `3/3`: `jumpup_unit_tests` `130/130` across `54` suites, `jumpup_steer_bridge_hook_tests` `4/4` in `unshare -Urn`, `jumpup_m2_lt_tests` `6/6` + `netns` gates + Challenger empirical stress probes); M3–M4 (`engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, full `tests/e2e/` & `tests/e2e_full/` suites) & Real-World Hardware Experiments (`E1`–`E10`) **`NOT TESTED`**
+**Current Gate Status:** **Phase 2 Gate PASSED + Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) Verification Gate PASSED + Milestone M3.1 (`jumpup_stats` `StatsAggregator` + `config.dht_bootstrap_nodes`) Verification Gate PASSED** (`142/142` unit tests in `Engine=ON` and `OFF`; `ctest` `3/3` ON / `2/2` OFF; ASan/UBSan `19/19` `Config*:Stats*` + Challenger adversarial stress probes `CONFIRMED`; Auditor `CLEAN`); M3.2–M4 (`engine`, `ui` incl. WebSocket/IPC telemetry streaming, `mptcp_mod`, `jumpup` daemon, full `tests/e2e/` & `tests/e2e_full/` suites) & Real-World Hardware Experiments (`E1`–`E10`) **`NOT TESTED`**
 
 > **Verification Scope & Evidence Integrity (`RULES.md` §1 & §3.10):**  
-> All host hardware, package, service, and network interface records below were directly measured on this host on `2026-11-30`. All Phase 0–2 networking, routing, socket-steering, firewall anti-leak, discovery, health-monitoring, and bandwidth-metering integration tests—as well as Milestone M2 in-process hook and concurrency probes (`unshare -Urn`) and `libtorrent` adapter/plugin tests (loopback TCP sockets)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback unit harnesses, which verify kernel PBR, `nftables`, `rtnetlink`, `bw_meter`, and M2 component logic in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. M3–M4 daemon/E2E suites (`engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, `tests/e2e/`, `tests/e2e_full/`), physical multi-WAN interfaces (`enp63s0`, `wwan0`, `usb0`), remote VPS/MPTCP infrastructure, inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
+> All host hardware, package, service, and network interface records below were directly measured on this host on `2026-11-30`. All Phase 0–2 networking, routing, socket-steering, firewall anti-leak, discovery, health-monitoring, and bandwidth-metering integration tests—as well as Milestone M2 in-process hook and concurrency probes (`unshare -Urn`) and `libtorrent` adapter/plugin tests (loopback TCP sockets), and Milestone M3.1 `stats`/`config` unit and ASan/UBSan adversarial probes—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback/stubbed unit harnesses, which verify kernel PBR, `nftables`, `rtnetlink`, `bw_meter`, M2, and M3.1 component logic in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. M3.2–M4 daemon/E2E suites (`engine`, `ui` WebSocket/IPC telemetry server, `mptcp_mod`, `jumpup` daemon, `tests/e2e/`, `tests/e2e_full/`), physical multi-WAN interfaces (`enp63s0`, `wwan0`, `usb0`), remote VPS/MPTCP infrastructure, inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
 
 ---
 
@@ -174,9 +174,41 @@ All Milestone M2 checks below were executed on `2026-12-01` from `/media/pirate/
 
 ---
 
+## 2C. Milestone M3.1 Verification Gate (`stats` Aggregator & `config.dht_bootstrap_nodes`)
+
+All Milestone M3.1 Iteration 2 checks below were verified on `2026-12-02` from `/media/pirate/Shared/currently working/jumpup` across independent verification roles (Worker `teamwork_worker_m31_2`, Reviewer `teamwork_reviewer_m31_2` `APPROVE`, Challenger `teamwork_challenger_m31_2` `CONFIRMED`, and Forensic Auditor `teamwork_auditor_m31_2` `CLEAN`). All temporary out-of-tree probe/build directories were removed after verification.
+
+### 2C.1 Build, Unit, & Sanitizer Verification Matrix
+
+| Check / Suite | Exact Command | Scope / Observed Output | Result |
+|---|---|---|---|
+| **`Engine=ON` Build & Full `ctest` (`build/`)** | `cmake -S . -B build -G Ninja -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON && cmake --build build -j"$(nproc)" && ctest --test-dir build --output-on-failure && ./build/tests/unit/jumpup_unit_tests --gtest_filter='Config*:Stats*' && ./build/tests/unit/jumpup_unit_tests --gtest_brief=1` | Exit `0`, **`0` warnings**; `ctest` **`3/3`** (`jumpup_unit_tests` `0.77s`–`0.95s`, `jumpup_steer_bridge_hook_tests` `0.01s`–`0.03s`, `jumpup_m2_lt_tests` `3.22s`–`3.45s`); `Config*:Stats*` **`19/19`** (`19 tests from 8 test suites`); full `jumpup_unit_tests` **`142/142`** (`142 tests from 56 test suites`, `870 ms` Reviewer) | **PASSED** |
+| **Clean Out-of-Tree `Engine=OFF` Build & `ctest` (scratch)** | `cmake -S <repo> -B <scratch>/off -G Ninja -DJUMPUP_ENABLE_ENGINE=OFF -DJUMPUP_BUILD_TESTS=ON && cmake --build <scratch>/off -j"$(nproc)" && ctest --test-dir <scratch>/off --output-on-failure && <scratch>/off/tests/unit/jumpup_unit_tests --gtest_brief=1` | Exit `0`, `78/78` build steps, **`0` warnings** (`building non-engine targets without Boost`); `ctest` **`2/2`** (`jumpup_unit_tests` `0.78s`–`0.83s`, `jumpup_steer_bridge_hook_tests` `0.01s`); full `jumpup_unit_tests` **`142/142`** (`751 ms` Reviewer) | **PASSED** |
+| **Clean Out-of-Tree ASan+UBSan (`Engine=OFF`, scratch)** | `cmake -S <repo> -B <scratch>/san -G Ninja -DJUMPUP_ENABLE_ENGINE=OFF -DJUMPUP_BUILD_TESTS=ON -DJUMPUP_ENABLE_SANITIZERS=ON && cmake --build <scratch>/san --target jumpup_unit_tests -j"$(nproc)" && <scratch>/san/tests/unit/jumpup_unit_tests --gtest_filter='Config*:Stats*'` | Exit `0`, `63/63` build steps, **`0` warnings**; `Config*:Stats*` **`19/19`** (`0` ASan/UBSan findings, Worker 2) | **PASSED** |
+| **Auditor Target-Scoped Clean Builds (`Engine=OFF` & `ON`, scratch)** | `cmake -S . -B "$PROBE_DIR/{off,on}" -G Ninja -DJUMPUP_ENABLE_ENGINE={OFF,ON} -DJUMPUP_BUILD_TESTS=ON && cmake --build "$PROBE_DIR/{off,on}" --target jumpup_config jumpup_stats jumpup_unit_tests -j"$(nproc)"` | `63/63` steps each, **`0` warnings**; `Config*:Stats*` **`19/19`** (`61 ms` OFF, `52 ms` ON); `jumpup_unit_tests --gtest_brief=1` **`142/142`** (`788 ms` OFF, `774 ms` ON) | **PASSED** |
+| **Reviewer ASan+UBSan Edge Probe (`Engine=OFF`, scratch)** | Target-scoped `jumpup_config` + `jumpup_stats` (`45/45` steps, `0` warnings) + standalone `-fsanitize=address,undefined` C++20 edge probe | `EDGE_PROBE_OK`, **`0` ASan/UBSan errors** across RFC 4291 IPv6/IPv4-embedded, IPv4, RFC 1123/3696 hostname length (`253` vs `254`, `64`-char label), and port boundaries | **PASSED** |
+
+### 2C.2 `RULES.md` §2.7 Isolation (`ldd`, `nm -u`, Include Scan) & Forensic Audit (`CLEAN`)
+
+- **Forensic Auditor Verdict (`teamwork_auditor_m31_2`):** **`CLEAN`** — zero hardcoded outputs, zero facade/stub production markers (`CLEAN_PROD_MARKERS`), zero pre-populated result artifacts (`find -H` empty), and all M3.1 changes scoped cleanly to `config`, `stats`, and build/test manifests.
+- **Dynamic Linkage (`ldd`):** Inspected `jumpup_unit_tests` (both `Engine=ON` and `OFF`) and Challenger `probe_harness` — linked only `libgtest_main.so.1.18.0`, `libgtest.so.1.18.0`, `libtomlplusplus.so.3`, `libmnl.so.0`, `libsystemd.so.0`, `libstdc++.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libc.so.6` (`CLEAN_LDD_ISOLATION` / `CLEAN_LDD`: **zero** `libnftables`, `Boost`, or `libtorrent`).
+- **Undefined Symbols (`nm -u`):** Inspected `libjumpup_stats.a`, `libjumpup_config.a`, and `jumpup_unit_tests` (both `Engine=ON` and `OFF`) filtered for `nft_ctx_|nft_run_|libtorrent|5boost|N5boost` — **0 matches** (`CLEAN_NM_ON`, `CLEAN_NM_OFF`, `CLEAN_NM_UNIT_TESTS`).
+- **Header Include-Guard Scan (`grep`):** Scanned `include/jumpup/config`, `src/config`, `include/jumpup/stats`, `src/stats` for `sys/|unistd\.h|linux/|arpa/|netinet/|netdb\.h|ifaddrs\.h|netlink/|boost/|libtorrent/|nftables/` — **0 matches** (`CLEAN_INCLUDES`).
+
+### 2C.3 Adversarial Challenger Probes (`teamwork_challenger_m31_2`, ASan+UBSan, Verdict: `CONFIRMED`)
+
+- **Target-Scoped Challenger Builds:** Both `JUMPUP_ENABLE_ENGINE=OFF -DJUMPUP_BUILD_TESTS=OFF -DJUMPUP_ENABLE_SANITIZERS=ON` (`45/45` steps, `0` warnings) and `JUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=OFF` (`45/45` steps, `0` warnings) passed `nm -u` and `ldd` isolation checks.
+- **Split `native_id`/`ifname` Coalescing (`net_discover == nullptr`, `src/stats/stats.cpp:333-435`):** Forward, reverse, and 3-way transitive merges across `HealthMonitor`, `BwMeter`, and `PeerScheduler` coalesced into a single `InterfaceTelemetrySnapshot` with exact `total_rx_bytes` (`9000000`), while preserving distinct `native_id == ""` NICs (`eth0`+`wlan0` -> `2` interfaces, `total_rx_bytes == 3000`) and distinct `native_id` NICs (`PASSED`).
+- **Authoritative `ConfigManager` Metered Cap (`src/stats/stats.cpp:579-581`):** With `metered_bytes_used == 1048576` and stale `bw->metered_cap_reached == true`, raising the `ConfigManager` limit to `2097152` immediately cleared `metered_cap_reached == false` on `tick()`, lowering to `524288` set `true`, and setting `0` set `false` (`PASSED`).
+- **Strict `dht_bootstrap_nodes` Validation (`src/config/config.cpp:54-291`):** **`66`** invalid inputs rejected (malformed bracketed IPv6, `%` zone IDs, leading-zero/out-of-range IPv4, malformed hostnames, non-ASCII/length overflows) and **`18`** valid IPv4/IPv6/hostname `:port` inputs accepted and round-tripped via `serialize_toml` -> `parse_toml` (`PASSED`).
+- **Multi-Threaded `StatsAggregator` Stress (`1.5s` under ASan+UBSan: 8 readers + 4 `tick()` writers + 1 mutator):** Verbatim probe output: `reads=351125 ticks=476 final_seq=477 seq_inversions=0 invariant_errors=0` -> `[PASS] ALL ADVERSARIAL PROBES PASSED (0 failures)`.
+- **M3.1 Scope Caveats:** `ThreadSanitizer` (`-fsanitize=thread`) was not run separately (concurrency verified under ASan+UBSan); `IEngineStatsProvider` (`M3.2` `engine`) and `IMptcpStatusProvider` (`M4` `mptcp_mod`) were exercised via stubs pending M3.2 and M4 implementation.
+
+---
+
 ## 3. Phase 3–4 Daemon & E2E Verification Log (Reserved)
 
-- **Status:** **`NOT TESTED`** — Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) passed its component/adapter verification gate (see `§2B` above); Milestones M3–M4 (`engine`, `stats`, `ui`, `mptcp_mod`, `jumpup` daemon, and full `tests/e2e/` + `tests/e2e_full/` verification) remain **`NOT TESTED`**.
+- **Status:** **`NOT TESTED`** — Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) and Milestone M3.1 (`stats` `StatsAggregator` + `config.dht_bootstrap_nodes`) passed their component/unit/adapter verification gates (see `§2B` and `§2C` above); Milestones M3.2–M4 (`engine`, `ui` incl. WebSocket/IPC telemetry streaming, `mptcp_mod`, `jumpup` daemon, and full `tests/e2e/` + `tests/e2e_full/` verification) remain **`NOT TESTED`**.
 
 ---
 
