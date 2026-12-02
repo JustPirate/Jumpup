@@ -1,0 +1,2666 @@
+#include "jumpup/ui/ui_server.hpp"
+
+#include "dashboard_assets.hpp"
+#include "jumpup/common/types.hpp"
+#include "jumpup/config/config.hpp"
+#include "jumpup/stats/json.hpp"
+#include "jumpup/stats/websocket.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace jumpup::ui {
+
+namespace {
+
+constexpr std::size_t kMaxHttpQueueSize = 256u;
+constexpr std::size_t kMaxWsClientQueueFrames = 16u;
+constexpr std::size_t kMaxWsClientQueueBytes = 512u * 1024u;
+constexpr std::size_t kMaxWsControlFrameBytes = 65536u;
+
+#if defined(_WIN32)
+
+using SocketHandle = SOCKET;
+constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
+
+class WsaSessionGuard {
+public:
+    WsaSessionGuard() noexcept = default;
+    ~WsaSessionGuard() { release(); }
+
+    WsaSessionGuard(const WsaSessionGuard&) = delete;
+    WsaSessionGuard& operator=(const WsaSessionGuard&) = delete;
+
+    common::Result<void> acquire() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (acquired_) {
+            return common::Result<void>::ok();
+        }
+        if (refcount_ == 0u) {
+            WSADATA wsa{};
+            const int rc = ::WSAStartup(MAKEWORD(2, 2), &wsa);
+            if (rc != 0) {
+                return common::Result<void>::err(
+                    EIO, "WSAStartup(2.2) failed with code " + std::to_string(rc));
+            }
+        }
+        ++refcount_;
+        acquired_ = true;
+        return common::Result<void>::ok();
+    }
+
+    void release() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!acquired_) {
+            return;
+        }
+        acquired_ = false;
+        if (refcount_ > 0u) {
+            --refcount_;
+            if (refcount_ == 0u) {
+                ::WSACleanup();
+            }
+        }
+    }
+
+private:
+    bool acquired_ = false;
+    static inline std::mutex mutex_{};
+    static inline std::size_t refcount_ = 0;
+};
+
+int wsa_error_to_errno(int wsa_err) noexcept {
+    switch (wsa_err) {
+        case WSAEADDRINUSE:
+            return EADDRINUSE;
+        case WSAEADDRNOTAVAIL:
+            return EADDRNOTAVAIL;
+        case WSAEACCES:
+            return EACCES;
+        case WSAEINVAL:
+            return EINVAL;
+        case WSAEWOULDBLOCK:
+            return EWOULDBLOCK;
+        case WSAECONNRESET:
+            return ECONNRESET;
+        case WSAECONNABORTED:
+            return ECONNABORTED;
+        case WSAENOTCONN:
+            return ENOTCONN;
+        case WSAESHUTDOWN:
+            return EPIPE;
+        default:
+            return EIO;
+    }
+}
+
+void close_socket(SocketHandle s) noexcept {
+    if (s != kInvalidSocket) {
+        ::closesocket(s);
+    }
+}
+
+bool set_nonblocking(SocketHandle s) noexcept {
+    u_long mode = 1;
+    return ::ioctlsocket(s, FIONBIO, &mode) == 0;
+}
+
+void configure_accepted_socket(SocketHandle s) noexcept {
+    (void)set_nonblocking(s);
+}
+
+bool set_listen_socket_options(SocketHandle s) noexcept {
+    BOOL opt = TRUE;
+    return ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                        reinterpret_cast<const char*>(&opt), sizeof(opt)) == 0;
+}
+
+int last_socket_errno() noexcept {
+    return wsa_error_to_errno(::WSAGetLastError());
+}
+
+bool is_would_block(int err) noexcept {
+    return err == EWOULDBLOCK || err == EAGAIN;
+}
+
+int send_no_sigpipe(SocketHandle s, const char* data, std::size_t len) noexcept {
+    const int chunk = static_cast<int>(std::min<std::size_t>(len, 65536u));
+    return ::send(s, data, chunk, 0);
+}
+
+int poll_single_socket(SocketHandle s, bool want_write, int timeout_ms) noexcept {
+    WSAPOLLFD pfd{};
+    pfd.fd = s;
+    pfd.events = want_write ? POLLWRNORM : POLLRDNORM;
+    const int rc = ::WSAPoll(&pfd, 1, timeout_ms);
+    if (rc <= 0) {
+        return rc;
+    }
+    if (pfd.revents & (POLLERR | POLLNVAL)) {
+        return -1;
+    }
+    if ((pfd.revents & POLLHUP) && !(pfd.revents & (POLLRDNORM | POLLWRNORM))) {
+        return -1;
+    }
+    return 1;
+}
+
+#else
+
+using SocketHandle = int;
+constexpr SocketHandle kInvalidSocket = -1;
+
+void close_socket(SocketHandle fd) noexcept {
+    if (fd >= 0) {
+        ::close(fd);
+    }
+}
+
+bool set_cloexec(SocketHandle fd) noexcept {
+    const int flags = ::fcntl(fd, F_GETFD, 0);
+    if (flags < 0) {
+        return false;
+    }
+    return ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+
+bool set_nonblocking(SocketHandle fd) noexcept {
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags < 0) {
+        return false;
+    }
+    return ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+void configure_accepted_socket(SocketHandle fd) noexcept {
+    (void)set_cloexec(fd);
+    (void)set_nonblocking(fd);
+#if defined(__APPLE__)
+    int one = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#elif !defined(__linux__) && defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+}
+
+bool set_listen_socket_options(SocketHandle fd) noexcept {
+    int one = 1;
+    return ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) == 0;
+}
+
+int last_socket_errno() noexcept {
+    return errno;
+}
+
+bool is_would_block(int err) noexcept {
+    return err == EAGAIN || err == EWOULDBLOCK;
+}
+
+ssize_t send_no_sigpipe(SocketHandle fd,
+                        const char* data,
+                        std::size_t len) noexcept {
+#if defined(__linux__)
+    return ::send(fd, data, len, MSG_NOSIGNAL);
+#elif defined(MSG_NOSIGNAL)
+    return ::send(fd, data, len, MSG_NOSIGNAL);
+#else
+    return ::send(fd, data, len, 0);
+#endif
+}
+
+int poll_single_socket(SocketHandle fd, bool want_write, int timeout_ms) noexcept {
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = want_write ? POLLOUT : POLLIN;
+    while (true) {
+        const int rc = ::poll(&pfd, 1, timeout_ms);
+        if (rc < 0 && errno == EINTR) {
+            continue;
+        }
+        if (rc <= 0) {
+            return rc;
+        }
+        if (pfd.revents & (POLLERR | POLLNVAL)) {
+            return -1;
+        }
+        if ((pfd.revents & POLLHUP) && !(pfd.revents & (POLLIN | POLLOUT))) {
+            return -1;
+        }
+        return 1;
+    }
+}
+
+#endif
+
+std::string ascii_lower(std::string_view sv) {
+    std::string out(sv.size(), '\0');
+    for (std::size_t i = 0; i < sv.size(); ++i) {
+        out[i] = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(sv[i])));
+    }
+    return out;
+}
+
+std::string_view trim_ascii(std::string_view sv) noexcept {
+    while (!sv.empty() &&
+           (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() &&
+           (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+bool header_has_token(std::string_view value, std::string_view token_lower) {
+    std::size_t pos = 0;
+    while (pos < value.size()) {
+        const std::size_t comma = value.find(',', pos);
+        const std::size_t end =
+            (comma == std::string_view::npos) ? value.size() : comma;
+        const std::string_view part = trim_ascii(value.substr(pos, end - pos));
+        if (ascii_lower(part) == token_lower) {
+            return true;
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1u;
+    }
+    return false;
+}
+
+struct ParsedBindAddr {
+    int family = AF_INET;
+    bool is_ipv6 = false;
+    std::string normalized_ip{};
+    sockaddr_storage storage{};
+#if defined(_WIN32)
+    int addrlen = 0;
+#else
+    socklen_t addrlen = 0;
+#endif
+};
+
+common::Result<ParsedBindAddr> parse_numeric_bind_addr(std::string_view bind_ip,
+                                                       uint16_t port) {
+    std::string effective =
+        (bind_ip == "localhost") ? std::string("127.0.0.1")
+                                 : std::string(bind_ip);
+    if (effective.empty()) {
+        return common::Result<ParsedBindAddr>::err(
+            EINVAL, "bind address must not be empty");
+    }
+
+    ParsedBindAddr out{};
+    sockaddr_in sin4{};
+    if (::inet_pton(AF_INET, effective.c_str(), &sin4.sin_addr) == 1) {
+        sin4.sin_family = AF_INET;
+        sin4.sin_port = htons(port);
+        std::memcpy(&out.storage, &sin4, sizeof(sin4));
+        out.family = AF_INET;
+        out.is_ipv6 = false;
+        out.normalized_ip = effective;
+        out.addrlen = sizeof(sin4);
+        return common::Result<ParsedBindAddr>::ok(out);
+    }
+
+    sockaddr_in6 sin6{};
+    if (::inet_pton(AF_INET6, effective.c_str(), &sin6.sin6_addr) == 1) {
+        sin6.sin6_family = AF_INET6;
+        sin6.sin6_port = htons(port);
+        std::memcpy(&out.storage, &sin6, sizeof(sin6));
+        out.family = AF_INET6;
+        out.is_ipv6 = true;
+        out.normalized_ip = effective;
+        out.addrlen = sizeof(sin6);
+        return common::Result<ParsedBindAddr>::ok(out);
+    }
+
+    return common::Result<ParsedBindAddr>::err(
+        EINVAL, "bind address must be a numeric IPv4/IPv6 literal or 'localhost'");
+}
+
+int hex_val(char ch) noexcept {
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return 10 + (ch - 'a');
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return 10 + (ch - 'A');
+    }
+    return -1;
+}
+
+std::optional<std::string> percent_decode_segment(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '%') {
+            if (i + 2u >= raw.size()) {
+                return std::nullopt;
+            }
+            const int hi = hex_val(raw[i + 1u]);
+            const int lo = hex_val(raw[i + 2u]);
+            if (hi < 0 || lo < 0) {
+                return std::nullopt;
+            }
+            const char ch = static_cast<char>((hi << 4) | lo);
+            if (ch == '\0' || ch == '/') {
+                return std::nullopt;
+            }
+            out.push_back(ch);
+            i += 2u;
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+std::optional<std::vector<std::string>> split_and_decode_path(
+    std::string_view raw_path) {
+    std::vector<std::string> segments;
+    if (raw_path.empty() || raw_path.front() != '/') {
+        return std::nullopt;
+    }
+    std::size_t pos = 1u;
+    while (pos < raw_path.size()) {
+        const std::size_t slash = raw_path.find('/', pos);
+        const std::string_view seg =
+            (slash == std::string_view::npos)
+                ? raw_path.substr(pos)
+                : raw_path.substr(pos, slash - pos);
+        auto dec = percent_decode_segment(seg);
+        if (!dec.has_value()) {
+            return std::nullopt;
+        }
+        segments.push_back(std::move(*dec));
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        pos = slash + 1u;
+        if (pos == raw_path.size()) {
+            // Trailing slash on non-root path: represent empty trailing segment
+            // so routes don't silently collide.
+            segments.emplace_back();
+        }
+    }
+    return segments;
+}
+
+std::optional<uint64_t> parse_strict_u64(std::string_view sv) noexcept {
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+    for (const char ch : sv) {
+        if (ch < '0' || ch > '9') {
+            return std::nullopt;
+        }
+    }
+    uint64_t v = 0;
+    const auto [ptr, ec] =
+        std::from_chars(sv.data(), sv.data() + sv.size(), v, 10);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
+        return std::nullopt;
+    }
+    return v;
+}
+
+std::optional<std::map<std::string, std::string>> parse_query_params(
+    std::string_view query) {
+    std::map<std::string, std::string> out;
+    if (query.empty()) {
+        return out;
+    }
+    std::size_t pos = 0;
+    while (pos <= query.size()) {
+        const std::size_t amp = query.find('&', pos);
+        const std::string_view pair =
+            (amp == std::string_view::npos) ? query.substr(pos)
+                                            : query.substr(pos, amp - pos);
+        if (!pair.empty()) {
+            const std::size_t eq = pair.find('=');
+            const std::string_view k_raw =
+                (eq == std::string_view::npos) ? pair : pair.substr(0, eq);
+            const std::string_view v_raw =
+                (eq == std::string_view::npos) ? std::string_view{}
+                                               : pair.substr(eq + 1u);
+            auto k = percent_decode_segment(k_raw);
+            auto v = percent_decode_segment(v_raw);
+            if (!k.has_value() || !v.has_value()) {
+                return std::nullopt;
+            }
+            out[std::move(*k)] = std::move(*v);
+        }
+        if (amp == std::string_view::npos) {
+            break;
+        }
+        pos = amp + 1u;
+    }
+    return out;
+}
+
+struct HttpResponse {
+    int status_code = 200;
+    std::string status_text = "OK";
+    std::string content_type = "application/json; charset=utf-8";
+    std::vector<std::pair<std::string, std::string>> extra_headers{};
+    std::string body{};
+    bool omit_content_type = false;
+
+    static HttpResponse json(int code,
+                             std::string text,
+                             std::string body_str,
+                             std::vector<std::pair<std::string, std::string>> extra = {}) {
+        HttpResponse r{};
+        r.status_code = code;
+        r.status_text = std::move(text);
+        r.content_type = "application/json; charset=utf-8";
+        r.extra_headers = std::move(extra);
+        r.body = std::move(body_str);
+        return r;
+    }
+
+    static HttpResponse json_error(int code,
+                                   std::string text,
+                                   std::string_view err_msg,
+                                   std::vector<std::pair<std::string, std::string>> extra = {}) {
+        stats::JsonObject obj;
+        obj.emplace("error", std::string(err_msg));
+        return json(code, std::move(text),
+                    stats::dump_json(stats::JsonValue(std::move(obj))),
+                    std::move(extra));
+    }
+
+    static HttpResponse method_not_allowed(std::string allow_methods) {
+        return json_error(405, "Method Not Allowed", "Method not allowed",
+                          {{"Allow", std::move(allow_methods)}});
+    }
+};
+
+std::string serialize_http_response(const HttpResponse& r) {
+    std::string out;
+    out.reserve(256u + r.body.size());
+    out.append("HTTP/1.1 ");
+    out.append(std::to_string(r.status_code));
+    out.push_back(' ');
+    out.append(r.status_text);
+    out.append("\r\nConnection: close\r\nCache-Control: no-store\r\n");
+    if (!r.omit_content_type && !r.content_type.empty()) {
+        out.append("Content-Type: ");
+        out.append(r.content_type);
+        out.append("\r\n");
+    }
+    for (const auto& [k, v] : r.extra_headers) {
+        out.append(k);
+        out.append(": ");
+        out.append(v);
+        out.append("\r\n");
+    }
+    if (r.status_code != 204) {
+        out.append("Content-Length: ");
+        out.append(std::to_string(r.body.size()));
+        out.append("\r\n");
+    }
+    out.append("\r\n");
+    if (r.status_code != 204 && !r.body.empty()) {
+        out.append(r.body);
+    }
+    return out;
+}
+
+bool send_all_with_timeout(SocketHandle sock,
+                           std::string_view data,
+                           std::chrono::milliseconds timeout,
+                           const std::atomic<bool>& stop_requested) {
+    std::size_t sent_total = 0;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (sent_total < data.size()) {
+        if (stop_requested.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const auto n = send_no_sigpipe(
+            sock, data.data() + sent_total, data.size() - sent_total);
+        if (n > 0) {
+            sent_total += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n == 0) {
+            return false;
+        }
+        const int err = last_socket_errno();
+        if (err == EINTR) {
+            continue;
+        }
+        if (!is_would_block(err)) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                deadline - now)
+                                .count();
+        const int slice = static_cast<int>(std::min<long long>(rem_ms, 50));
+        const int prc = poll_single_socket(sock, true, std::max(1, slice));
+        if (prc < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct OutboundChunk {
+    std::string data{};
+    std::size_t offset = 0;
+};
+
+struct WsClient {
+    SocketHandle sock = kInvalidSocket;
+    bool closing_after_flush = false;
+    bool evict = false;
+    stats::WsFrameDecoder decoder{kMaxWsControlFrameBytes, true};
+    std::deque<OutboundChunk> send_queue{};
+    std::size_t queued_bytes = 0;
+    std::chrono::steady_clock::time_point last_periodic_push_at{};
+
+    bool enqueue_bytes(std::string bytes) {
+        if (evict || closing_after_flush) {
+            return false;
+        }
+        if (send_queue.size() >= kMaxWsClientQueueFrames ||
+            queued_bytes + bytes.size() > kMaxWsClientQueueBytes) {
+            evict = true;
+            return false;
+        }
+        queued_bytes += bytes.size();
+        send_queue.push_back(OutboundChunk{std::move(bytes), 0u});
+        return true;
+    }
+
+    bool enqueue_ws_frame(stats::WsOpcode opcode, std::string_view payload) {
+        const auto encoded = stats::encode_ws_frame(opcode, payload, true);
+        std::string s(reinterpret_cast<const char*>(encoded.data()),
+                      encoded.size());
+        return enqueue_bytes(std::move(s));
+    }
+
+    bool enqueue_ws_close(uint16_t code, std::string_view reason = {}) {
+        const auto encoded = stats::encode_ws_close_frame(code, reason);
+        std::string s(reinterpret_cast<const char*>(encoded.data()),
+                      encoded.size());
+        const bool ok = enqueue_bytes(std::move(s));
+        closing_after_flush = true;
+        return ok;
+    }
+};
+
+struct PendingWsUpgrade {
+    SocketHandle sock = kInvalidSocket;
+    std::string ws_key{};
+    std::string leftover{};
+};
+
+struct PendingBroadcast {
+    std::string payload{};
+    bool is_forced = false;
+};
+
+std::optional<uint64_t> extract_json_u64(const stats::JsonValue& v) noexcept {
+    if (v.is_uint64()) {
+        return v.as_uint64();
+    }
+    if (v.is_int64()) {
+        const auto iv = *v.as_int64();
+        if (iv >= 0) {
+            return static_cast<uint64_t>(iv);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<uint32_t> extract_json_u32(const stats::JsonValue& v) noexcept {
+    const auto u = extract_json_u64(v);
+    if (!u.has_value() || *u > std::numeric_limits<uint32_t>::max()) {
+        return std::nullopt;
+    }
+    return static_cast<uint32_t>(*u);
+}
+
+std::optional<uint16_t> extract_json_u16(const stats::JsonValue& v) noexcept {
+    const auto u = extract_json_u64(v);
+    if (!u.has_value() || *u > std::numeric_limits<uint16_t>::max()) {
+        return std::nullopt;
+    }
+    return static_cast<uint16_t>(*u);
+}
+
+std::optional<double> extract_json_double(const stats::JsonValue& v) noexcept {
+    if (!v.is_number()) {
+        return std::nullopt;
+    }
+    const auto d = v.as_double();
+    if (!d.has_value() || !std::isfinite(*d)) {
+        return std::nullopt;
+    }
+    return d;
+}
+
+stats::InterfaceTelemetrySnapshot synthesize_interface_from_policy(
+    std::string_view key,
+    const config::InterfacePolicyConfig& pol) {
+    stats::InterfaceTelemetrySnapshot s{};
+    s.ifname = std::string(key);
+    s.native_id = std::string(key);
+    s.enabled = pol.enabled;
+    s.state = pol.enabled ? common::WanState::DOWN
+                          : common::WanState::DISABLED_BY_USER;
+    s.metered = pol.is_metered;
+    s.metered_limit_bytes = pol.metered_limit_bytes;
+    s.metered_cap_mb = pol.metered_cap_mb();
+    s.cost_weight = pol.cost_weight;
+    s.max_peers = pol.max_peers;
+    s.target_peers = pol.target_peers;
+    s.outbound_only = pol.outbound_only;
+    s.fwmark = pol.fwmark.value_or(0u);
+    s.table_id = pol.table_id.value_or(0u);
+    return s;
+}
+
+}  // namespace
+
+struct UiServer::Impl {
+    Impl(UiDependencies d, UiServerOptions opts)
+        : deps(std::move(d)), options(std::move(opts)) {
+        if (!deps.config_mgr) {
+            deps.config_mgr = std::make_shared<config::ConfigManager>();
+        }
+        if (options.ws_push_interval.count() < 10) {
+            options.ws_push_interval = std::chrono::milliseconds(10);
+        }
+        if (options.request_timeout.count() < 100) {
+            options.request_timeout = std::chrono::milliseconds(100);
+        }
+        if (options.max_header_bytes < 1024u) {
+            options.max_header_bytes = 1024u;
+        }
+        if (options.max_ws_clients == 0u) {
+            options.max_ws_clients = 64u;
+        }
+        if (options.worker_threads == 0u) {
+            options.worker_threads = 4u;
+        }
+    }
+
+    ~Impl() { stop(); }
+
+    common::Result<void> start() {
+        std::unique_lock<std::mutex> lock(lifecycle_mutex);
+        while (stopping) {
+            lifecycle_cv.wait(lock);
+        }
+        if (running.load(std::memory_order_acquire)) {
+            return common::Result<void>::ok();
+        }
+        if (deps.stats == nullptr) {
+            return common::Result<void>::err(
+                EINVAL, "UiDependencies::stats must not be null");
+        }
+
+        auto parsed_bind = parse_numeric_bind_addr(options.bind, options.port);
+        if (!parsed_bind) {
+            return common::Result<void>::err(parsed_bind.error());
+        }
+
+#if defined(_WIN32)
+        auto wsa_res = wsa_guard.acquire();
+        if (!wsa_res) {
+            return wsa_res;
+        }
+#endif
+
+        auto fail_cleanup = [this]() {
+            if (active_stream != nullptr && sub_id != 0u) {
+                active_stream->unsubscribe(sub_id);
+                sub_id = 0u;
+            }
+            active_stream = nullptr;
+            if (internal_stream) {
+                internal_stream->stop();
+                internal_stream.reset();
+            }
+            close_listen_and_wakeup();
+#if defined(_WIN32)
+            wsa_guard.release();
+#endif
+        };
+
+        auto wake_res = create_wakeup_channel();
+        if (!wake_res) {
+            fail_cleanup();
+            return wake_res;
+        }
+
+        const auto& addr = parsed_bind.value();
+        bound_ip = addr.normalized_ip;
+        bound_is_ipv6 = addr.is_ipv6;
+
+        listen_sock = ::socket(addr.family, SOCK_STREAM, IPPROTO_TCP);
+        if (listen_sock == kInvalidSocket) {
+            const int err = last_socket_errno();
+            fail_cleanup();
+            return common::Result<void>::err(
+                err, "failed to create HTTP listen socket");
+        }
+
+        (void)set_listen_socket_options(listen_sock);
+        (void)set_nonblocking(listen_sock);
+#if !defined(_WIN32)
+        (void)set_cloexec(listen_sock);
+#endif
+
+        if (::bind(listen_sock,
+                   reinterpret_cast<const sockaddr*>(&addr.storage),
+                   addr.addrlen) != 0) {
+            const int err = last_socket_errno();
+            fail_cleanup();
+            return common::Result<void>::err(
+                err, "failed to bind UI server on " + options.bind + ":" +
+                         std::to_string(options.port));
+        }
+
+        if (::listen(listen_sock, 128) != 0) {
+            const int err = last_socket_errno();
+            fail_cleanup();
+            return common::Result<void>::err(
+                err, "listen() failed on UI server socket");
+        }
+
+        sockaddr_storage bound{};
+#if defined(_WIN32)
+        int blen = sizeof(bound);
+#else
+        socklen_t blen = sizeof(bound);
+#endif
+        if (::getsockname(listen_sock, reinterpret_cast<sockaddr*>(&bound),
+                          &blen) == 0) {
+            if (bound.ss_family == AF_INET) {
+                bound_port.store(
+                    ntohs(reinterpret_cast<const sockaddr_in*>(&bound)->sin_port),
+                    std::memory_order_release);
+            } else if (bound.ss_family == AF_INET6) {
+                bound_port.store(
+                    ntohs(reinterpret_cast<const sockaddr_in6*>(&bound)->sin6_port),
+                    std::memory_order_release);
+            }
+        } else {
+            bound_port.store(options.port, std::memory_order_release);
+        }
+
+        // Seed initial snapshot and set up TelemetryStream subscription.
+        deps.stats->tick();
+        if (deps.telemetry_stream != nullptr) {
+            active_stream = deps.telemetry_stream;
+        } else {
+            stats::TelemetryStreamOptions stream_opts{};
+            stream_opts.push_interval = options.ws_push_interval;
+            stream_opts.tick_aggregator = true;
+            stream_opts.preview_mode = options.preview_mode;
+            stream_opts.enable_ws_server = false;
+            stream_opts.enable_ipc_server = false;
+            internal_stream = std::make_unique<stats::TelemetryStream>(
+                *deps.stats, stream_opts);
+            auto sres = internal_stream->start();
+            if (!sres) {
+                fail_cleanup();
+                return sres;
+            }
+            active_stream = internal_stream.get();
+        }
+
+        stop_requested.store(false, std::memory_order_release);
+        force_push_pending.store(false, std::memory_order_release);
+        sub_id = active_stream->subscribe(
+            [this](uint64_t seq, const std::string& payload) {
+                (void)seq;
+                on_telemetry_frame(payload);
+            });
+
+        running.store(true, std::memory_order_release);
+
+        try {
+            workers.reserve(options.worker_threads);
+            for (std::size_t i = 0; i < options.worker_threads; ++i) {
+                workers.emplace_back([this]() { worker_loop(); });
+            }
+            poll_thread = std::thread([this]() { poll_loop(); });
+        } catch (...) {
+            stop_requested.store(true, std::memory_order_release);
+            http_cv.notify_all();
+            signal_wakeup(true);
+            if (poll_thread.joinable()) {
+                poll_thread.join();
+            }
+            for (auto& w : workers) {
+                if (w.joinable()) {
+                    w.join();
+                }
+            }
+            workers.clear();
+            running.store(false, std::memory_order_release);
+            bound_port.store(0, std::memory_order_release);
+            fail_cleanup();
+            return common::Result<void>::err(
+                ENOMEM, "failed to launch UiServer threads");
+        }
+
+        if (deps.logger != nullptr) {
+            deps.logger->info("ui", "UiServer listening",
+                              {{"url", format_base_url_locked()}});
+        }
+        return common::Result<void>::ok();
+    }
+
+    void stop() {
+        std::unique_lock<std::mutex> lock(lifecycle_mutex);
+        while (stopping) {
+            lifecycle_cv.wait(lock);
+        }
+        if (!running.load(std::memory_order_acquire) && !poll_thread.joinable() &&
+            workers.empty()) {
+            return;
+        }
+        stopping = true;
+
+        // Strict teardown order (SPEC_M33 §4.2.2):
+        // (1) Unsubscribe from TelemetryStream FIRST so no callback fires during teardown.
+        if (active_stream != nullptr && sub_id != 0u) {
+            active_stream->unsubscribe(sub_id);
+            sub_id = 0u;
+        }
+
+        // (2) Stop internal TelemetryStream if owned, keeping active_stream &
+        //     internal_stream alive until poll_thread and workers have joined.
+        if (internal_stream) {
+            internal_stream->stop();
+        }
+
+        // (3) Signal poll loop & worker pool to stop, join all threads before
+        //     clearing active_stream, internal_stream, and sockets.
+        stop_requested.store(true, std::memory_order_release);
+        signal_wakeup(true);
+        http_cv.notify_all();
+
+        std::thread poll_to_join = std::move(poll_thread);
+        std::vector<std::thread> workers_to_join = std::move(workers);
+        workers.clear();
+        lock.unlock();
+
+        if (poll_to_join.joinable()) {
+            poll_to_join.join();
+        }
+        for (auto& w : workers_to_join) {
+            if (w.joinable()) {
+                w.join();
+            }
+        }
+
+        lock.lock();
+        running.store(false, std::memory_order_release);
+        bound_port.store(0, std::memory_order_release);
+        active_stream = nullptr;
+        internal_stream.reset();
+
+        // Drain any remaining queued sockets or pending upgrades/broadcasts.
+        {
+            std::lock_guard<std::mutex> qlock(http_mutex);
+            while (!http_queue.empty()) {
+                close_socket(http_queue.front());
+                http_queue.pop_front();
+            }
+        }
+        {
+            std::lock_guard<std::mutex> ulock(ws_pending_mutex);
+            for (auto& u : pending_ws_upgrades) {
+                close_socket(u.sock);
+            }
+            pending_ws_upgrades.clear();
+            pending_broadcasts.clear();
+        }
+        for (auto& c : ws_clients) {
+            close_socket(c->sock);
+            c->sock = kInvalidSocket;
+        }
+        ws_clients.clear();
+        ws_client_count.store(0, std::memory_order_release);
+
+        close_listen_and_wakeup();
+#if defined(_WIN32)
+        wsa_guard.release();
+#endif
+        stopping = false;
+        lifecycle_cv.notify_all();
+    }
+
+    std::string format_base_url_locked() const {
+        const uint16_t p = bound_port.load(std::memory_order_acquire);
+        if (p == 0u || bound_ip.empty()) {
+            return {};
+        }
+        if (bound_is_ipv6) {
+            return "http://[" + bound_ip + "]:" + std::to_string(p);
+        }
+        return "http://" + bound_ip + ":" + std::to_string(p);
+    }
+
+    std::string base_url() const {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex);
+        return format_base_url_locked();
+    }
+
+    UiDependencies deps;
+    UiServerOptions options;
+
+    mutable std::mutex lifecycle_mutex{};
+    std::condition_variable lifecycle_cv{};
+    bool stopping = false;
+    mutable std::mutex wake_mutex{};
+    std::atomic<bool> running{false};
+    std::atomic<bool> stop_requested{false};
+    std::atomic<bool> force_push_pending{false};
+    std::atomic<uint16_t> bound_port{0};
+    std::atomic<std::size_t> ws_client_count{0};
+    std::string bound_ip{};
+    bool bound_is_ipv6 = false;
+
+    std::unique_ptr<stats::TelemetryStream> internal_stream{};
+    stats::TelemetryStream* active_stream = nullptr;
+    uint64_t sub_id = 0;
+
+    SocketHandle listen_sock = kInvalidSocket;
+#if defined(_WIN32)
+    WsaSessionGuard wsa_guard{};
+    SocketHandle wake_recv = kInvalidSocket;
+    SocketHandle wake_send = kInvalidSocket;
+#else
+    int wake_pipe[2]{-1, -1};
+#endif
+
+    std::thread poll_thread{};
+    std::vector<std::thread> workers{};
+
+    std::mutex http_mutex{};
+    std::condition_variable http_cv{};
+    std::deque<SocketHandle> http_queue{};
+
+    std::mutex ws_pending_mutex{};
+    std::vector<PendingWsUpgrade> pending_ws_upgrades{};
+    std::vector<PendingBroadcast> pending_broadcasts{};
+
+    std::vector<std::unique_ptr<WsClient>> ws_clients{};
+
+private:
+    common::Result<void> create_wakeup_channel() {
+#if defined(_WIN32)
+        wake_recv = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (wake_recv == kInvalidSocket) {
+            return common::Result<void>::err(
+                last_socket_errno(), "failed to create UI wakeup recv socket");
+        }
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = 0;
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (::bind(wake_recv, reinterpret_cast<const sockaddr*>(&addr),
+                   sizeof(addr)) != 0) {
+            return common::Result<void>::err(
+                last_socket_errno(), "failed to bind UI wakeup recv socket");
+        }
+        int namelen = sizeof(addr);
+        if (::getsockname(wake_recv, reinterpret_cast<sockaddr*>(&addr),
+                          &namelen) != 0) {
+            return common::Result<void>::err(
+                last_socket_errno(), "getsockname failed on UI wakeup socket");
+        }
+        (void)set_nonblocking(wake_recv);
+
+        wake_send = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (wake_send == kInvalidSocket) {
+            return common::Result<void>::err(
+                last_socket_errno(), "failed to create UI wakeup send socket");
+        }
+        if (::connect(wake_send, reinterpret_cast<const sockaddr*>(&addr),
+                      sizeof(addr)) != 0) {
+            return common::Result<void>::err(
+                last_socket_errno(), "failed to connect UI wakeup send socket");
+        }
+        (void)set_nonblocking(wake_send);
+        return common::Result<void>::ok();
+#else
+#if defined(__linux__)
+        if (::pipe2(wake_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+            return common::Result<void>::err(
+                common::Error::from_errno(errno, "pipe2(ui wakeup)"));
+        }
+#else
+        if (::pipe(wake_pipe) != 0) {
+            return common::Result<void>::err(
+                common::Error::from_errno(errno, "pipe(ui wakeup)"));
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (!set_cloexec(wake_pipe[i]) || !set_nonblocking(wake_pipe[i])) {
+                return common::Result<void>::err(
+                    common::Error::from_errno(errno, "fcntl(ui wakeup)"));
+            }
+        }
+#endif
+        return common::Result<void>::ok();
+#endif
+    }
+
+    void signal_wakeup(bool for_stop = false) noexcept {
+        std::lock_guard<std::mutex> wlock(wake_mutex);
+        if (!for_stop && stop_requested.load(std::memory_order_acquire)) {
+            return;
+        }
+#if defined(_WIN32)
+        if (wake_send != kInvalidSocket) {
+            const char byte = 1;
+            (void)::send(wake_send, &byte, 1, 0);
+        }
+#else
+        if (wake_pipe[1] >= 0) {
+            const char byte = 1;
+            const ssize_t rc = ::write(wake_pipe[1], &byte, 1);
+            (void)rc;
+        }
+#endif
+    }
+
+    void drain_wakeup() noexcept {
+#if defined(_WIN32)
+        if (wake_recv != kInvalidSocket) {
+            char buf[128]{};
+            while (::recv(wake_recv, buf, static_cast<int>(sizeof(buf)), 0) > 0) {
+            }
+        }
+#else
+        if (wake_pipe[0] >= 0) {
+            char buf[128]{};
+            while (::read(wake_pipe[0], buf, sizeof(buf)) > 0) {
+            }
+        }
+#endif
+    }
+
+    void close_listen_and_wakeup() noexcept {
+        close_socket(listen_sock);
+        listen_sock = kInvalidSocket;
+        std::lock_guard<std::mutex> wlock(wake_mutex);
+#if defined(_WIN32)
+        close_socket(wake_recv);
+        wake_recv = kInvalidSocket;
+        close_socket(wake_send);
+        wake_send = kInvalidSocket;
+#else
+        for (int i = 0; i < 2; ++i) {
+            if (wake_pipe[i] >= 0) {
+                ::close(wake_pipe[i]);
+                wake_pipe[i] = -1;
+            }
+        }
+#endif
+    }
+
+    void notify_telemetry_now() {
+        if (active_stream != nullptr) {
+            force_push_pending.store(true, std::memory_order_release);
+            active_stream->notify_now();
+        }
+    }
+
+    void on_telemetry_frame(const std::string& payload) {
+        if (stop_requested.load(std::memory_order_acquire)) {
+            return;
+        }
+        const bool is_forced =
+            force_push_pending.exchange(false, std::memory_order_acq_rel);
+        {
+            std::lock_guard<std::mutex> lock(ws_pending_mutex);
+            if (pending_broadcasts.size() > 16u) {
+                pending_broadcasts.erase(pending_broadcasts.begin());
+            }
+            pending_broadcasts.push_back(PendingBroadcast{payload, is_forced});
+        }
+        signal_wakeup();
+    }
+
+    std::string current_snapshot_json() const {
+        if (active_stream != nullptr) {
+            std::string json = active_stream->latest_snapshot_json();
+            if (!json.empty()) {
+                return json;
+            }
+        }
+        const auto snap = deps.stats->snapshot();
+        return stats::dump_json(stats::to_json(snap, options.preview_mode));
+    }
+
+    std::optional<std::string> resolve_interface_key(
+        std::string_view name) const {
+        const auto snap = deps.stats->interface_snapshot(name);
+        if (snap.has_value()) {
+            if (deps.config_mgr->interface_policy(name).has_value()) {
+                return std::string(name);
+            }
+            if (!snap->ifname.empty() &&
+                deps.config_mgr->interface_policy(snap->ifname).has_value()) {
+                return snap->ifname;
+            }
+            if (!snap->native_id.empty() &&
+                deps.config_mgr->interface_policy(snap->native_id).has_value()) {
+                return snap->native_id;
+            }
+            if (!snap->ifname.empty()) {
+                return snap->ifname;
+            }
+            return snap->native_id;
+        }
+        if (deps.config_mgr->interface_policy(name).has_value()) {
+            return std::string(name);
+        }
+        return std::nullopt;
+    }
+
+    stats::JsonValue build_interface_json(
+        std::string_view key,
+        const config::InterfacePolicyConfig& fallback_policy) const {
+        if (const auto updated_snap = deps.stats->interface_snapshot(key)) {
+            return stats::to_json(*updated_snap);
+        }
+        return stats::to_json(
+            synthesize_interface_from_policy(key, fallback_policy));
+    }
+
+    HttpResponse handle_rest_request(
+        std::string_view method,
+        std::string_view raw_target,
+        std::string_view body) {
+        std::string_view raw_path = raw_target;
+        std::string_view raw_query{};
+        const std::size_t qpos = raw_target.find('?');
+        if (qpos != std::string_view::npos) {
+            raw_path = raw_target.substr(0, qpos);
+            raw_query = raw_target.substr(qpos + 1u);
+        }
+
+        if (raw_path == "/" || raw_path == "/index.html") {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            HttpResponse r{};
+            r.status_code = 200;
+            r.status_text = "OK";
+            r.content_type = "text/html; charset=utf-8";
+            r.body = std::string(dashboard_html());
+            return r;
+        }
+
+        if (raw_path == "/favicon.ico") {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            HttpResponse r{};
+            r.status_code = 204;
+            r.status_text = "No Content";
+            r.omit_content_type = true;
+            return r;
+        }
+
+        const auto segs_opt = split_and_decode_path(raw_path);
+        if (!segs_opt.has_value()) {
+            return HttpResponse::json_error(400, "Bad Request",
+                                            "Malformed URL path");
+        }
+        const auto& segs = *segs_opt;
+
+        if (segs.size() < 3u || segs[0] != "api" || segs[1] != "v1") {
+            return HttpResponse::json_error(404, "Not Found", "Not found");
+        }
+
+        const std::string& resource = segs[2];
+
+        // /api/v1/ws (non-upgrade requests land here)
+        if (resource == "ws" && segs.size() == 3u) {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            return HttpResponse::json_error(
+                426, "Upgrade Required", "WebSocket upgrade required",
+                {{"Upgrade", "websocket"}, {"Sec-WebSocket-Version", "13"}});
+        }
+
+        // /api/v1/status
+        if (resource == "status" && segs.size() == 3u) {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            const auto snap = deps.stats->snapshot();
+            return HttpResponse::json(
+                200, "OK",
+                stats::dump_json(stats::to_json(snap.status, snap.sequence,
+                                                options.preview_mode)));
+        }
+
+        // /api/v1/interfaces...
+        if (resource == "interfaces") {
+            if (segs.size() == 3u) {
+                if (method != "GET") {
+                    return HttpResponse::method_not_allowed("GET");
+                }
+                const auto ifaces = deps.stats->interfaces_snapshot();
+                stats::JsonArray arr;
+                arr.reserve(ifaces.size());
+                for (const auto& iface : ifaces) {
+                    arr.push_back(stats::to_json(iface));
+                }
+                stats::JsonObject root;
+                root.emplace("interfaces", std::move(arr));
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::JsonValue(std::move(root))));
+            }
+            if (segs.size() == 4u) {
+                if (method != "GET") {
+                    return HttpResponse::method_not_allowed("GET");
+                }
+                const auto iface = deps.stats->interface_snapshot(segs[3]);
+                if (!iface.has_value()) {
+                    return HttpResponse::json_error(404, "Not Found",
+                                                    "Interface not found");
+                }
+                return HttpResponse::json(
+                    200, "OK", stats::dump_json(stats::to_json(*iface)));
+            }
+            if (segs.size() == 5u) {
+                const std::string& iface_name = segs[3];
+                const std::string& action = segs[4];
+                if (action == "enable" || action == "disable") {
+                    if (method != "POST") {
+                        return HttpResponse::method_not_allowed("POST");
+                    }
+                    const auto key_opt = resolve_interface_key(iface_name);
+                    if (!key_opt.has_value()) {
+                        return HttpResponse::json_error(404, "Not Found",
+                                                        "Interface not found");
+                    }
+                    config::InterfacePolicyPatch patch{};
+                    patch.enabled = (action == "enable");
+                    const auto upd = deps.config_mgr->update_interface_policy(
+                        *key_opt, patch);
+                    if (!upd) {
+                        return HttpResponse::json_error(400, "Bad Request",
+                                                        upd.error().message);
+                    }
+                    if (deps.on_policy_changed) {
+                        deps.on_policy_changed();
+                    }
+                    deps.stats->tick();
+                    notify_telemetry_now();
+                    return HttpResponse::json(
+                        200, "OK",
+                        stats::dump_json(
+                            build_interface_json(*key_opt, upd.value())));
+                }
+                if (action == "config") {
+                    if (method != "POST") {
+                        return HttpResponse::method_not_allowed("POST");
+                    }
+                    const auto key_opt = resolve_interface_key(iface_name);
+                    if (!key_opt.has_value()) {
+                        return HttpResponse::json_error(404, "Not Found",
+                                                        "Interface not found");
+                    }
+                    if (trim_ascii(body).empty()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Request body must be a JSON object");
+                    }
+                    auto parsed = stats::parse_json(body);
+                    if (!parsed || !parsed.value().is_object()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Invalid JSON object for interface config");
+                    }
+                    const auto& obj = *parsed.value().as_object();
+                    config::InterfacePolicyPatch patch{};
+
+                    if (const auto it = obj.find("enabled"); it != obj.end()) {
+                        const auto b = it->second.as_bool();
+                        if (!b.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'enabled' must be a boolean");
+                        }
+                        patch.enabled = *b;
+                    }
+
+                    std::optional<bool> metered_val;
+                    std::optional<bool> is_metered_val;
+                    if (const auto it = obj.find("metered"); it != obj.end()) {
+                        const auto b = it->second.as_bool();
+                        if (!b.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'metered' must be a boolean");
+                        }
+                        metered_val = *b;
+                    }
+                    if (const auto it = obj.find("is_metered");
+                        it != obj.end()) {
+                        const auto b = it->second.as_bool();
+                        if (!b.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'is_metered' must be a boolean");
+                        }
+                        is_metered_val = *b;
+                    }
+                    if (metered_val.has_value() && is_metered_val.has_value() &&
+                        *metered_val != *is_metered_val) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Conflicting 'metered' and 'is_metered' values");
+                    }
+                    if (metered_val.has_value()) {
+                        patch.is_metered = *metered_val;
+                    } else if (is_metered_val.has_value()) {
+                        patch.is_metered = *is_metered_val;
+                    }
+
+                    std::optional<uint64_t> limit_from_mb;
+                    std::optional<uint64_t> limit_from_bytes;
+                    if (const auto it = obj.find("metered_cap_mb");
+                        it != obj.end()) {
+                        const auto mb = extract_json_u64(it->second);
+                        if (!mb.has_value() ||
+                            *mb > std::numeric_limits<uint64_t>::max() /
+                                      1048576ULL) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'metered_cap_mb' must be a non-negative integer within uint64 byte bounds");
+                        }
+                        limit_from_mb = (*mb) * 1048576ULL;
+                    }
+                    if (const auto it = obj.find("metered_limit_bytes");
+                        it != obj.end()) {
+                        const auto bytes = extract_json_u64(it->second);
+                        if (!bytes.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'metered_limit_bytes' must be a non-negative integer");
+                        }
+                        limit_from_bytes = *bytes;
+                    }
+                    if (limit_from_mb.has_value() &&
+                        limit_from_bytes.has_value() &&
+                        *limit_from_mb != *limit_from_bytes) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Conflicting 'metered_cap_mb' and 'metered_limit_bytes' values");
+                    }
+                    if (limit_from_bytes.has_value()) {
+                        patch.metered_limit_bytes = *limit_from_bytes;
+                    } else if (limit_from_mb.has_value()) {
+                        patch.metered_limit_bytes = *limit_from_mb;
+                    }
+
+                    if (const auto it = obj.find("cost_weight");
+                        it != obj.end()) {
+                        const auto d = extract_json_double(it->second);
+                        if (!d.has_value() || *d < 1.0) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'cost_weight' must be a finite number >= 1.0");
+                        }
+                        patch.cost_weight = *d;
+                    }
+                    if (const auto it = obj.find("max_peers");
+                        it != obj.end()) {
+                        const auto u = extract_json_u32(it->second);
+                        if (!u.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'max_peers' must be an integer in [0, UINT32_MAX]");
+                        }
+                        patch.max_peers = *u;
+                    }
+                    if (const auto it = obj.find("target_peers");
+                        it != obj.end()) {
+                        const auto u = extract_json_u32(it->second);
+                        if (!u.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'target_peers' must be an integer in [0, UINT32_MAX]");
+                        }
+                        patch.target_peers = *u;
+                    }
+                    if (const auto it = obj.find("outbound_only");
+                        it != obj.end()) {
+                        const auto b = it->second.as_bool();
+                        if (!b.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'outbound_only' must be a boolean");
+                        }
+                        patch.outbound_only = *b;
+                    }
+                    if (const auto it = obj.find("fwmark"); it != obj.end()) {
+                        if (it->second.is_null()) {
+                            patch.fwmark = 0u;
+                        } else {
+                            const auto u = extract_json_u32(it->second);
+                            if (!u.has_value()) {
+                                return HttpResponse::json_error(
+                                    400, "Bad Request",
+                                    "'fwmark' must be an integer in [0, UINT32_MAX]");
+                            }
+                            patch.fwmark = *u;
+                        }
+                    }
+                    if (const auto it = obj.find("table_id");
+                        it != obj.end()) {
+                        if (it->second.is_null()) {
+                            patch.table_id = 0u;
+                        } else {
+                            const auto u = extract_json_u32(it->second);
+                            if (!u.has_value()) {
+                                return HttpResponse::json_error(
+                                    400, "Bad Request",
+                                    "'table_id' must be an integer in [0, UINT32_MAX]");
+                            }
+                            patch.table_id = *u;
+                        }
+                    }
+
+                    const auto upd = deps.config_mgr->update_interface_policy(
+                        *key_opt, patch);
+                    if (!upd) {
+                        return HttpResponse::json_error(400, "Bad Request",
+                                                        upd.error().message);
+                    }
+                    if (deps.on_policy_changed) {
+                        deps.on_policy_changed();
+                    }
+                    deps.stats->tick();
+                    notify_telemetry_now();
+                    return HttpResponse::json(
+                        200, "OK",
+                        stats::dump_json(
+                            build_interface_json(*key_opt, upd.value())));
+                }
+            }
+            return HttpResponse::json_error(404, "Not Found", "Not found");
+        }
+
+        // /api/v1/torrents...
+        if (resource == "torrents") {
+            if (segs.size() == 3u) {
+                if (method == "GET") {
+                    const auto tors = deps.stats->torrents_snapshot();
+                    stats::JsonArray arr;
+                    arr.reserve(tors.size());
+                    for (const auto& t : tors) {
+                        arr.push_back(stats::to_json(t));
+                    }
+                    stats::JsonObject root;
+                    root.emplace("torrents", std::move(arr));
+                    return HttpResponse::json(
+                        200, "OK",
+                        stats::dump_json(stats::JsonValue(std::move(root))));
+                }
+                if (method == "POST") {
+                    if (trim_ascii(body).empty()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Request body must be a JSON object");
+                    }
+                    auto parsed = stats::parse_json(body);
+                    if (!parsed || !parsed.value().is_object()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Invalid JSON object for torrent add");
+                    }
+                    const auto& obj = *parsed.value().as_object();
+
+                    std::string b64;
+                    if (const auto it = obj.find("torrent_base64");
+                        it != obj.end()) {
+                        const auto* s = it->second.as_string();
+                        if (s == nullptr) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'torrent_base64' must be a string");
+                        }
+                        b64 = *s;
+                    }
+
+                    std::string magnet;
+                    bool has_magnet_key = false;
+                    if (const auto it = obj.find("magnet"); it != obj.end()) {
+                        const auto* s = it->second.as_string();
+                        if (s == nullptr) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'magnet' must be a string");
+                        }
+                        magnet = *s;
+                        has_magnet_key = true;
+                    }
+                    if (const auto it = obj.find("magnet_uri");
+                        it != obj.end()) {
+                        const auto* s = it->second.as_string();
+                        if (s == nullptr) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'magnet_uri' must be a string");
+                        }
+                        if (has_magnet_key && !magnet.empty() && !s->empty() &&
+                            magnet != *s) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "Conflicting 'magnet' and 'magnet_uri'");
+                        }
+                        if (magnet.empty()) {
+                            magnet = *s;
+                        }
+                    }
+
+                    std::string save_dir;
+                    if (const auto it = obj.find("save_dir");
+                        it != obj.end()) {
+                        const auto* s = it->second.as_string();
+                        if (s == nullptr) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'save_dir' must be a string");
+                        }
+                        save_dir = *s;
+                    }
+
+                    const bool has_b64 = !b64.empty();
+                    const bool has_mag = !magnet.empty();
+                    if (has_b64 == has_mag) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Provide exactly one of 'torrent_base64' or 'magnet'");
+                    }
+
+                    if (deps.torrent_ctrl == nullptr) {
+                        return HttpResponse::json_error(
+                            503, "Service Unavailable",
+                            "Torrent engine control unavailable");
+                    }
+
+                    common::Result<UiTorrentAddResult> add_res =
+                        has_b64
+                            ? deps.torrent_ctrl->add_torrent_base64(b64,
+                                                                    save_dir)
+                            : deps.torrent_ctrl->add_magnet(magnet, save_dir);
+                    if (!add_res) {
+                        const int eno = add_res.error().err_no;
+                        if (eno == EINVAL) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request", add_res.error().message);
+                        }
+                        if (eno == ENOENT) {
+                            return HttpResponse::json_error(
+                                404, "Not Found", add_res.error().message);
+                        }
+                        return HttpResponse::json_error(
+                            500, "Internal Server Error",
+                            add_res.error().message);
+                    }
+
+                    deps.stats->tick();
+                    notify_telemetry_now();
+
+                    const auto& ar = add_res.value();
+                    stats::JsonObject res_obj;
+                    res_obj.emplace("id", ar.id);
+                    res_obj.emplace("infohash", ar.infohash);
+                    res_obj.emplace("name", ar.name);
+                    res_obj.emplace("save_dir", ar.save_dir);
+                    res_obj.emplace("already_existed", ar.already_existed);
+                    return HttpResponse::json(
+                        200, "OK",
+                        stats::dump_json(stats::JsonValue(std::move(res_obj))));
+                }
+                return HttpResponse::method_not_allowed("GET, POST");
+            }
+            if (segs.size() == 4u) {
+                if (method != "GET") {
+                    return HttpResponse::method_not_allowed("GET");
+                }
+                const auto t = deps.stats->torrent_snapshot(segs[3]);
+                if (!t.has_value()) {
+                    return HttpResponse::json_error(404, "Not Found",
+                                                    "Torrent not found");
+                }
+                return HttpResponse::json(
+                    200, "OK", stats::dump_json(stats::to_json(*t)));
+            }
+            if (segs.size() == 5u) {
+                const std::string& tid = segs[3];
+                const std::string& action = segs[4];
+                if (action != "pause" && action != "resume" &&
+                    action != "remove") {
+                    return HttpResponse::json_error(404, "Not Found",
+                                                    "Not found");
+                }
+                if (method != "POST") {
+                    return HttpResponse::method_not_allowed("POST");
+                }
+
+                bool delete_files = false;
+                if (action == "remove" && !trim_ascii(body).empty()) {
+                    auto parsed = stats::parse_json(body);
+                    if (!parsed || !parsed.value().is_object()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Invalid JSON object for torrent remove");
+                    }
+                    const auto& obj = *parsed.value().as_object();
+                    if (const auto it = obj.find("delete_files");
+                        it != obj.end()) {
+                        const auto b = it->second.as_bool();
+                        if (!b.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'delete_files' must be a boolean");
+                        }
+                        delete_files = *b;
+                    }
+                }
+
+                if (deps.torrent_ctrl == nullptr) {
+                    return HttpResponse::json_error(
+                        503, "Service Unavailable",
+                        "Torrent engine control unavailable");
+                }
+
+                common::Result<void> op_res = common::Result<void>::ok();
+                if (action == "pause") {
+                    op_res = deps.torrent_ctrl->pause_torrent(tid);
+                } else if (action == "resume") {
+                    op_res = deps.torrent_ctrl->resume_torrent(tid);
+                } else {
+                    op_res =
+                        deps.torrent_ctrl->remove_torrent(tid, delete_files);
+                }
+
+                if (!op_res) {
+                    const int eno = op_res.error().err_no;
+                    if (eno == ENOENT) {
+                        return HttpResponse::json_error(404, "Not Found",
+                                                        op_res.error().message);
+                    }
+                    if (eno == EINVAL) {
+                        return HttpResponse::json_error(400, "Bad Request",
+                                                        op_res.error().message);
+                    }
+                    return HttpResponse::json_error(
+                        500, "Internal Server Error", op_res.error().message);
+                }
+
+                deps.stats->tick();
+                notify_telemetry_now();
+
+                stats::JsonObject ok_obj;
+                ok_obj.emplace("ok", true);
+                ok_obj.emplace("id", tid);
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::JsonValue(std::move(ok_obj))));
+            }
+            return HttpResponse::json_error(404, "Not Found", "Not found");
+        }
+
+        // /api/v1/alerts
+        if (resource == "alerts" && segs.size() == 3u) {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            auto qparams = parse_query_params(raw_query);
+            if (!qparams.has_value()) {
+                return HttpResponse::json_error(400, "Bad Request",
+                                                "Malformed query string");
+            }
+            std::optional<std::size_t> limit;
+            std::optional<uint64_t> after_id;
+            if (const auto it = qparams->find("limit"); it != qparams->end()) {
+                const auto v = parse_strict_u64(it->second);
+                if (!v.has_value()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Query parameter 'limit' must be a non-negative integer");
+                }
+                limit = static_cast<std::size_t>(
+                    std::min<uint64_t>(*v, std::numeric_limits<std::size_t>::max()));
+            }
+            if (const auto it = qparams->find("after_id");
+                it != qparams->end()) {
+                const auto v = parse_strict_u64(it->second);
+                if (!v.has_value()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Query parameter 'after_id' must be a non-negative integer");
+                }
+                after_id = *v;
+            }
+
+            std::vector<diag::AlertEntry> alerts;
+            if (after_id.has_value()) {
+                auto all = deps.stats->alerts_snapshot(0);
+                for (auto& a : all) {
+                    if (a.id > *after_id) {
+                        alerts.push_back(std::move(a));
+                    }
+                }
+                if (limit.has_value() && *limit > 0u &&
+                    alerts.size() > *limit) {
+                    alerts.resize(*limit);
+                }
+            } else {
+                alerts = deps.stats->alerts_snapshot(limit.value_or(0u));
+            }
+
+            stats::JsonArray arr;
+            arr.reserve(alerts.size());
+            for (const auto& a : alerts) {
+                arr.push_back(stats::to_json(a));
+            }
+            stats::JsonObject root;
+            root.emplace("alerts", std::move(arr));
+            return HttpResponse::json(
+                200, "OK", stats::dump_json(stats::JsonValue(std::move(root))));
+        }
+
+        // /api/v1/diagnostics
+        if (resource == "diagnostics" && segs.size() == 3u) {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            const auto diag_snap = deps.stats->diagnostics_snapshot();
+            return HttpResponse::json(
+                200, "OK", stats::dump_json(stats::to_json(diag_snap)));
+        }
+
+        // /api/v1/mptcp
+        if (resource == "mptcp" && segs.size() == 3u) {
+            if (method == "GET") {
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(
+                        stats::to_json(deps.stats->mptcp_snapshot())));
+            }
+            if (method == "POST") {
+                if (trim_ascii(body).empty()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Request body must be a JSON object");
+                }
+                auto parsed = stats::parse_json(body);
+                if (!parsed || !parsed.value().is_object()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Invalid JSON object for MPTCP config");
+                }
+                const auto& obj = *parsed.value().as_object();
+                config::MptcpPolicyPatch patch{};
+
+                if (const auto it = obj.find("enabled"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enabled' must be a boolean");
+                    }
+                    patch.enabled = *b;
+                }
+                if (const auto it = obj.find("vps_host"); it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'vps_host' must be a string");
+                    }
+                    patch.vps_host = *s;
+                }
+                if (const auto it = obj.find("vps_port"); it != obj.end()) {
+                    const auto p = extract_json_u16(it->second);
+                    if (!p.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'vps_port' must be an integer in [0, 65535]");
+                    }
+                    patch.vps_port = *p;
+                }
+                if (const auto it = obj.find("path_manager");
+                    it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'path_manager' must be a string");
+                    }
+                    patch.path_manager = *s;
+                }
+                if (const auto it = obj.find("fwmark"); it != obj.end()) {
+                    const auto u = extract_json_u32(it->second);
+                    if (!u.has_value() || *u == 0u) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'fwmark' must be a positive uint32 integer");
+                    }
+                    patch.fwmark = *u;
+                }
+
+                const auto upd = deps.config_mgr->update_mptcp_config(patch);
+                if (!upd) {
+                    return HttpResponse::json_error(400, "Bad Request",
+                                                    upd.error().message);
+                }
+                if (deps.on_mptcp_changed) {
+                    deps.on_mptcp_changed(upd.value());
+                }
+                deps.stats->tick();
+                notify_telemetry_now();
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(
+                        stats::to_json(deps.stats->mptcp_snapshot())));
+            }
+            return HttpResponse::method_not_allowed("GET, POST");
+        }
+
+        // /api/v1/config
+        if (resource == "config" && segs.size() == 3u) {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            return HttpResponse::json(
+                200, "OK",
+                stats::dump_json(stats::to_json(deps.config_mgr->snapshot())));
+        }
+
+        return HttpResponse::json_error(404, "Not Found", "Not found");
+    }
+
+    void handle_http_connection(SocketHandle sock) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + options.request_timeout;
+
+        std::string raw_req;
+        raw_req.reserve(1024u);
+        std::size_t hdr_end = std::string::npos;
+
+        char buf[8192]{};
+        while (hdr_end == std::string::npos) {
+            if (stop_requested.load(std::memory_order_acquire)) {
+                close_socket(sock);
+                return;
+            }
+            const auto n = ::recv(sock, buf, static_cast<int>(sizeof(buf)), 0);
+            if (n > 0) {
+                raw_req.append(buf, static_cast<std::size_t>(n));
+                hdr_end = raw_req.find("\r\n\r\n");
+                if (hdr_end == std::string::npos &&
+                    raw_req.size() > options.max_header_bytes) {
+                    const auto resp = serialize_http_response(
+                        HttpResponse::json_error(
+                            431, "Request Header Fields Too Large",
+                            "HTTP headers exceed max_header_bytes"));
+                    (void)send_all_with_timeout(sock, resp,
+                                                options.request_timeout,
+                                                stop_requested);
+                    close_socket(sock);
+                    return;
+                }
+                if (hdr_end != std::string::npos &&
+                    hdr_end > options.max_header_bytes) {
+                    const auto resp = serialize_http_response(
+                        HttpResponse::json_error(
+                            431, "Request Header Fields Too Large",
+                            "HTTP headers exceed max_header_bytes"));
+                    (void)send_all_with_timeout(sock, resp,
+                                                options.request_timeout,
+                                                stop_requested);
+                    close_socket(sock);
+                    return;
+                }
+                continue;
+            }
+            if (n == 0) {
+                close_socket(sock);
+                return;
+            }
+            const int err = last_socket_errno();
+            if (err == EINTR) {
+                continue;
+            }
+            if (!is_would_block(err)) {
+                close_socket(sock);
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(408, "Request Timeout",
+                                             "Timed out waiting for HTTP headers"));
+                (void)send_all_with_timeout(
+                    sock, resp, std::chrono::milliseconds(1000), stop_requested);
+                close_socket(sock);
+                return;
+            }
+            const auto rem_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                      now)
+                    .count();
+            const int slice = static_cast<int>(std::min<long long>(rem_ms, 50));
+            const int prc = poll_single_socket(sock, false, std::max(1, slice));
+            if (prc < 0) {
+                close_socket(sock);
+                return;
+            }
+        }
+
+        const std::string_view hdr_block(raw_req.data(), hdr_end);
+        std::string leftover = raw_req.substr(hdr_end + 4u);
+
+        const std::size_t first_crlf = hdr_block.find("\r\n");
+        const std::string_view req_line =
+            (first_crlf == std::string_view::npos)
+                ? hdr_block
+                : hdr_block.substr(0, first_crlf);
+
+        const std::size_t sp1 = req_line.find(' ');
+        const std::size_t sp2 =
+            (sp1 == std::string_view::npos) ? std::string_view::npos
+                                            : req_line.find(' ', sp1 + 1u);
+        if (sp1 == std::string_view::npos || sp2 == std::string_view::npos ||
+            req_line.find(' ', sp2 + 1u) != std::string_view::npos) {
+            const auto resp = serialize_http_response(
+                HttpResponse::json_error(400, "Bad Request",
+                                         "Malformed HTTP request line"));
+            (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                        stop_requested);
+            close_socket(sock);
+            return;
+        }
+
+        const std::string_view method = req_line.substr(0, sp1);
+        const std::string_view target =
+            req_line.substr(sp1 + 1u, sp2 - sp1 - 1u);
+        const std::string_view version = req_line.substr(sp2 + 1u);
+        if (method.empty() || target.empty() ||
+            version.rfind("HTTP/1.", 0) != 0) {
+            const auto resp = serialize_http_response(
+                HttpResponse::json_error(400, "Bad Request",
+                                         "Unsupported HTTP request line"));
+            (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                        stop_requested);
+            close_socket(sock);
+            return;
+        }
+
+        bool has_content_length = false;
+        uint64_t content_length = 0;
+        std::string upgrade_val;
+        std::string conn_val;
+        std::string ws_key;
+        std::string ws_ver;
+
+        if (first_crlf != std::string_view::npos) {
+            std::size_t line_pos = first_crlf + 2u;
+            while (line_pos < hdr_block.size()) {
+                const std::size_t next_crlf = hdr_block.find("\r\n", line_pos);
+                const std::size_t line_end =
+                    (next_crlf == std::string_view::npos) ? hdr_block.size()
+                                                          : next_crlf;
+                const std::string_view line =
+                    hdr_block.substr(line_pos, line_end - line_pos);
+                const std::size_t colon = line.find(':');
+                if (colon == std::string_view::npos || colon == 0u) {
+                    const auto resp = serialize_http_response(
+                        HttpResponse::json_error(400, "Bad Request",
+                                                 "Malformed HTTP header"));
+                    (void)send_all_with_timeout(
+                        sock, resp, options.request_timeout, stop_requested);
+                    close_socket(sock);
+                    return;
+                }
+                const std::string name =
+                    ascii_lower(trim_ascii(line.substr(0, colon)));
+                const std::string_view val =
+                    trim_ascii(line.substr(colon + 1u));
+
+                if (name == "transfer-encoding") {
+                    if (ascii_lower(val) != "identity") {
+                        const auto resp = serialize_http_response(
+                            HttpResponse::json_error(
+                                400, "Bad Request",
+                                "Unsupported Transfer-Encoding"));
+                        (void)send_all_with_timeout(
+                            sock, resp, options.request_timeout,
+                            stop_requested);
+                        close_socket(sock);
+                        return;
+                    }
+                } else if (name == "content-length") {
+                    const auto parsed_cl = parse_strict_u64(val);
+                    if (!parsed_cl.has_value()) {
+                        const auto resp = serialize_http_response(
+                            HttpResponse::json_error(
+                                400, "Bad Request",
+                                "Invalid Content-Length header"));
+                        (void)send_all_with_timeout(
+                            sock, resp, options.request_timeout,
+                            stop_requested);
+                        close_socket(sock);
+                        return;
+                    }
+                    if (has_content_length && *parsed_cl != content_length) {
+                        const auto resp = serialize_http_response(
+                            HttpResponse::json_error(
+                                400, "Bad Request",
+                                "Conflicting duplicate Content-Length headers"));
+                        (void)send_all_with_timeout(
+                            sock, resp, options.request_timeout,
+                            stop_requested);
+                        close_socket(sock);
+                        return;
+                    }
+                    has_content_length = true;
+                    content_length = *parsed_cl;
+                } else if (name == "upgrade") {
+                    upgrade_val = ascii_lower(val);
+                } else if (name == "connection") {
+                    if (!conn_val.empty()) {
+                        conn_val.push_back(',');
+                    }
+                    conn_val.append(val);
+                } else if (name == "sec-websocket-key") {
+                    ws_key = std::string(val);
+                } else if (name == "sec-websocket-version") {
+                    ws_ver = std::string(val);
+                }
+
+                if (next_crlf == std::string_view::npos) {
+                    break;
+                }
+                line_pos = next_crlf + 2u;
+            }
+        }
+
+        // Validate Content-Length against max_body_bytes BEFORE allocating body buffer.
+        if (has_content_length &&
+            content_length > static_cast<uint64_t>(options.max_body_bytes)) {
+            const auto resp = serialize_http_response(
+                HttpResponse::json_error(413, "Payload Too Large",
+                                         "Request body exceeds max_body_bytes"));
+            (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                        stop_requested);
+            close_socket(sock);
+            return;
+        }
+
+        // Check WebSocket upgrade on /api/v1/ws
+        std::string_view path_only = target;
+        const std::size_t qpos = target.find('?');
+        if (qpos != std::string_view::npos) {
+            path_only = target.substr(0, qpos);
+        }
+        if (path_only == "/api/v1/ws" && method == "GET" &&
+            upgrade_val == "websocket" &&
+            header_has_token(conn_val, "upgrade") && !ws_key.empty() &&
+            ws_ver == "13") {
+            if (has_content_length && content_length > 0u) {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(
+                        400, "Bad Request",
+                        "WebSocket upgrade must not carry a request body"));
+                (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                            stop_requested);
+                close_socket(sock);
+                return;
+            }
+            if (ws_client_count.load(std::memory_order_acquire) >=
+                options.max_ws_clients) {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(
+                        503, "Service Unavailable",
+                        "Maximum WebSocket client limit reached"));
+                (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                            stop_requested);
+                close_socket(sock);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(ws_pending_mutex);
+                pending_ws_upgrades.push_back(PendingWsUpgrade{
+                    sock, std::move(ws_key), std::move(leftover)});
+            }
+            signal_wakeup();
+            return;
+        }
+
+        // Read exact Content-Length body if present.
+        std::string body;
+        if (has_content_length && content_length > 0u) {
+            const std::size_t cl_sz = static_cast<std::size_t>(content_length);
+            body.reserve(cl_sz);
+            if (!leftover.empty()) {
+                const std::size_t take = std::min(leftover.size(), cl_sz);
+                body.append(leftover.data(), take);
+            }
+            while (body.size() < cl_sz) {
+                if (stop_requested.load(std::memory_order_acquire)) {
+                    close_socket(sock);
+                    return;
+                }
+                const std::size_t rem = cl_sz - body.size();
+                const std::size_t chunk = std::min(rem, sizeof(buf));
+                const auto n = ::recv(sock, buf, static_cast<int>(chunk), 0);
+                if (n > 0) {
+                    body.append(buf, static_cast<std::size_t>(n));
+                    continue;
+                }
+                if (n == 0) {
+                    const auto resp = serialize_http_response(
+                        HttpResponse::json_error(400, "Bad Request",
+                                                 "Incomplete HTTP request body"));
+                    (void)send_all_with_timeout(
+                        sock, resp, options.request_timeout, stop_requested);
+                    close_socket(sock);
+                    return;
+                }
+                const int err = last_socket_errno();
+                if (err == EINTR) {
+                    continue;
+                }
+                if (!is_would_block(err)) {
+                    close_socket(sock);
+                    return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) {
+                    const auto resp = serialize_http_response(
+                        HttpResponse::json_error(
+                            408, "Request Timeout",
+                            "Timed out reading HTTP request body"));
+                    (void)send_all_with_timeout(
+                        sock, resp, std::chrono::milliseconds(1000),
+                        stop_requested);
+                    close_socket(sock);
+                    return;
+                }
+                const auto rem_ms =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        deadline - now)
+                        .count();
+                const int slice =
+                    static_cast<int>(std::min<long long>(rem_ms, 50));
+                const int prc =
+                    poll_single_socket(sock, false, std::max(1, slice));
+                if (prc < 0) {
+                    close_socket(sock);
+                    return;
+                }
+            }
+        }
+
+        const HttpResponse resp_obj = handle_rest_request(method, target, body);
+        const std::string wire = serialize_http_response(resp_obj);
+        (void)send_all_with_timeout(sock, wire, options.request_timeout,
+                                    stop_requested);
+        close_socket(sock);
+    }
+
+    void worker_loop() {
+        while (true) {
+            SocketHandle sock = kInvalidSocket;
+            {
+                std::unique_lock<std::mutex> lock(http_mutex);
+                http_cv.wait(lock, [this]() {
+                    return stop_requested.load(std::memory_order_acquire) ||
+                           !http_queue.empty();
+                });
+                if (stop_requested.load(std::memory_order_acquire)) {
+                    return;
+                }
+                sock = http_queue.front();
+                http_queue.pop_front();
+            }
+            if (sock != kInvalidSocket) {
+                handle_http_connection(sock);
+            }
+        }
+    }
+
+    void accept_pending() {
+        if (listen_sock == kInvalidSocket) {
+            return;
+        }
+        while (true) {
+            sockaddr_storage peer{};
+#if defined(_WIN32)
+            int plen = sizeof(peer);
+#else
+            socklen_t plen = sizeof(peer);
+#endif
+            const SocketHandle conn = ::accept(
+                listen_sock, reinterpret_cast<sockaddr*>(&peer), &plen);
+            if (conn == kInvalidSocket) {
+                const int err = last_socket_errno();
+                if (err == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            configure_accepted_socket(conn);
+            bool queued = false;
+            {
+                std::lock_guard<std::mutex> lock(http_mutex);
+                if (http_queue.size() < kMaxHttpQueueSize) {
+                    http_queue.push_back(conn);
+                    queued = true;
+                }
+            }
+            if (queued) {
+                http_cv.notify_one();
+            } else {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(503, "Service Unavailable",
+                                             "Server request queue full"));
+                (void)send_all_with_timeout(
+                    conn, resp, std::chrono::milliseconds(200), stop_requested);
+                close_socket(conn);
+            }
+        }
+    }
+
+    void process_ws_frames(WsClient& c) {
+        while (!c.evict && !c.closing_after_flush) {
+            const stats::WsDecodeResult res = c.decoder.next_frame();
+            if (res.status == stats::WsDecodeResult::Status::NeedMoreData) {
+                break;
+            }
+            if (res.status == stats::WsDecodeResult::Status::Error) {
+                c.enqueue_ws_close(res.close_code, res.error_message);
+                break;
+            }
+            const stats::WsFrame& f = *res.frame;
+            if (f.opcode == stats::WsOpcode::Ping) {
+                c.enqueue_ws_frame(stats::WsOpcode::Pong, f.payload);
+            } else if (f.opcode == stats::WsOpcode::Close) {
+                c.enqueue_ws_close(1000);
+                break;
+            }
+        }
+    }
+
+    void read_ws_client(WsClient& c) {
+        char buf[8192]{};
+        while (!c.evict && !c.closing_after_flush) {
+            const auto n = ::recv(c.sock, buf, static_cast<int>(sizeof(buf)), 0);
+            if (n > 0) {
+                c.decoder.feed(reinterpret_cast<const uint8_t*>(buf),
+                               static_cast<std::size_t>(n));
+                process_ws_frames(c);
+                continue;
+            }
+            if (n == 0) {
+                c.evict = true;
+                break;
+            }
+            const int err = last_socket_errno();
+            if (err == EINTR) {
+                continue;
+            }
+            if (is_would_block(err)) {
+                break;
+            }
+            c.evict = true;
+            break;
+        }
+    }
+
+    void flush_ws_client(WsClient& c) {
+        while (!c.evict && !c.send_queue.empty()) {
+            auto& front = c.send_queue.front();
+            const std::size_t rem = front.data.size() - front.offset;
+            const auto n = send_no_sigpipe(
+                c.sock, front.data.data() + front.offset, rem);
+            if (n > 0) {
+                const std::size_t sent = static_cast<std::size_t>(n);
+                front.offset += sent;
+                c.queued_bytes -= sent;
+                if (front.offset >= front.data.size()) {
+                    c.send_queue.pop_front();
+                }
+                continue;
+            }
+            if (n == 0) {
+                c.evict = true;
+                break;
+            }
+            const int err = last_socket_errno();
+            if (err == EINTR) {
+                continue;
+            }
+            if (is_would_block(err)) {
+                break;
+            }
+            c.evict = true;
+            break;
+        }
+        if (c.closing_after_flush && c.send_queue.empty()) {
+            c.evict = true;
+        }
+    }
+
+    void adopt_pending_ws_upgrades() {
+        std::vector<PendingWsUpgrade> upgrades;
+        {
+            std::lock_guard<std::mutex> lock(ws_pending_mutex);
+            if (pending_ws_upgrades.empty()) {
+                return;
+            }
+            upgrades.swap(pending_ws_upgrades);
+        }
+
+        const std::string initial_json = current_snapshot_json();
+        const auto now = std::chrono::steady_clock::now();
+
+        for (auto& upg : upgrades) {
+            if (ws_clients.size() >= options.max_ws_clients) {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(
+                        503, "Service Unavailable",
+                        "Maximum WebSocket client limit reached"));
+                (void)send_all_with_timeout(upg.sock, resp,
+                                            std::chrono::milliseconds(200),
+                                            stop_requested);
+                close_socket(upg.sock);
+                continue;
+            }
+
+            const std::string accept =
+                stats::compute_websocket_accept(upg.ws_key);
+            std::string handshake_resp =
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Accept: " +
+                accept + "\r\n\r\n";
+
+            auto client = std::make_unique<WsClient>();
+            client->sock = upg.sock;
+            client->last_periodic_push_at = now;
+            client->enqueue_bytes(std::move(handshake_resp));
+            client->enqueue_ws_frame(stats::WsOpcode::Text, initial_json);
+            if (!upg.leftover.empty()) {
+                client->decoder.feed(upg.leftover);
+                process_ws_frames(*client);
+            }
+            flush_ws_client(*client);
+            if (!client->evict) {
+                ws_clients.push_back(std::move(client));
+            } else {
+                close_socket(client->sock);
+                client->sock = kInvalidSocket;
+            }
+        }
+        ws_client_count.store(ws_clients.size(), std::memory_order_release);
+    }
+
+    void dispatch_pending_broadcasts() {
+        std::vector<PendingBroadcast> items;
+        {
+            std::lock_guard<std::mutex> lock(ws_pending_mutex);
+            if (pending_broadcasts.empty()) {
+                return;
+            }
+            items.swap(pending_broadcasts);
+        }
+        if (ws_clients.empty()) {
+            return;
+        }
+
+        const auto min_periodic_spacing = (options.ws_push_interval * 85) / 100;
+        const auto now = std::chrono::steady_clock::now();
+
+        for (const auto& item : items) {
+            std::optional<std::string> encoded_frame;
+            auto get_frame = [&]() -> const std::string& {
+                if (!encoded_frame.has_value()) {
+                    const auto f = stats::encode_ws_frame(
+                        stats::WsOpcode::Text, item.payload, true);
+                    encoded_frame.emplace(
+                        reinterpret_cast<const char*>(f.data()), f.size());
+                }
+                return *encoded_frame;
+            };
+
+            for (auto& c : ws_clients) {
+                if (c->evict || c->closing_after_flush) {
+                    continue;
+                }
+                if (!item.is_forced &&
+                    (now - c->last_periodic_push_at) < min_periodic_spacing) {
+                    continue;
+                }
+                if (c->enqueue_bytes(get_frame()) && !item.is_forced) {
+                    c->last_periodic_push_at = now;
+                }
+            }
+        }
+    }
+
+    void evict_dead_ws_clients() {
+        bool removed = false;
+        for (auto it = ws_clients.begin(); it != ws_clients.end();) {
+            if ((*it)->evict) {
+                close_socket((*it)->sock);
+                (*it)->sock = kInvalidSocket;
+                it = ws_clients.erase(it);
+                removed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (removed) {
+            ws_client_count.store(ws_clients.size(), std::memory_order_release);
+        }
+    }
+
+    void poll_loop() {
+        while (!stop_requested.load(std::memory_order_acquire)) {
+            constexpr int kPollTimeoutMs = 500;
+
+#if defined(_WIN32)
+            std::vector<WSAPOLLFD> pfds;
+            pfds.reserve(2u + ws_clients.size());
+            if (wake_recv != kInvalidSocket) {
+                pfds.push_back(WSAPOLLFD{wake_recv, POLLRDNORM, 0});
+            }
+            if (listen_sock != kInvalidSocket) {
+                pfds.push_back(WSAPOLLFD{listen_sock, POLLRDNORM, 0});
+            }
+            const std::size_t ws_start = pfds.size();
+            for (const auto& c : ws_clients) {
+                SHORT ev = POLLRDNORM;
+                if (!c->send_queue.empty()) {
+                    ev |= POLLWRNORM;
+                }
+                pfds.push_back(WSAPOLLFD{c->sock, ev, 0});
+            }
+            if (!pfds.empty()) {
+                const int rc = ::WSAPoll(
+                    pfds.data(), static_cast<ULONG>(pfds.size()),
+                    kPollTimeoutMs);
+                (void)rc;
+            }
+#else
+            std::vector<pollfd> pfds;
+            pfds.reserve(2u + ws_clients.size());
+            if (wake_pipe[0] >= 0) {
+                pfds.push_back(pollfd{wake_pipe[0], POLLIN, 0});
+            }
+            if (listen_sock >= 0) {
+                pfds.push_back(pollfd{listen_sock, POLLIN, 0});
+            }
+            const std::size_t ws_start = pfds.size();
+            for (const auto& c : ws_clients) {
+                short ev = POLLIN;
+                if (!c->send_queue.empty()) {
+                    ev |= POLLOUT;
+                }
+                pfds.push_back(pollfd{c->sock, ev, 0});
+            }
+            const int rc = ::poll(
+                pfds.data(), static_cast<nfds_t>(pfds.size()), kPollTimeoutMs);
+            (void)rc;
+#endif
+
+            if (stop_requested.load(std::memory_order_acquire)) {
+                break;
+            }
+
+            drain_wakeup();
+            accept_pending();
+
+            for (std::size_t i = 0;
+                 i < ws_clients.size() && (ws_start + i) < pfds.size(); ++i) {
+                auto& c = *ws_clients[i];
+                const auto rev = pfds[ws_start + i].revents;
+#if defined(_WIN32)
+                if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                    c.evict = true;
+                    continue;
+                }
+                if (rev & POLLRDNORM) {
+                    read_ws_client(c);
+                }
+                if (!c.evict && ((rev & POLLWRNORM) || !c.send_queue.empty())) {
+                    flush_ws_client(c);
+                }
+#else
+                if (rev & (POLLERR | POLLNVAL)) {
+                    c.evict = true;
+                    continue;
+                }
+                if (rev & POLLIN) {
+                    read_ws_client(c);
+                }
+                if (!c.evict && (rev & POLLHUP) && c.send_queue.empty()) {
+                    c.evict = true;
+                    continue;
+                }
+                if (!c.evict && ((rev & POLLOUT) || !c.send_queue.empty())) {
+                    flush_ws_client(c);
+                }
+#endif
+            }
+            evict_dead_ws_clients();
+
+            adopt_pending_ws_upgrades();
+            dispatch_pending_broadcasts();
+
+            for (auto& c : ws_clients) {
+                if (!c->evict && !c->send_queue.empty()) {
+                    flush_ws_client(*c);
+                }
+            }
+            evict_dead_ws_clients();
+        }
+    }
+};
+
+UiServer::UiServer(UiDependencies deps, UiServerOptions options)
+    : impl_(std::make_unique<Impl>(std::move(deps), std::move(options))) {}
+
+UiServer::~UiServer() {
+    stop();
+}
+
+common::Result<void> UiServer::start() {
+    return impl_->start();
+}
+
+void UiServer::stop() {
+    impl_->stop();
+}
+
+bool UiServer::is_running() const noexcept {
+    return impl_->running.load(std::memory_order_acquire);
+}
+
+uint16_t UiServer::actual_port() const noexcept {
+    return impl_->bound_port.load(std::memory_order_acquire);
+}
+
+std::string UiServer::base_url() const {
+    return impl_->base_url();
+}
+
+std::size_t UiServer::active_ws_clients() const noexcept {
+    return impl_->ws_client_count.load(std::memory_order_acquire);
+}
+
+}  // namespace jumpup::ui

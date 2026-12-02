@@ -1,0 +1,194 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "linux-gcc",
+      "displayName": "Linux GCC (Engine=ON)",
+      "description": "Configure JumpUp on Linux with GCC, Ninja, libtorrent engine, and unit tests.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "g++",
+        "JUMPUP_ENABLE_ENGINE": "ON",
+        "JUMPUP_BUILD_TESTS": "ON",
+        "JUMPUP_ENABLE_SANITIZERS": "OFF"
+      }
+    },
+    {
+      "name": "linux-clang",
+      "displayName": "Linux Clang (Engine=ON)",
+      "description": "Configure JumpUp on Linux with Clang, Ninja, libtorrent engine, and unit tests.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "JUMPUP_ENABLE_ENGINE": "ON",
+        "JUMPUP_BUILD_TESTS": "ON",
+        "JUMPUP_ENABLE_SANITIZERS": "OFF"
+      }
+    },
+    {
+      "name": "linux-no-engine",
+      "displayName": "Linux GCC (Engine=OFF)",
+      "description": "Configure JumpUp without Boost or libtorrent-rasterbar.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "g++",
+        "JUMPUP_ENABLE_ENGINE": "OFF",
+        "JUMPUP_BUILD_TESTS": "ON",
+        "JUMPUP_ENABLE_SANITIZERS": "OFF"
+      }
+    },
+    {
+      "name": "linux-asan",
+      "displayName": "Linux GCC ASan+UBSan (Engine=ON)",
+      "description": "Configure JumpUp with AddressSanitizer and UndefinedBehaviorSanitizer.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "g++",
+        "JUMPUP_ENABLE_ENGINE": "ON",
+        "JUMPUP_BUILD_TESTS": "ON",
+        "JUMPUP_ENABLE_SANITIZERS": "ON"
+      }
+    },
+    {
+      "name": "windows-mingw",
+      "displayName": "Windows MinGW-w64 Cross-Compile (Engine=OFF)",
+      "description": "Cross-compile JumpUp portable targets for Windows x86_64 via MinGW-w64.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-w64-x86_64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "JUMPUP_ENABLE_ENGINE": "OFF",
+        "JUMPUP_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows MSVC (Engine=OFF)",
+      "description": "Configure JumpUp on Windows using MSVC without Boost/libtorrent.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "JUMPUP_ENABLE_ENGINE": "OFF",
+        "JUMPUP_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "macos-clang",
+      "displayName": "macOS Clang (Engine=OFF)",
+      "description": "Configure JumpUp on macOS using AppleClang without Boost/libtorrent.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "JUMPUP_ENABLE_ENGINE": "OFF",
+        "JUMPUP_BUILD_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-gcc",
+      "configurePreset": "linux-gcc"
+    },
+    {
+      "name": "linux-clang",
+      "configurePreset": "linux-clang"
+    },
+    {
+      "name": "linux-no-engine",
+      "configurePreset": "linux-no-engine"
+    },
+    {
+      "name": "linux-asan",
+      "configurePreset": "linux-asan"
+    },
+    {
+      "name": "windows-mingw",
+      "configurePreset": "windows-mingw"
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc"
+    },
+    {
+      "name": "macos-clang",
+      "configurePreset": "macos-clang"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-gcc",
+      "configurePreset": "linux-gcc",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-clang",
+      "configurePreset": "linux-clang",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-no-engine",
+      "configurePreset": "linux-no-engine",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-asan",
+      "configurePreset": "linux-asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
