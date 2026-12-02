@@ -59,6 +59,11 @@ TEST(ConfigSaveLoadTest, AtomicSaveAndLoadRoundTripAndErrors) {
     cfg.general.listen_port = 51413;
     cfg.general.enable_tcp = false;
     cfg.general.enable_utp = true;
+    cfg.general.dht_bootstrap_nodes = {
+        "198.51.100.10:19068",
+        "router.bittorrent.com:6881",
+        "[fd00:9999::10]:19068",
+    };
     cfg.general.strict_unmarked = true;
     cfg.ui.bind = "0.0.0.0";
     cfg.ui.port = 18080;
@@ -231,6 +236,59 @@ TEST(ConfigParseErrorTest, RejectsConflictingAliasesMalformedTomlAndBadValues) {
         "[general]\nsave_dir = \"\"\n",
         "[general]\nlog_level = \"verbose\"\n",
         "[general]\nenable_tcp = \"yes\"\n",
+        "[general]\ndht_bootstrap_nodes = \"1.2.3.4:6881\"\n",
+        "[general]\ndht_bootstrap_nodes = [123]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:6881\", 123]\n",
+        "[general]\ndht_bootstrap_nodes = [\"\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"   \"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:6881,5.6.7.8:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4 6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:6881\\n\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\":6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:0\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:06881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:70000\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4:abc\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::1]:0\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::1:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[example.com]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"fd00::1:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"h\xc3\xb6st:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[:]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[:::]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[a:b]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[foo:bar]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[gggg::1]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[1:2:3:4:5:6:7:8:9]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[1:2:3:4:5:6:7::8]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[1::2::3]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[01234::1]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[127.0.0.1:6881]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[fe80::1%eth0]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[fe80::1%25eth0]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::1]]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[[::1]]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::1]x:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::1]:6881]\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::ffff:01.02.03.04]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[::ffff:256.0.2.1]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"[1:2:192.0.2.1::]:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\".:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"-bad:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"bad-:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"bad!host:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"host/path:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"example.com.:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\".example.com:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"a..b:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"01.2.3.4:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"256.1.1.1:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"999.999.999.999:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3:6881\"]\n",
+        "[general]\ndht_bootstrap_nodes = [\"1.2.3.4.5:6881\"]\n",
         "[health]\ndegrade_probe = 1\nprobe_interval_ms = 0\n",
         "[health]\ndegraded_loss = 1.5\n",
         "[health]\ndegraded_loss = -0.1\n",
@@ -402,6 +460,68 @@ TEST(ConfigManagerTest, UpdatesPoliciesSafelyNotifiesOutsideLockAndIsThreadSafe)
         th.join();
     }
     EXPECT_GE(mgr.generation(), 205u);
+}
+
+TEST(ConfigDhtBootstrapNodesTest, ParsesAndValidatesIpv4Ipv6AndHostnames) {
+    const std::string_view toml = R"toml(
+[general]
+enable_dht = true
+dht_bootstrap_nodes = [
+    "198.51.100.10:19068",
+    "127.0.0.1:1",
+    "router.bittorrent.com:6881",
+    "localhost:6881",
+    "0.pool.ntp.org:65535",
+    "[::1]:6881",
+    "[::]:6881",
+    "[2001:db8::1]:6881",
+    "[fd00:9999::10]:19068",
+    "[::ffff:192.0.2.1]:6881",
+    "[1:2:3:4:5:6:7:8]:6881"
+]
+)toml";
+
+    std::vector<std::string> warnings;
+    const auto parsed = parse_toml(toml, &warnings);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    EXPECT_TRUE(warnings.empty());
+    ASSERT_EQ(parsed.value().general.dht_bootstrap_nodes.size(), 11u);
+    EXPECT_EQ(parsed.value().general.dht_bootstrap_nodes[0],
+              "198.51.100.10:19068");
+    EXPECT_EQ(parsed.value().general.dht_bootstrap_nodes[2],
+              "router.bittorrent.com:6881");
+    EXPECT_EQ(parsed.value().general.dht_bootstrap_nodes[5],
+              "[::1]:6881");
+    EXPECT_EQ(parsed.value().general.dht_bootstrap_nodes[9],
+              "[::ffff:192.0.2.1]:6881");
+    EXPECT_EQ(parsed.value().general.dht_bootstrap_nodes[10],
+              "[1:2:3:4:5:6:7:8]:6881");
+
+    const auto serialized = serialize_toml(parsed.value());
+    ASSERT_TRUE(serialized.has_value()) << serialized.error().message;
+    const auto reparsed = parse_toml(serialized.value());
+    ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+    EXPECT_EQ(reparsed.value(), parsed.value());
+}
+
+TEST(ConfigDhtBootstrapNodesTest, AllowsEmptyBootstrapNodesArray) {
+    const std::string_view toml = R"toml(
+[general]
+enable_dht = true
+dht_bootstrap_nodes = []
+)toml";
+
+    std::vector<std::string> warnings;
+    const auto parsed = parse_toml(toml, &warnings);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    EXPECT_TRUE(warnings.empty());
+    EXPECT_TRUE(parsed.value().general.dht_bootstrap_nodes.empty());
+
+    const auto serialized = serialize_toml(parsed.value());
+    ASSERT_TRUE(serialized.has_value()) << serialized.error().message;
+    const auto reparsed = parse_toml(serialized.value());
+    ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+    EXPECT_EQ(reparsed.value(), parsed.value());
 }
 
 }  // namespace
