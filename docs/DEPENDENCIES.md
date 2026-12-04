@@ -18,7 +18,8 @@
 | `cmake` | Installed | `4.5.1-1` | `3.22` | `BSD-3-Clause  MIT` | `cmake`, `ctest` | Primary build system and CTest runner (`CMakeLists.txt`). |
 | `ninja` | Installed | `1.13.2-3` | `1.10` | `Apache-2.0` | `-G Ninja` | Fast CMake build generator. |
 | `make` | Installed | `4.4.1-3` | `4.3` | `GPL3` | `Makefile` | Fallback build driver when `cmake` is unavailable on host. |
-| `pkgconf` | Installed | `3.0.11-1` | `1.8` | `ISC` | `pkg-config` | Resolves `.pc` flags for `gtest`, `libmnl`, `libnftables`, `libnftnl`, and `libtorrent-rasterbar` fallback. |
+| `pkgconf` | Installed | `3.0.11-1` | `1.8` | `ISC` | `pkg-config` | Resolves `.pc` flags for `gtest`, `libmnl`, `libnftables`, `libnftnl`, `tomlplusplus`, and `libtorrent-rasterbar` fallback. |
+| `tomlplusplus` | Installed | `3.5.1-1` | `3.3.0` | `MIT` | `tomlplusplus::tomlplusplus` / `tomlplusplus` | TOML configuration parser and serializer used by `jumpup_config`. |
 | `gtest` | Installed | `1.18.0-1` | `1.14` | `BSD-3-Clause` | `GTest::gtest_main` / `gtest_main` (`1.18.0`) | Unit testing framework for `jumpup_unit_tests` (`tests/unit/test_common.cpp`) and Phase 1+ suites. |
 
 ---
@@ -68,6 +69,7 @@ Observed directly via `ldd /usr/lib/libtorrent-rasterbar.so /usr/lib/libnftables
 |---|---|---|---|---|---|---|
 | `procps-ng` | Installed | `4.0.7-1` | `4.0.0` | `GPL  LGPL` | `sysctl`, `ps` | Configures/verifies `net.ipv4.conf.<iface>.rp_filter=2` in netns E2E and runtime checks. |
 | `python` | Installed | `3.14.10-1` | `3.11` | `PSF-2.0` | `python3` | Runs JSON/YAML/socket assertions in `tests/e2e/` and CI validation. |
+| `nodejs` | Installed | `26.13.1-2` | `20.0` | `MIT` | `node` | Executes headless SPA DOM/JS/WebSocket E2E checks (`tests/e2e_full/lib/spa_e2e_check.mjs`). |
 | `tcpdump` | Installed | `4.99.7-2` | `4.99` | `BSD-3-Clause` | `tcpdump` | Packet-capture leak verification (`RULES.md` §3.12, `REAL_WORLD_TEST_PLAN.md` §2); `tests/e2e/run_e2e.sh` falls back to `e2e_af_packet_probe` when `tcpdump` is absent in minimal environments. |
 | `curl` | Installed | `8.23.0-2` | `8.0` | `curl` | `libcurl` (`8.23.0`) / `curl` CLI | HTTP/tracker diagnostics and API verification. |
 | `libmicrohttpd` | Installed | `1.0.11-1` | `1.0.0` | `LGPL-2.1-or-later` | `libmicrohttpd` (`1.0.11`) | Optional lightweight embedded HTTP library (`/usr/include/microhttpd.h`) alongside `Boost.Beast`. |
@@ -85,7 +87,7 @@ Observed directly via `ldd /usr/lib/libtorrent-rasterbar.so /usr/lib/libnftables
   - If permissive licensing for the main binary is ever required in future phases, firewall management can alternatively be isolated behind an external GPL-2.0 helper process or `/usr/bin/nft` subprocess boundary.
 - **Permissive & Weak-Copyleft Libraries:**
   - `libmnl` (`LGPL2.1`), `libnl` (`LGPL-2.1-only`), and `libmicrohttpd` (`LGPL-2.1-or-later`) permit dynamic linking without imposing GPL terms on the caller, provided LGPL requirements are respected.
-  - `libtorrent-rasterbar` (`BSD-3-Clause`), `gtest` (`BSD-3-Clause`), `boost`/`boost-libs` (`BSL-1.0`), `openssl` (`Apache-2.0`), `zlib` (`Zlib`), `brotli` (`MIT`), `jansson` (`MIT`), and `curl` (`curl`) are permissive licenses compatible with both permissive and GPL-2.0-only distributions.
+  - `libtorrent-rasterbar` (`BSD-3-Clause`), `gtest` (`BSD-3-Clause`), `boost`/`boost-libs` (`BSL-1.0`), `openssl` (`Apache-2.0`), `zlib` (`Zlib`), `brotli` (`MIT`), `jansson` (`MIT`), `tomlplusplus` (`MIT`), `nodejs` (`MIT`), and `curl` (`curl`) are permissive licenses compatible with both permissive and GPL-2.0-only distributions.
 
 ---
 
@@ -96,7 +98,44 @@ For CI (`archlinux:latest`) and developer workstations:
 ```bash
 pacman -Syu --noconfirm --needed \
   git base-devel cmake ninja pkgconf gcc clang \
-  boost boost-libs libtorrent-rasterbar \
+  boost boost-libs libtorrent-rasterbar tomlplusplus \
   iproute2 nftables libmnl libnftnl libnetfilter_conntrack libnl \
-  openssl zlib gtest procps-ng python tcpdump wireshark-cli sysstat util-linux
+  openssl zlib gtest procps-ng python nodejs tcpdump wireshark-cli sysstat util-linux
 ```
+
+---
+
+## 7. Cross-Platform Dependencies & Build Limits (Windows & macOS)
+
+> **Verification & Honesty Notice (`RULES.md` §1.1, §1.6, §3.13):** All live builds and runtime executions on **Windows** and **macOS** are **`NOT TESTED`** on the Arch Linux build host. The dependency lists below match `CMakeLists.txt`, `cmake/platform.cmake`, `cmake/config.cmake`, `CMakePresets.json`, and `.github/workflows/ci.yml` for cross-platform CI compilation.
+
+### 7.1 Windows (`vcpkg` / `MSYS2 mingw-w64`)
+
+- **MSVC + `vcpkg` (`windows-msvc` preset, `x64-windows` triplet):**
+  - `vcpkg install tomlplusplus:x64-windows gtest:x64-windows`
+  - Build tools: MSVC C++20 compiler, `cmake` (`>= 3.22`), `ninja`.
+- **MSYS2 `mingw-w64` (`MINGW64` environment / `windows-mingw` preset):**
+  - Packages: `mingw-w64-x86_64-gcc`, `mingw-w64-x86_64-cmake`, `mingw-w64-x86_64-ninja`, `mingw-w64-x86_64-gtest`, `mingw-w64-x86_64-tomlplusplus`.
+- **Windows SDK System Libraries (`cmake/platform.cmake`, `cmake/ui.cmake`, `cmake/daemon.cmake`):**
+  - `ws2_32` — Winsock2 (`IP_UNICAST_IF`, `IPV6_UNICAST_IF`, `bind()`, sockets).
+  - `iphlpapi` — IP Helper API (`NotifyIpInterfaceChange`, `GetAdaptersAddresses`, `GetIfEntry2`, `CreateIpForwardEntry2`, `SetIpInterfaceEntry`).
+  - `fwpuclnt` — Windows Filtering Platform (`WFP`: `FwpmEngineOpen0`, `FwpmFilterAdd0`).
+  - `rpcrt4` — `UuidFromStringA` for adapter `{GUID}` parsing.
+- **Engine & Protocol Limits on Windows:**
+  - Portable CI jobs (`build-windows-msvc`, `build-windows-mingw`) configure with `-DJUMPUP_ENABLE_ENGINE=OFF` (building `jumpup_common`, `jumpup_platform_core`, core modules, `jumpup_ui`, `jumpup` daemon CLI, and `jumpup_unit_tests` **without** `Boost` or `libtorrent-rasterbar`).
+  - `MPTCP` (`IPPROTO_MPTCP`) is **unsupported** on Windows (`mptcp_supported=false`).
+  - **Host Test Status:** Windows live builds and runtime execution are **`NOT TESTED`** on the Arch Linux host.
+
+### 7.2 macOS (`Homebrew` + AppleClang)
+
+- **Homebrew (`macos-clang` preset):**
+  - `brew install cmake ninja tomlplusplus googletest`
+  - Compiler: AppleClang (`clang++`, C++20) with `-DCMAKE_PREFIX_PATH="$(brew --prefix)"`.
+- **macOS System Frameworks & OS Tools (`cmake/platform.cmake`, `src/platform/macos/`):**
+  - `SystemConfiguration` framework — dynamic network interface/store change notifications.
+  - `CoreFoundation` framework — `CFRunLoop` / `CFString` support for `SystemConfiguration`.
+  - `/sbin/pfctl` — Packet Filter (`pf`) anchor (`com.apple/jumpup_antileak`) used for `route-to` and anti-leak rules (requires `root`).
+- **Engine & Protocol Limits on macOS:**
+  - Portable CI job (`build-macos-clang`) configures with `-DJUMPUP_ENABLE_ENGINE=OFF` (building portable core modules, `jumpup_platform_core`, `jumpup_ui`, `jumpup` daemon CLI, and `jumpup_unit_tests` **without** `Boost` or `libtorrent-rasterbar`).
+  - `MPTCP` (`IPPROTO_MPTCP`) is **unsupported** on macOS (`mptcp_supported=false`).
+  - **Host Test Status:** macOS live builds and runtime execution are **`NOT TESTED`** on the Arch Linux host.

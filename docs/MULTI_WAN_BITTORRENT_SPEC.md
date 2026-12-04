@@ -2,7 +2,7 @@
 
 **Project Name:** JumpUp  
 **Target Platform:** Arch Linux (`x86_64`, Linux kernel 6.x / 7.x)  
-**Status:** Architecture & Design Specification (Pre-Implementation)  
+**Status:** Architecture & Design Specification (Phases 0–4 Implemented; Hardware Benchmarks `E1`–`E10` `NOT TESTED`)  
 **Date:** 2026-11-28  
 
 ---
@@ -295,3 +295,60 @@ JumpUp will expose a lightweight local Web Dashboard (and optional TUI) with rea
    - When **all** active WANs have `outbound_only = true`, `jumpup_engine` disables `enable_incoming_tcp` and `enable_incoming_utp` and binds `<active_wan_ip>:0` (empirically verified to reject incoming BEP 3 peer handshakes immediately and suppress the configured `listen_port`).
    - However, empirical probes and disassembly of installed `libtorrent-rasterbar` 2.1.3 (`session_impl::queue_tracker_request` / `http_tracker_connection::start`) confirm that `libtorrent` 2.1.3 uses the OS ephemeral port (or clamps `0` to `1` when incoming is disabled/unbound) in HTTP tracker `&port=` announces and **cannot** emit `&port=0` via `settings_pack` alone.
 8. **Concurrency & Lifecycle Guarantees:** `sync_wan_network_policy()` is serialized under `sync_mutex_` (`api_mutex_ -> sync_mutex_ -> policy_mutex_`); torrent lifecycle and pause state transitions (`add_torrent_bytes()`, `add_magnet()`, `pause_torrent()`, `resume_torrent()`, `remove_torrent()`, `set_all_wans_down_pause()`) are serialized under `torrent_op_mutex_` (`api_mutex_ -> torrent_op_mutex_ -> torrents_mutex_`); `pending_steered_connects_` is bounded at `8192` entries; `pump_loop()` gates `PieceScheduler` alerts on `has_torrent(tid)`; and `stop()` clears `tracker_endpoints_` and resets `all_wans_down_paused_` to `false`.
+
+---
+
+## 10. Cross-Platform Architecture & Portability (Linux, Windows, macOS)
+
+JumpUp's primary production and benchmark target remains **Arch Linux**, while portable core modules (`common`, `config`, `diag`, `net_discover`, `health_mon`, `bw_meter`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`, `mptcp`, `stats`, `ui`) and the `jumpup` daemon isolate OS-specific networking behind the **Platform Abstraction Layer (PAL)** in `include/jumpup/platform/` and `src/platform/{common,linux,windows,macos}/`.
+
+> **Verification & Honesty Notice (`RULES.md` §1.1, §1.6, §3.13):** Only the **Linux** backend and full engine integration have been compiled and executed at runtime on the Arch Linux build host (`tests/unit`, `tests/e2e`, `tests/e2e_full` in isolated network namespaces). **Windows** and **macOS** live runtime execution, kernel/firewall enforcement, and `JUMPUP_ENABLE_ENGINE=ON` engine builds are **`NOT TESTED`** on the Arch Linux host; cross-platform support for Windows and macOS currently covers PAL implementation, CMake/preset configuration (`CMakePresets.json`), and `.github/workflows/ci.yml` CI compilation with `JUMPUP_ENABLE_ENGINE=OFF`.
+
+### 10.1 Platform Abstraction Layer (PAL) & Licensing Boundary
+- **Six Core PAL Interfaces (`include/jumpup/platform/interfaces.hpp`):**
+  1. `INetDiscovery` — interface enumeration and asynchronous hotplug/address/route event subscription.
+  2. `IProbeTransport` — interface-bound TCP/HTTP/DNS/ICMP health probes.
+  3. `IBwCounters` — passive per-interface byte/packet/error counters.
+  4. `IRouteController` — OS-native per-WAN routing setup/teardown.
+  5. `IAntiLeakController` — firewall anti-leak policy enforcement and interface disablement.
+  6. `ISocketBinder` — socket-level interface binding, `libtorrent` device-ID formatting, and runtime `PlatformCapabilities` reporting.
+- **GPL-2.0 Isolation (`cmake/platform.cmake`):** On Linux, `jumpup_platform_core` links only `libmnl` (`LGPL-2.1`) and `jumpup_route_core` with zero `libnftables` (`GPL-2.0-only`) linkage; `jumpup_platform_linux_fw` isolates the `jumpup_route` (`libnftables`) dependency. On Windows and macOS, `jumpup_platform_core` links only native OS SDK libraries/frameworks.
+- **Cross-Platform Header Hygiene:** `include/jumpup/config`, `src/config`, `include/jumpup/ui`, and `src/ui` contain no unguarded Linux/POSIX-only includes (`<sys/*>`, `<linux/*>`, `<unistd.h>`, `<netlink/*>`), using `#ifdef _WIN32` / `#ifdef __APPLE__` / `#ifdef __linux__` guards where platform primitives differ.
+
+### 10.2 Platform Implementations
+
+#### Linux (`src/platform/linux/` — Primary Target, Verified on Arch Linux)
+- **Discovery & Counters:** `rtnetlink` (`NETLINK_ROUTE` via `libmnl`) for link/address/route events and sysfs (`/sys/class/net/<iface>/statistics/*`) / `rtnetlink` stats for passive bandwidth counters.
+- **Routing & Anti-Leak:** Policy-Based Routing via `ip rule` (`proto 208`) and per-interface routing tables `200+`, combined with `nftables` (`table inet jumpup_antileak`) egress anti-leak enforcement.
+- **Socket Steering & Multipath:** Per-connection `SO_MARK` + `SO_BINDTODEVICE` via `LD_PRELOAD` / in-process `SteerPolicyBridge` (`libjumpup_steer.so`), plus optional kernel `IPPROTO_MPTCP` subflow endpoints (`mptcp_mod`).
+- **IPC & Lifecycle:** `AF_UNIX` stream socket for telemetry IPC; POSIX signal handling (`SIGINT`/`SIGTERM`).
+
+#### Windows (`src/platform/windows/` — Live Runtime `NOT TESTED` on Arch Linux Host)
+- **Discovery & Counters:** Windows **IP Helper API** (`NotifyIpInterfaceChange` for asynchronous interface change notifications without calling `GetAdaptersAddresses` inside the callback, `GetAdaptersAddresses` for adapter/IP/gateway enumeration, and `GetIfEntry2` for link state and `InOctets`/`OutOctets` byte counters). Interfaces are identified by uppercase `{GUID}` `native_id` and `NET_LUID`.
+- **Socket Steering:** **Winsock2** (`ws2_32`) `setsockopt` with `IP_UNICAST_IF` (network byte order via `htonl`) for IPv4, `IPV6_UNICAST_IF` (host byte order) for IPv6, and source IP `bind()`. Because Windows lacks Linux `SO_MARK` / `fwmark` PBR tables and `LD_PRELOAD` `SteerPolicyBridge` (`pbr_supported=false`, `fwmark_supported=false`, `per_connect_hook_supported=false`), `TorrentEngine` falls back to populating `libtorrent`'s score-weighted `outgoing_interfaces` list using uppercase `{GUID}` device IDs.
+- **Routing & Anti-Leak:** `WinRouteController` manages per-interface default routes and metrics via `CreateIpForwardEntry2` / `SetIpInterfaceEntry` / `DeleteIpForwardEntry2`. `WinAntiLeakController` uses **WFP** (**Windows Filtering Platform**, `fwpuclnt`: `FwpmEngineOpen0`, `FwpmTransactionBegin0`, `FwpmFilterAdd0`) inside a `FWPM_SESSION_FLAG_DYNAMIC` session scoped by `FWPM_CONDITION_ALE_APP_ID` (`FwpmGetAppIdFromFileName0`) so JumpUp filters automatically clean up on process exit. Both route modification and WFP require elevated Administrator/UAC privileges (`EACCES` otherwise).
+- **IPC, Lifecycle & Build Limits:** Telemetry IPC uses Windows **Named Pipes** (`CreateNamedPipeA` / `ConnectNamedPipe` at `\\.\pipe\...`); daemon shutdown uses `SetConsoleCtrlHandler`. CI builds (`build-windows-msvc` and `build-windows-mingw` in `.github/workflows/ci.yml` and `CMakePresets.json`) target portable non-engine targets with **`JUMPUP_ENABLE_ENGINE=OFF`** (no `Boost` / `libtorrent-rasterbar`). `MPTCP` (`IPPROTO_MPTCP`) is unsupported (`mptcp_supported=false`).
+
+#### macOS (`src/platform/macos/` — Live Runtime `NOT TESTED` on Arch Linux Host)
+- **Discovery & Counters:** **SystemConfiguration** (`SCDynamicStore` notifications) combined with `getifaddrs` for interface/address enumeration and routing sockets (`sysctl` `CTL_NET`, `PF_ROUTE`, `NET_RT_IFLIST2`) for passive `if_data64` interface byte/packet counters.
+- **Socket Steering:** BSD socket interface binding via `setsockopt` `IP_BOUND_IF` (IPv4) / `IPV6_BOUND_IF` (IPv6) and source IP `bind()`. Because macOS lacks Linux `SO_MARK` / `fwmark` PBR tables and `LD_PRELOAD` `SteerPolicyBridge` (`pbr_supported=false`, `fwmark_supported=false`, `per_connect_hook_supported=false`), `TorrentEngine` falls back to populating `libtorrent`'s score-weighted `outgoing_interfaces` list with BSD interface names (e.g., `en0`).
+- **Firewall & Routing Constraints (`pf` and `NetworkExtension` Concepts):**
+  - `MacRouteController` and `MacAntiLeakController` share `MacPfAnchorManager`, which loads rules into `/sbin/pfctl` under anchor `com.apple/jumpup_antileak` using `pass out quick ... route-to (<iface> <gateway>)` and `block drop out quick ...` (`uid`-scoped when configured), requiring `root` privileges (`geteuid() == 0`, returning `EPERM` otherwise).
+  - **Explicit `pf` Constraints:** Unlike Linux `ip rule` + `SO_MARK` PBR tables, macOS `pf` does not provide per-socket `fwmark` policy routing tables; `pf` `route-to` operates at packet-filter state creation time on anchored rules, relies on `pf` being enabled with a valid anchor token (`pfctl -E` / `-X`), and cannot transparently steer arbitrary unprivileged per-connect sockets without root or privilege separation.
+  - **`NetworkExtension` Concept:** On sandboxed or non-root macOS distributions (e.g., signed App Store / system extension builds), Apple's `NetworkExtension` framework (`NEAppProxyProvider` / `NEFilterDataProvider` / `NWParameters.requiredInterface`) provides per-flow interface binding and content filtering without invoking `/sbin/pfctl`, but requires Apple Developer signing, provisioning entitlements, and a system extension bundle; JumpUp therefore uses `pf` (`pfctl` anchor) in its open-source C++ PAL rather than `NetworkExtension`.
+- **IPC, Lifecycle & Build Limits:** Telemetry IPC uses `AF_UNIX` stream sockets (enforcing the BSD/macOS `< 104`-byte `sockaddr_un.sun_path` limit); lifecycle uses POSIX signal handling. CI (`build-macos-clang` with AppleClang and Ninja) compiles portable targets with **`JUMPUP_ENABLE_ENGINE=OFF`** (no `Boost` / `libtorrent-rasterbar`). `MPTCP` (`IPPROTO_MPTCP`) is unsupported (`mptcp_supported=false`).
+
+### 10.3 Cross-OS Capability & Mechanism Matrix
+
+| Capability / Mechanism | Linux (Primary) | Windows (`NOT TESTED` live) | macOS (`NOT TESTED` live) |
+| :--- | :--- | :--- | :--- |
+| **Interface Discovery** | `rtnetlink` (`NETLINK_ROUTE` / `libmnl`) + D-Bus | IP Helper API (`NotifyIpInterfaceChange`, `GetAdaptersAddresses`) | `SystemConfiguration` + `getifaddrs` |
+| **Passive Counters** | `/sys/class/net` / `rtnetlink` | `GetIfEntry2` (`InOctets` / `OutOctets`) | `PF_ROUTE` (`NET_RT_IFLIST2` via `sysctl`) |
+| **Socket Binding** | `SO_MARK` + `SO_BINDTODEVICE` + `bind()` | Winsock2 `IP_UNICAST_IF` / `IPV6_UNICAST_IF` + `bind()` | `IP_BOUND_IF` / `IPV6_BOUND_IF` + `bind()` |
+| **Per-Connect Engine Steering** | `LD_PRELOAD` / `SteerPolicyBridge` (`per_connect_hook_supported=true`) | `libtorrent` weighted `outgoing_interfaces` (`false`) | `libtorrent` weighted `outgoing_interfaces` (`false`) |
+| **Policy Routing (`pbr_supported`)** | `ip rule` (`proto 208`) + tables `200+` (`true`) | `CreateIpForwardEntry2` / metric (`pbr_supported=false`) | `pf` `route-to` anchor (`pbr_supported=false`) |
+| **Anti-Leak Firewall** | `nftables` (`inet jumpup_antileak`) | `WFP` (`FwpmEngineOpen0` / `FwpmFilterAdd0`) | `pf` (`com.apple/jumpup_antileak`); `NetworkExtension` conceptual only |
+| **MPTCP (`IPPROTO_MPTCP`)** | Supported when kernel `net.mptcp.enabled=1` | Unsupported (`false`) | Unsupported (`false`) |
+| **Telemetry IPC & Signals** | `AF_UNIX`, POSIX signals | Windows `Named Pipes` (`\\.\pipe\...`), `SetConsoleCtrlHandler` | `AF_UNIX` (`< 104` bytes), POSIX signals |
+| **CI Engine Build Status** | `JUMPUP_ENABLE_ENGINE=ON` & `OFF` (GCC/Clang/ASan/netns) | `JUMPUP_ENABLE_ENGINE=OFF` (MSVC + MinGW-w64) | `JUMPUP_ENABLE_ENGINE=OFF` (AppleClang) |
+| **Runtime Verification** | Unit + Netns E2E Verified (`tests/e2e_full`) | **`NOT TESTED`** on Arch Linux host | **`NOT TESTED`** on Arch Linux host |

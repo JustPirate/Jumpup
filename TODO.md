@@ -14,9 +14,9 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 1** | Linux PBR & Socket-Steering Prototype (`route_mgr`, `steer` shim) | **FINISHED** | 100% |
 | **Cross-Platform PAL** | Windows, Linux, macOS platform abstraction layer | **FINISHED** | 100% |
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
-| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI | **IN PROGRESS** | 92% |
-| **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **PENDING** | 0% |
-| **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS** | 40% |
+| **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI, Daemon | **FINISHED** | 100% |
+| **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **FINISHED** | 100% |
+| **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS (E2E Done; Hardware E1–E10 NOT TESTED)** | E2E 198/198; E1–E10 NOT TESTED |
 
 ---
 
@@ -44,8 +44,8 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
   - [x] Libtorrent 2.1.3 API verification against headers (`docs/PHASE1_FINDINGS.md`)
   - [x] Unit test suites (`tests/unit/test_route.cpp`, `tests/unit/test_steer.cpp`, `tests/unit/test_platform.cpp`, `tests/unit/test_config.cpp`, `tests/unit/test_diag.cpp`)
   - [x] E2E network namespace test suites:
-    - [x] `tests/e2e/`: 161/164 passing
-    - [x] `tests/e2e_full/`: 195 total test cases across F08–F23 (81 Tier 1 feature cases, 80 Tier 2 boundary cases, 24 Tier 3 pairwise combinations, 10 Tier 4 netns scenarios)
+    - [x] `tests/e2e/`: 164/164 passing (70 Tier 1, 70 Tier 2, 16 Tier 3, 8 Tier 4)
+    - [x] `tests/e2e_full/`: 198/198 passing across F08–F23 (84 Tier 1 feature cases, 80 Tier 2 boundary cases, 24 Tier 3 pairwise combinations, 10 Tier 4 netns scenarios)
 
 ---
 
@@ -68,7 +68,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 4. Phase 3: Dynamic Peer Scheduler, Core Engine, Recovery & UI (In Progress)
+### 4. Phase 3: Dynamic Peer Scheduler, Core Engine, Recovery & UI (Finished)
 - [x] **Torrent Engine Wrapper (`engine`)** *(Verified M3.2: `jumpup_engine`, `14/14` `jumpup_engine_tests` in GCC/Clang/ASan+UBSan)*
   - [x] Unified `libtorrent::session` lifecycle management (`TorrentEngine` + owned `lt::io_context`, `JumpUpSessionPlugin`)
   - [x] Outgoing peer connection steering integration with `steer` layer (`make_steer_resolver`, `TrackerEndpointSet`, PAL `outgoing_interfaces` fallback)
@@ -102,43 +102,57 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
   - [x] Structured logging implementation with file rotation and journald integration (`src/diag/logger.cpp`)
   - [x] Diagnostic snapshots (`src/diag/diagnostics.cpp`, `src/diag/alerts.cpp`)
   - [x] Unit test suite (`tests/unit/test_diag.cpp`)
-- [x] **User Interface (`ui`)** *(Verified M3.3: `9/9` `jumpup_ui_tests`, `jumpup_ui_preview`, `spa_e2e_check.mjs`, `gw_services.py ws-client`)*
+- [x] **User Interface (`ui`)** *(Verified M3.3 & Section 8: `10/10` `jumpup_ui_tests`, `spa_e2e_check.mjs`, `gw_services.py ws-client`; temporary `jumpup_ui_preview` & `preview_mode` removed)*
   - [x] Local Web Dashboard (HTTP / WebSocket)
   - [x] Real-time interface bandwidth graphs, health indicators, and toggle switches
   - [x] Torrent management table and peer WAN breakdown views
-- [ ] **Daemon Entrypoint & Full E2E Integration (`jumpup`)** *(M3.4 pending)*
+- [x] **Daemon Entrypoint & Full E2E Integration (`jumpup`)** *(Verified M3.4: `src/app/main.cpp`, `8/8` `jumpup_daemon_tests`, `198/198` `tests/e2e_full`)*
 
 ---
 
-### 5. Phase 4: Multipath Networking Module (Pending)
-- [ ] **MPTCP & VPS Module (`mptcp_mod`)**
-  - [ ] Linux `IPPROTO_MPTCP` socket management and `ip mptcp endpoint` integration
-  - [ ] Optional proxy/tunnel to remote VPS for single-seeder aggregation and CGNAT bypass
-  - [ ] Automatic fallback to direct multi-WAN steering when VPS is unreachable
+### 5. Phase 4: Multipath Networking Module (Finished)
+- [x] **MPTCP & VPS Module (`mptcp_mod`)** *(Verified M4: `src/mptcp/mptcp.cpp`, `14/14` `jumpup_mptcp_tests`, `T1-F17-*`/`T2-F17-*`/`T3-14`/`T3-15`/`T4-05` in `tests/e2e_full`)*
+  - [x] Linux `IPPROTO_MPTCP` socket management and `ip mptcp endpoint` integration
+  - [x] Optional proxy/tunnel to remote VPS for single-seeder aggregation and CGNAT bypass *(SOCKS5/MPTCP relay verified in `netns`; physical remote VPS `E8` remains `NOT TESTED`)*
+  - [x] Automatic fallback to direct multi-WAN steering when VPS is unreachable
 
 ---
 
-### 6. Phase 5: Real-World Testing & Benchmarking (Pending)
-- [ ] **Real-World Test Suite (`docs/REAL_WORLD_TEST_PLAN.md`)**
-  - [ ] Experiment 1: Dual-WAN Bandwidth Aggregation (High-Seeder Swarm)
-  - [ ] Experiment 2: Cellular + Fiber Heterogeneous RTT Swarm
-  - [ ] Experiment 3: Sudden Interface Failure (Failover)
-  - [ ] Experiment 4: Interface Recovery (Warmup and Re-balancing)
-  - [ ] Experiment 5: Metered Interface Data Cap Enforcement
-  - [ ] Experiment 6: Single-Seeder Swarm (Direct vs. MPTCP VPS)
-  - [ ] Experiment 7: uTP / LEDBAT Congestion Control on Cellular Link
-  - [ ] Experiment 8: Leak Prevention and Kill Switch Verification (`tcpdump`/`nftables`)
-  - [ ] Experiment 9: Endgame Mode Slow-Worker Mitigation
-  - [ ] Experiment 10: Long-Duration 24-Hour Stability & Resource Consumption
-  *(Note: Tests requiring physical modems or VPS hardware will be marked `NOT TESTED` if hardware is unavailable on host).*
+### 6. Phase 5: Real-World Testing & Benchmarking (E2E Done; Hardware E1–E10 NOT TESTED)
+- [ ] **Real-World Test Suite (`docs/REAL_WORLD_TEST_PLAN.md`)** *(Physical multi-WAN hardware absent on test host: `enp63s0` `NO-CARRIER`, `wwan0`/`usb0` absent, single active `wlan0`, no remote MPTCP VPS — all E1–E10 **`NOT TESTED`**)*
+  - [ ] Experiment 1: Dual-WAN Bandwidth Aggregation (High-Seeder Swarm) — **`NOT TESTED`**
+  - [ ] Experiment 2: Cellular + Fiber Heterogeneous RTT Swarm — **`NOT TESTED`**
+  - [ ] Experiment 3: Sudden Interface Failure (Failover) — **`NOT TESTED`**
+  - [ ] Experiment 4: Interface Recovery (Warmup and Re-balancing) — **`NOT TESTED`**
+  - [ ] Experiment 5: Metered Interface Data Cap Enforcement — **`NOT TESTED`**
+  - [ ] Experiment 6: Single-Seeder Swarm (Direct vs. MPTCP VPS) — **`NOT TESTED`**
+  - [ ] Experiment 7: uTP / LEDBAT Congestion Control on Cellular Link — **`NOT TESTED`**
+  - [ ] Experiment 8: Leak Prevention and Kill Switch Verification (`tcpdump`/`nftables`) — **`NOT TESTED`**
+  - [ ] Experiment 9: Endgame Mode Slow-Worker Mitigation — **`NOT TESTED`**
+  - [ ] Experiment 10: Long-Duration 24-Hour Stability & Resource Consumption — **`NOT TESTED`**
+  *(Note: Automated netns E2E suites `tests/e2e/` `164/164` and `tests/e2e_full/` `198/198` are verified; physical hardware experiments E1–E10 remain `NOT TESTED`.)*
 
 ---
 
-### 7. Cross-Platform Portability (Windows & macOS) (In Progress)
+### 7. Cross-Platform Portability (Windows & macOS) (Complete; Live Windows/macOS NOT TESTED)
 - [x] Platform abstraction layer interface definitions (`include/jumpup/platform/interfaces.hpp`, `platform.hpp`, `types.hpp`)
 - [x] Common platform dispatch mechanism (`src/platform/common/platform_dispatch.cpp`, `types.cpp`)
 - [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder)
 - [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak)
 - [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak)
 - [x] Cross-platform Web Dashboard and configuration management *(Implemented portably via Winsock2/Named Pipes & POSIX sockets/`AF_UNIX`; verified on Linux; Windows/macOS builds `NOT TESTED`)*
-- [ ] CI / cross-compilation configurations *(`CMakePresets.json` & `cmake/toolchains/mingw-w64-x86_64.cmake` added; `.github/workflows/` Windows/macOS runners pending)*
+- [x] CI / cross-compilation configurations *(`.github/workflows/ci.yml` Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) jobs, `CMakePresets.json`, and `cmake/toolchains/mingw-w64-x86_64.cmake` added; live Windows/macOS builds & runtime remain **`NOT TESTED`** locally)*
+
+---
+
+### 8. Next UI & Cleanup Backlog (qBittorrent-Style UX & Mock Removal) (Finished)
+- [x] **qBittorrent-Style Web UI Improvements (`src/ui/dashboard_assets.hpp`, `src/ui/ui_server.cpp`)** *(Verified via `10/10` `jumpup_ui_tests` and `spa_e2e_check.mjs`)*
+  - [x] Separate cluttered `Overview` tab into dedicated views/panels (Torrents front-and-center, WAN Interfaces, MPTCP/Settings, Alerts, Diagnostics)
+  - [x] Add Torrent status filter sidebar (`All`, `Downloading`, `Seeding`, `Paused`, `Completed`, `Errored`), search box, and sortable columns
+  - [x] Add bottom Torrent Detail Inspector pane (`General`, `Trackers`, `Peers` with per-WAN interface column, `Content` file list & priorities)
+  - [x] Add bulk torrent controls (checkboxes, `Pause All`, `Resume All`, batch remove)
+  - [x] Move Add-Torrent form into a modal dialog with drag-and-drop `.torrent` support
+  - [x] Add confirmation dialog before destructive actions (`Delete downloaded files on remove`)
+  - [x] Add global DL/UL speed limiters and global BitTorrent settings modal
+- [x] **Remove Mock / Simulated Preview Code (`MOCK.md` Priority 1)**
+  - [x] Remove `jumpup_ui_preview` (`src/tools/jumpup_ui_preview.cpp` deleted, removed from `cmake/ui.cmake`) and `preview_mode` plumbing across `stats`, `ui`, and tests now that M3.4 `jumpup` daemon is integrated

@@ -118,13 +118,22 @@ flowchart TB
 | Module | Description | Key APIs |
 |:-------|:------------|:---------|
 | **`net_discover`** | Real-time interface detection | `rtnetlink`, NetworkManager D-Bus |
-| **`health_mon`** | Per-interface health state machine | `UP_HEALTHY` → `DEGRADED` → `DOWN` |
+| **`health_mon`** | Per-interface health state machine | `UP_HEALTHY` → `DEGRADED` → `DOWN` / `WARMUP` |
 | **`bw_meter`** | Throughput measurement from kernel counters | `/sys/class/net/*/statistics/` |
-| **`route`** | Policy-based routing & firewall | `libmnl`, `libnftables`, `ip rule` |
-| **`steer`** | Connection-to-WAN assignment | Weighted scoring algorithm |
-| **`config`** | User preferences | TOML (`/etc/jumpup/config.toml`) |
-| **`diag`** | Structured logging & packet-mark audit | `journald`, rotating files |
-| **`platform`** | OS abstraction layer | Linux · macOS · Windows backends |
+| **`route`** | Policy-based routing & anti-leak firewall | `libmnl`, `libnftables`, `ip rule` |
+| **`steer`** | Socket-steering shim & bridge | `LD_PRELOAD`, `SO_MARK`, `SO_BINDTODEVICE` |
+| **`peer_sched`** | Dynamic score-based WAN assignment | Weighted scoring, tracker/DHT steering |
+| **`piece_sched`** | Block completion latency & endgame tuning | `libtorrent` piece picker & slow-WAN cancel |
+| **`recovery_mgr`** | Failover drainage & recovery ramp-up | Immediate abort on `DOWN`, `WARMUP` hysteresis |
+| **`verifier`** | Hash verification & bad-peer quarantine | BEP 3 (SHA-1), BEP 52 (SHA-256), 2-strike ban |
+| **`mptcp`** | Optional multipath TCP & VPS relay | Linux `IPPROTO_MPTCP`, `ip mptcp`, SOCKS5 |
+| **`engine`** | Unified `libtorrent::session` wrapper | `JumpUpSessionPlugin`, per-WAN `listen_interfaces` |
+| **`stats`** | Central telemetry & streaming | `StatsAggregator`, RFC 6455 WS, `AF_UNIX` / Pipes |
+| **`ui`** | Embedded local Web Dashboard | HTTP/REST API, WebSocket SPA (`127.0.0.1:8080`) |
+| **`config`** | User preferences & per-WAN policy | TOML (`/etc/jumpup/config.toml`) |
+| **`diag`** | Structured logging & packet-mark audit | `journald`, rotating files, diagnostic snapshots |
+| **`platform`** | OS abstraction layer (6 PAL interfaces) | Linux (verified) · Windows & macOS (`NOT TESTED` live) |
+| **`app` (`jumpup`)** | Production daemon entrypoint | CLI (`--config`, `--ui-bind`, `--ui-port`), lifecycle |
 
 ---
 
@@ -137,9 +146,9 @@ flowchart TB
 ```bash
 sudo pacman -Syu --noconfirm --needed \
   git base-devel cmake ninja pkgconf gcc \
-  boost boost-libs libtorrent-rasterbar \
+  boost boost-libs libtorrent-rasterbar tomlplusplus \
   iproute2 nftables libmnl libnftnl libnetfilter_conntrack libnl \
-  openssl zlib gtest procps-ng python tcpdump util-linux
+  openssl zlib gtest procps-ng python nodejs tcpdump util-linux
 ```
 
 ### Build
@@ -190,14 +199,33 @@ ctest --test-dir build-asan --output-on-failure
 
 </details>
 
+### Run (`jumpup` Daemon & Web UI)
+
+```bash
+# Inspect CLI flags and version
+./build/jumpup --version
+./build/jumpup --help
+
+# Run with a TOML config and open the local Web UI (requires CAP_NET_ADMIN / root for PBR & nftables)
+sudo LD_PRELOAD="$PWD/build/libjumpup_steer.so" ./build/jumpup \
+  --config /etc/jumpup/config.toml \
+  --ui-bind 127.0.0.1 \
+  --ui-port 8080
+```
+
+Once running, open `http://127.0.0.1:8080` in a browser to manage torrents, inspect per-WAN peer assignments, toggle interfaces, and configure global/MPTCP settings.
+
 ### Test
 
 ```bash
-# Unit tests
+# Unit & adapter tests (7 CTest suites, 224 GTest cases)
 ctest --test-dir build --output-on-failure
 
-# E2E tests (requires root / CAP_NET_ADMIN)
-sudo ./tests/e2e/run_e2e.sh --self-test --verbose
+# Phase 0–1 netns E2E tests (requires root / CAP_NET_ADMIN)
+sudo bash tests/e2e/run_e2e.sh --tier all --build-dir build
+
+# Phase 2–4 full-stack netns E2E tests (198 tests across Tiers 1–4, requires root / CAP_NET_ADMIN)
+sudo bash tests/e2e_full/run_e2e_full.sh --tier all --build-dir build
 ```
 
 ---
@@ -213,7 +241,7 @@ JumpUp has a layered test suite — from fast unit tests to full multi-WAN simul
 | **E2E** | `tests/e2e/` | Multi-WAN simulation in isolated namespaces | `CAP_NET_ADMIN` |
 | **E2E Full** | `tests/e2e_full/` | Full stack with gateway services | `CAP_NET_ADMIN` |
 
-> **Note:** Performance and real-hardware tests follow [REAL_WORLD_TEST_PLAN.md](docs/REAL_WORLD_TEST_PLAN.md). Results that cannot be verified on available hardware are marked `NOT TESTED`, never fabricated.
+> **Note:** Performance and real-hardware tests follow [REAL_WORLD_TEST_PLAN.md](docs/REAL_WORLD_TEST_PLAN.md). Results that cannot be verified on available hardware are marked `NOT TESTED`, never fabricated. Physical hardware benchmarks (`E1`–`E10`) and live Windows/macOS compilation & runtime execution remain **`NOT TESTED`** on the Arch Linux development host.
 
 ---
 

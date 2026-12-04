@@ -47,7 +47,7 @@ For every experiment, record:
 
 | ID | Experiment | Procedure | Acceptance Criteria | Current Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **E1** | **Single Connection Baseline (Wi-Fi)** | Disable all WANs except Wi-Fi. Download official Arch/Ubuntu ISO torrent. | Completes with 100% hash verification; baseline avg/peak DL, UL, RTT, CPU, RAM recorded. | `NOT TESTED` (Pending implementation & hardware run) |
+| **E1** | **Single Connection Baseline (Wi-Fi)** | Disable all WANs except Wi-Fi. Download official Arch/Ubuntu ISO torrent. | Completes with 100% hash verification; baseline avg/peak DL, UL, RTT, CPU, RAM recorded. | `NOT TESTED` (Daemon & netns E2E complete; physical hardware run pending) |
 | **E2** | **Single Connection Baseline (Ethernet)** | Disable all WANs except Ethernet. Download the same torrent. | Completes with 100% hash verification; baseline metrics recorded. | `NOT TESTED` |
 | **E3** | **Two-Interface Operation (Wi-Fi + Ethernet)** | Enable Wi-Fi and Ethernet together. Download the same torrent. | `rx_bytes` counters and `ss` confirm torrent payload traverses **both** interfaces simultaneously; aggregate throughput exceeds the slower single baseline and approaches or exceeds the faster baseline when swarm permits. | `NOT TESTED` |
 | **E4** | **Three-Interface Operation (Wi-Fi + Ethernet + USB Tether)** | Enable Wi-Fi, Ethernet, and USB tethering (4G/5G) simultaneously. | All 3 interfaces carry verified torrent payload; per-interface utilization and aggregate throughput recorded. | `NOT TESTED` |
