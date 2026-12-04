@@ -1,18 +1,18 @@
 # JumpUp Test & Verification Results
 
 **Project:** JumpUp — Multi-WAN BitTorrent Client  
-**Last Updated:** 2026-12-02T18:02:49Z  
-**Target OS:** Arch Linux (`x86_64`, Kernel `7.2.11-arch1-1`)  
-**Current Gate Status:** **Phase 2 Gate PASSED + Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`) Verification Gate PASSED + Milestone M3.1 (`jumpup_stats` `StatsAggregator` + `config.dht_bootstrap_nodes`) Verification Gate PASSED + Milestone M3.2 (`jumpup_engine`) Verification Gate PASSED + Milestone M3.3 (`jumpup_stats` WS/IPC + `jumpup_ui` Web Dashboard + `jumpup_ui_preview`) Verification Gate PASSED** (`Stats*` `21/21`; `jumpup_ui_tests` `9/9`; `ctest` `5/5` GCC & Clang / `3/3` `Engine=OFF` / `2/2` ASan+UBSan; `0` compiler warnings; `spa_e2e_check.mjs` + `gw_services.py ws-client` live headless SPA/WS E2E; `nm -u`/`ldd` `0` `libnftables`/`Boost`/`libtorrent` in `stats`/`ui`; header hygiene OK; Gate 2 Reviewer Shard 1 & 2 `APPROVE`; Gate 2 Challenger `CONFIRMED`); M3.4 (`jumpup` daemon), M4 (`mptcp_mod`), full `tests/e2e/` & `tests/e2e_full/` suites, Windows/macOS builds, and Real-World Hardware Experiments (`E1`–`E10`) **`NOT TESTED`**
+**Last Updated:** 2026-12-04T11:28:30Z  
+**Target OS:** Arch Linux (`x86_64`, Kernel `7.3.6-arch1-1` observed on `2026-12-04`; initial baseline `7.2.11-arch1-1` on `2026-11-30`)  
+**Current Gate Status:** **Phases 0–4 + Section 8 qBittorrent Web UI & Mock Removal VERIFIED (`ctest` `7/7` / `224` GTest cases across GCC, Clang, ASan+UBSan, `5/5` `Engine=OFF`, `65/65` `Makefile` GCC/Clang, `0` warnings; `tests/integration/` `3/3`; `tests/e2e/` `164/164`; `tests/e2e_full/` `198/198` + `5/5` self-tests)**; Windows/macOS builds & runtime (**`NOT TESTED`**), `systemd-networkd` & `mptcpd` (**`NOT TESTED`**), absent diagnostic tools (`pidstat`/`tshark`/`iperf3`), and Physical Real-World Hardware Experiments (`E1`–`E10`) (**`NOT TESTED`**)
 
 > **Verification Scope & Evidence Integrity (`RULES.md` §1 & §3.10):**  
-> All host hardware, package, service, and network interface records below were directly measured on this host on `2026-11-30`. All Phase 0–2 networking, routing, socket-steering, firewall anti-leak, discovery, health-monitoring, and bandwidth-metering integration tests—as well as Milestone M2 in-process hook and concurrency probes (`unshare -Urn`) and `libtorrent` adapter/plugin tests (loopback TCP sockets), Milestone M3.1 `stats`/`config` unit and ASan/UBSan adversarial probes, Milestone M3.2 `jumpup_engine` real `lt::session` loopback/Boost.Asio/ASan+UBSan suites, and Milestone M3.3 `jumpup_stats` WS/IPC + `jumpup_ui` HTTP/REST/RFC 6455 WS + `jumpup_ui_preview --preview` headless SPA/WS checks (using simulated preview telemetry for dashboard verification)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback/stubbed/preview unit harnesses, which verify kernel PBR, `nftables`, `rtnetlink`, `bw_meter`, M2, M3.1, M3.2, and M3.3 component logic in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. M3.4 `jumpup` daemon, M4 `mptcp_mod`, full `tests/e2e/` & `tests/e2e_full/` suites, Windows/macOS builds, physical multi-WAN interfaces (`enp63s0`, `wwan0`, `usb0`), remote VPS/MPTCP infrastructure, inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
+> All host hardware, package, service, and network interface records below were directly measured on this host (`2026-11-30` baseline, re-verified on `2026-12-04` under kernel `7.3.6-arch1-1`). All Phase 0–4 unit, adapter, daemon (`jumpup`), `mptcp_mod`, `ui`/`stats` REST/WebSocket/IPC, routing, socket-steering, anti-leak firewall, discovery, health-monitoring, and bandwidth-metering checks—including `tests/integration/` (`3/3`), `tests/e2e/` (`164/164`), and `tests/e2e_full/` (`198/198`)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback/unit harnesses, which verify full software & kernel integration in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. Live Windows/macOS compilation & runtime, physical multi-WAN interfaces (`enp63s0` `NO-CARRIER`, `wwan0`/`usb0` absent, single active `wlan0`), remote MPTCP VPS infrastructure (`E8`), inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
 
 ---
 
 ## 1. Host Hardware, Kernel, Software, & Network Capability Baseline
 
-Observed directly on `2026-11-30T12:24:18Z` (`date -u +"%Y-%m-%dT%H:%M:%SZ"`).
+Observed initially on `2026-11-30T12:24:18Z` (`date -u +"%Y-%m-%dT%H:%M:%SZ"`), and re-verified on `2026-12-04T11:28:30Z` (`uname -r` -> `7.3.6-arch1-1`; `NetworkManager` `active`, `systemd-networkd` `inactive`, `mptcpd` `inactive`; `enp63s0` `DOWN` `NO-CARRIER`, `wlan0` `UP`, `wwan0`/`usb0` absent; `pidstat`/`tshark`/`iperf3`/`x86_64-w64-mingw32-g++` absent).
 
 ### 1.1 Hardware, Kernel, OS, & Storage
 
@@ -245,7 +245,9 @@ All Milestone M3.2 final-tree checks below were verified on `2026-12-02` (`2026-
 
 ---
 
-## 2E. Milestone M3.3 Verification Gate (`jumpup_stats` WS/IPC + `jumpup_ui` Dashboard + `jumpup_ui_preview`)
+## 2E. Milestone M3.3 Verification Gate (Historical Audit: `jumpup_stats` WS/IPC + `jumpup_ui` Dashboard)
+
+> **Supersession Note (Section 8 / M3.4):** The `jumpup_ui_preview` tool and `preview_mode` plumbing used to exercise the M3.3 dashboard prior to M3.4 were **subsequently removed** from the repository (`src/tools/jumpup_ui_preview.cpp` deleted; `preview_mode` stripped from `stats`, `ui`, and tests; see `MOCK.md` Priority 1 and `§2F` below). Section `2E` preserves the original `2026-12-02` M3.3 verification record.
 
 All Milestone M3.3 checks below were verified on `2026-12-02` (`2026-12-02T17:56:49Z` – `2026-12-02T18:01:00Z`) from `/media/pirate/Shared/currently working/jumpup` across independent Gate 1 and Gate 2 verification roles (Gate 1 Tester `PASS`, Gate 2 Reviewer Shard 1 & Shard 2 `APPROVE`, Gate 2 Challenger `CONFIRMED`). All temporary `/tmp/jumpup-*` scratch build directories were removed after verification.
 
@@ -271,13 +273,101 @@ All Milestone M3.3 checks below were verified on `2026-12-02` (`2026-12-02T17:56
 - **HTTP / JSON Boundary Fuzzing & Error Matrix:** Oversized payload `413` pre-allocation check, `405 Method Not Allowed` across `20` method/endpoint combinations, and malformed HTTP/JSON boundary fuzzing all `PASSED`.
 - **WebSocket & `AF_UNIX` Stalled-Client Eviction:** RFC 6455 protocol violation (`1002`) and oversized frame (`1009`) closures, WebSocket stalled-client eviction (`26 ms`), and `AF_UNIX` IPC stalled-client eviction (`0 ms`) `PASSED`.
 - **SPA Security & Concurrency Under ASan+UBSan:** XSS `textContent` DOM-injection probe `PASSED`; `10` rounds of concurrent REST/WS/IPC teardown stress under ASan+UBSan `PASSED` (`0` leaks, `0` UB); live `spa_e2e_check.mjs` + `gw_services.py ws-client` run confirmed **`dt = 2.827s`**.
-- **M3.3 Explicit `NOT TESTED` Caveats:** Windows and macOS native builds/runtime (cross-compilers and host SDKs absent; Winsock2/Named Pipe code paths unexecuted on Linux), `jumpup` daemon (M3.4), `mptcp_mod` (M4), full `tests/e2e/` & `tests/e2e_full/` suites, and physical multi-WAN hardware experiments `E1`–`E10`.
+- **M3.3 Historical Explicit `NOT TESTED` Caveats:** Windows and macOS native builds/runtime (cross-compilers and host SDKs absent; Winsock2/Named Pipe code paths unexecuted on Linux; **`NOT TESTED`**), `jumpup` daemon (M3.4, subsequently verified in `§2F` & `§3`), `mptcp_mod` (M4, subsequently verified in `§2F` & `§3`), full `tests/e2e/` & `tests/e2e_full/` suites (subsequently verified in `§3`), and physical multi-WAN hardware experiments `E1`–`E10` (**`NOT TESTED`**).
 
 ---
 
-## 3. Phase 3–4 Daemon & E2E Verification Log (Reserved)
+## 2F. Current Full-Tree Verification Gate (M3.4 `jumpup` Daemon, Phase 4 `mptcp_mod`, Section 8 Web UI & Mock Removal)
 
-- **Status:** **`NOT TESTED`** — Milestone M2 (`SteerPolicyBridge`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`), Milestone M3.1 (`stats` `StatsAggregator` + `config.dht_bootstrap_nodes`), Milestone M3.2 (`jumpup_engine`), and Milestone M3.3 (`jumpup_stats` WS/IPC + `jumpup_ui` Web Dashboard + `jumpup_ui_preview`) passed their component/unit/adapter/loopback/headless verification gates (see `§2B`, `§2C`, `§2D`, and `§2E` above); Milestone M3.4 (`jumpup` daemon), Milestone M4 (`mptcp_mod`), and full `tests/e2e/` + `tests/e2e_full/` verification remain **`NOT TESTED`**.
+All checks below were executed on `2026-12-04` (`2026-12-04T11:28:30Z`, kernel `7.3.6-arch1-1`) on the complete tree including M3.4 (`src/app/main.cpp`), Phase 4 (`src/mptcp/mptcp.cpp`), and Section 8 qBittorrent-style Web UI & `jumpup_ui_preview` removal. All temporary scratch builds under `<appDataDir>/scratch/teamwork_tmp/` were removed after verification.
+
+### 2F.1 Multi-Toolchain, Sanitizer, & `Makefile` Verification Matrix
+
+| Build Configuration | Exact Command | Targets / Steps | Warnings | Test Suite Result | Wall Time |
+|---|---|---|---|---|---|
+| **GCC `Engine=ON` (Primary `build/`)** | `cmake -S . -B build -G Ninja -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON && cmake --build build --clean-first -j"$(nproc)" && ctest --test-dir build --output-on-failure` | `107/107` | `0` | **7/7 CTest suites (224 GTest cases) PASSED** | cfg `0.13s`, build `30.31s`, ctest `24.22s`, total `54.65s` |
+| **Clang `Engine=ON` (Scratch)** | `CXX=clang++ CC=clang cmake -S . -B <scratch>/clang_engine_on -G Ninja -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON && cmake --build ... && ctest ...` | `107/107` | `0` | **7/7 CTest suites PASSED** | cfg `0.56s`, build `30.41s`, ctest `24.06s`, total `55.04s` |
+| **GCC `Engine=OFF` (Scratch)** | `cmake -S . -B <scratch>/gcc_engine_off -G Ninja -DJUMPUP_ENABLE_ENGINE=OFF -DJUMPUP_BUILD_TESTS=ON && cmake --build ... && ctest ...` | `93/93` | `0` | **5/5 CTest suites PASSED** (`libjumpup_engine.a` & `jumpup_engine_tests` omitted; `jumpup --version` -> `jumpup 0.1.0`) | cfg `0.47s`, build `24.00s`, ctest `8.32s`, total `32.80s` |
+| **GCC `ASan+UBSan Engine=ON` (Scratch)** | `cmake -S . -B <scratch>/gcc_asan_ubsan -G Ninja -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON -DJUMPUP_ENABLE_SANITIZERS=ON && cmake --build ... && ctest ...` | `107/107` | `0` | **7/7 CTest suites PASSED** | cfg `0.50s`, build `56.86s`, ctest `26.79s`, total `84.15s` |
+| **`Makefile` GCC (Phase 0+1, Scratch)** | `make BUILD_DIR="<scratch>/make_gcc" test` | Phase 0+1 targets | `0` | **65/65 tests (23 suites) PASSED** | `54.18s` |
+| **`Makefile` Clang (Phase 0+1, Scratch)** | `CXX=clang++ make BUILD_DIR="<scratch>/make_clang" test` | Phase 0+1 targets | `0` | **65/65 tests (23 suites) PASSED** | `34.55s` |
+| **Windows & macOS Native Builds / Runtime** | — | — | — | Cross-compilers (`x86_64-w64-mingw32-g++` absent) and target OS/SDKs unavailable on Arch Linux host | **`NOT TESTED`** |
+
+### 2F.2 Primary `build/` Per-Suite CTest Breakdown & CLI Smoke
+
+| CTest # | Executable | GTest Cases (`--gtest_list_tests`) | Elapsed | Result |
+| :---: | :--- | :---: | :---: | :--- |
+| 1 | `jumpup_unit_tests` | 164 | `1.07s` | **Passed** |
+| 2 | `jumpup_steer_bridge_hook_tests` | 6 | `0.02s` | **Passed** |
+| 3 | `jumpup_mptcp_tests` | 14 | `0.01s` | **Passed** |
+| 4 | `jumpup_ui_tests` | 10 | `2.59s` | **Passed** |
+| 5 | `jumpup_m2_lt_tests` | 6 | `3.29s` | **Passed** |
+| 6 | `jumpup_engine_tests` | 16 | `12.52s` | **Passed** |
+| 7 | `jumpup_daemon_tests` | 8 | `4.65s` | **Passed** |
+| **Total** | **7 suites** | **224 cases** | **`24.20s` (CTest)** | **100% passed (7/7)** |
+
+- **Daemon CLI Smoke (`build/jumpup`):**
+  - `./build/jumpup --version` -> `jumpup 0.1.0` (exit `0`)
+  - `./build/jumpup --help` -> prints `--config`, `--ui-bind`, `--ui-port`, `-v/--version`, `-h/--help` (exit `0`)
+
+### 2F.3 `RULES.md` §2.7 Header Hygiene, `nm -u`, & `ldd` Isolation
+
+- **Header Scan (`grep -rnE '#include\s*[<"](libtorrent|boost)/' include/jumpup src/`):**
+  - Zero `<boost/...>` includes anywhere in `include/jumpup` or `src/`.
+  - `<libtorrent/...>` includes appear strictly in engine/adapter/probe targets (`include/jumpup/engine/engine.hpp`, `src/engine/engine.cpp`, `src/engine/session_plugin.hpp`, `include/jumpup/piece_sched/piece_sched_lt.hpp`, `src/piece_sched/piece_sched_lt.cpp`, `include/jumpup/verifier/verifier_lt.hpp`, `src/verifier/verifier_lt.cpp`, `src/tools/jumpup_steer_probe.cpp`, `src/tools/jumpup_steer_probe_engine.cpp`).
+  - Zero `<libtorrent/...>` or `<boost/...>` includes in `common`, `config`, `diag`, `platform`, `route`, `steer`, `net_discover`, `health_mon`, `bw_meter`, `peer_sched`, `recovery_mgr`, `mptcp`, `stats`, `ui`, or `src/app/`.
+- **`nm -u` / `nm -uD` Symbol Check:**
+  - `build/libjumpup_engine.a`: references `libtorrent::*` as expected.
+  - `build/libjumpup_mptcp.a`, `build/libjumpup_stats.a`, `build/libjumpup_ui.a`, `build/libjumpup_platform_core.a`, `build/libjumpup_config.a`, `build/libjumpup_common.a`, `build/libjumpup_steer.so`: **0** `libtorrent`, **0** `boost`, **0** `nft_*` undefined symbols.
+- **`ldd` Dynamic Library Audit:**
+  - `build/libjumpup_steer.so`: standard `libc`/`libstdc++`/`libgcc_s`/`ld-linux` only (`0` third-party deps).
+  - `build/tests/unit/jumpup_{unit,mptcp,ui,steer_bridge_hook}_tests`: `libtomlplusplus.so.3`, `libmnl.so.0` (`0` `libtorrent`, `0` `libnftables`, `0` `boost`).
+  - `build/tests/unit/jumpup_{engine,m2_lt}_tests`: `libtomlplusplus.so.3`, `libmnl.so.0`, `libtorrent-rasterbar.so.2.1`, `libssl.so.4`, `libcrypto.so.4` (`0` `libnftables`, `0` `boost`).
+  - `build/tests/unit/jumpup_daemon_tests` & `build/jumpup`: `libnftables.so.1`, `libtomlplusplus.so.3`, `libmnl.so.0`, `libtorrent-rasterbar.so.2.1`, `libssl.so.4`, `libcrypto.so.4`.
+
+---
+
+## 3. Isolated `netns` Integration, `tests/e2e/`, & `tests/e2e_full/` Verification Log
+
+Executed on `2026-12-04` (`kernel 7.3.6-arch1-1`) against `build/`. Host namespace invariance (`ip rule show` `0/32766/32767` and `ip -6 rule show` `0/32766`) was verified clean after runs with zero host leakage.
+
+### 3.1 Integration Scripts (`tests/integration/`)
+
+| Script | Exact Command | Result | Wall Time | Host Netns Leakage |
+|---|---|---|---|---|
+| `test_route_mgr_netns.sh` | `bash tests/integration/test_route_mgr_netns.sh` | **PASS** | `4.89s` | None (`ip rule` / `ip -6 rule` / interfaces unchanged) |
+| `test_phase2_netns.sh` | `bash tests/integration/test_phase2_netns.sh` | **PASS** | `10.09s` | None |
+| `test_libtorrent_steering.sh` | `bash tests/integration/test_libtorrent_steering.sh` | **PASS** | `5.22s` | None |
+| **Total** | | **3/3 PASS** | **`20.19s`** | **Verified clean** |
+
+### 3.2 Phase 0–1 E2E (`tests/e2e/`)
+
+- **Command:** `bash tests/e2e/run_e2e.sh --tier all --build-dir build`
+- **Outcome:** **`164 passed, 0 failed, 164 executed`** (exit `0`, wall time **`654.39s`**)
+  - Tier 1 (Features): **`70/70` passed**
+  - Tier 2 (Boundaries): **`70/70` passed**
+  - Tier 3 (Combinations): **`16/16` passed**
+  - Tier 4 (Scenarios): **`8/8` passed**
+
+### 3.3 Phase 2–4 Full-Stack E2E (`tests/e2e_full/`)
+
+- **Prerequisite & Infrastructure Self-Tests:**
+  - `bash tests/e2e_full/run_e2e_full.sh --check-prereqs --build-dir build`: **exit `0`** (`sch_tbf`, `sch_netem`, `sch_fq`, `IPPROTO_MPTCP (262)`, all tools/Python modules/built targets OK).
+  - `bash tests/e2e_full/run_e2e_full.sh --check-prereqs --self-test --build-dir build`: **exit `0`**.
+  - `bash tests/e2e_full/run_e2e_full.sh --self-test --build-dir build`: **5/5 infrastructure self-tests PASSED** (exit `0`).
+- **Full Suite:**
+  - **Command:** `bash tests/e2e_full/run_e2e_full.sh --tier all --build-dir build`
+  - **Outcome:** **`198 passed, 0 failed, 198 executed`** (exit `0`, wall time **`1034.53s`**)
+    - Tier 1 (Features): **`84/84` passed, `0` failed**
+    - Tier 2 (Boundaries): **`80/80` passed, `0` failed**
+    - Tier 3 (Combinations): **`24/24` passed, `0` failed**
+    - Tier 4 (Scenarios): **`10/10` passed, `0` failed**
+- **Consecutive Repeatability Verification (`tests/e2e_full/tier1_features.sh` & `tier3_combinations.sh`):**
+  - `T1-F13-02 | T1-F13-05`: **`5/5`** consecutive runs (`10/10` total executions) **PASSED**
+  - `T3-08 | T3-17`: **`3/3`** consecutive runs (`6/6` total executions) **PASSED**
+  - `T1-F14-02`: **`5/5`** consecutive runs (`5/5` total executions) **PASSED**
+- **Host Namespace Check:** Post-run `ip rule show` (`local` 0, `main` 32766, `default` 32767) and `ip -6 rule show` (`local` 0, `main` 32766) unchanged — zero host state leakage.
+- **Note on Cross-OS & Hardware Scope:** Within `tests/e2e_full/`, `T1-F11-05` explicitly verifies that Windows and macOS live builds/runtime remain **`NOT TESTED`** on this Arch Linux host, and `T4-08` verifies `NOT TESTED` accounting for physical hardware experiments `E1`–`E10`.
 
 ---
 
@@ -287,16 +377,16 @@ All canonical real-world experiments from `docs/REAL_WORLD_TEST_PLAN.md` §3 cur
 
 | ID | Experiment | Current Status | Exact Reason / Hardware Readiness |
 |---|---|---|---|
-| **E1** | **Single Connection Baseline (Wi-Fi)** | **`NOT TESTED`** | Host has active `wlan0` (`mt7921e`, IPv4+IPv6), but Phase 3 `jumpup` daemon (`M3`) is not yet implemented; scheduled for Phase 5 (`M6`). |
-| **E2** | **Single Connection Baseline (Ethernet)** | **`NOT TESTED`** | `enp63s0` (`r8169`) has `operstate=down` (`<NO-CARRIER>`, `carrier=0`, no Ethernet link attached) + `jumpup` daemon pending. |
+| **E1** | **Single Connection Baseline (Wi-Fi)** | **`NOT TESTED`** | Host has active `wlan0` (`mt7921e`, IPv4+IPv6) and verified `jumpup` daemon, but real-world physical ISO swarm benchmark (`E1`) has not yet been executed on live ISP hardware. |
+| **E2** | **Single Connection Baseline (Ethernet)** | **`NOT TESTED`** | `enp63s0` (`r8169`) has `operstate=down` (`<NO-CARRIER>`, `carrier=0`, no Ethernet cable/link attached). |
 | **E3** | **Two-Interface Operation (Wi-Fi + Ethernet)** | **`NOT TESTED`** | Requires active `enp63s0` Ethernet link alongside `wlan0` (`enp63s0` currently `NO-CARRIER`). |
 | **E4** | **Three-Interface Operation (Wi-Fi + Ethernet + USB Tether)** | **`NOT TESTED`** | Requires active `enp63s0` (`NO-CARRIER`) and `usb0` (`usb0` absent from `/sys/class/net/`). |
 | **E5** | **Interface Failure (Mid-Download Disconnect)** | **`NOT TESTED`** | Requires >= 2 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent). |
 | **E6** | **Interface Recovery (Reconnect)** | **`NOT TESTED`** | Requires >= 2 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent). |
 | **E7** | **TCP vs. uTP Comparison** | **`NOT TESTED`** | Depends on E3 (two active physical WAN links: `enp63s0` `NO-CARRIER`). |
 | **E8** | **VPS Multipath Experiment (MPTCP)** | **`NOT TESTED`** | No remote MPTCP VPS configured or reachable (`/etc/jumpup` & `~/.config/jumpup` absent; no VPS/proxy env vars) and single active WAN (`wlan0` only). |
-| **E9** | **Multiple Simultaneous Torrents** | **`NOT TESTED`** | Requires 2–3 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent) + `jumpup` daemon. |
-| **E10** | **Long-Duration Stability (>= 4 hours)** | **`NOT TESTED`** | Requires sustained multi-WAN physical links + `jumpup` daemon completion. |
+| **E9** | **Multiple Simultaneous Torrents** | **`NOT TESTED`** | Requires 2–3 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent). |
+| **E10** | **Long-Duration Stability (>= 4 hours)** | **`NOT TESTED`** | Requires sustained multi-WAN physical links over >= 4 hours on real hardware. |
 
 ### 4.1 Real-World Test Log Template (`docs/REAL_WORLD_TEST_PLAN.md` §4)
 
