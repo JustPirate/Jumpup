@@ -12,6 +12,7 @@
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -55,6 +56,21 @@ struct FdCloser {
     FdCloser(const FdCloser&) = delete;
     FdCloser& operator=(const FdCloser&) = delete;
 };
+
+inline int create_cloexec_socket(int domain, int type, int protocol) noexcept {
+#if defined(SOCK_CLOEXEC)
+    return ::socket(domain, type | SOCK_CLOEXEC, protocol);
+#else
+    const int fd = ::socket(domain, type, protocol);
+    if (fd >= 0) {
+        const int flags = ::fcntl(fd, F_GETFD, 0);
+        if (flags >= 0) {
+            (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        }
+    }
+    return fd;
+#endif
+}
 #endif
 
 // -----------------------------------------------------------------------------
@@ -304,6 +320,22 @@ TEST(PlatformCapabilitiesAndFactoriesTest, CoreFactoriesAndCapabilitiesMatch) {
     EXPECT_TRUE(caps.socket_bind_supported);
     EXPECT_TRUE(caps.requires_elevation_for_routes);
     EXPECT_TRUE(caps.requires_elevation_for_antileak);
+#elif defined(_WIN32)
+    EXPECT_EQ(caps.os, PlatformOs::Windows);
+    EXPECT_EQ(caps.os_name, "windows");
+    EXPECT_FALSE(caps.pbr_supported);
+    EXPECT_TRUE(caps.antileak_supported);
+    EXPECT_FALSE(caps.fwmark_supported);
+    EXPECT_FALSE(caps.per_connect_hook_supported);
+    EXPECT_TRUE(caps.socket_bind_supported);
+#elif defined(__APPLE__)
+    EXPECT_EQ(caps.os, PlatformOs::MacOs);
+    EXPECT_EQ(caps.os_name, "macos");
+    EXPECT_FALSE(caps.pbr_supported);
+    EXPECT_TRUE(caps.antileak_supported);
+    EXPECT_FALSE(caps.fwmark_supported);
+    EXPECT_FALSE(caps.per_connect_hook_supported);
+    EXPECT_TRUE(caps.socket_bind_supported);
 #endif
 
     auto disc_res = create_net_discovery();
@@ -335,10 +367,22 @@ TEST(PlatformNetDiscoveryTest, EnumeratesLoopbackAndManagesWatchLifecycle) {
 
     const auto lo_it = std::find_if(ifaces.begin(), ifaces.end(),
                                     [](const PlatformInterfaceInfo& info) {
+#if defined(__linux__)
                                         return info.native_id == "lo";
+#elif defined(__APPLE__)
+                                        return info.native_id == "lo0";
+#else
+                                        return info.type == PlatformInterfaceType::Loopback;
+#endif
                                     });
     ASSERT_NE(lo_it, ifaces.end());
+    EXPECT_TRUE(is_valid_native_id(lo_it->native_id, current_platform_os()));
+    EXPECT_FALSE(lo_it->name.empty());
+#if defined(__linux__)
     EXPECT_EQ(lo_it->name, "lo");
+#elif defined(__APPLE__)
+    EXPECT_EQ(lo_it->name, "lo0");
+#endif
     EXPECT_GT(lo_it->ifindex, 0u);
     EXPECT_EQ(lo_it->type, PlatformInterfaceType::Loopback);
     if (lo_it->admin_up) {
@@ -425,9 +469,26 @@ TEST(PlatformBwCountersTest, ReadsLoopbackAndAllAndRejectsInvalidNames) {
     ASSERT_TRUE(bw_res.has_value()) << bw_res.error().message;
     auto& bw = *bw_res.value();
 
-    const auto lo_res = bw.read_counters("lo");
+    auto disc_res = create_net_discovery();
+    ASSERT_TRUE(disc_res.has_value()) << disc_res.error().message;
+    const auto ifaces_res = disc_res.value()->enumerate_interfaces();
+    ASSERT_TRUE(ifaces_res.has_value()) << ifaces_res.error().message;
+    const auto lo_iface = std::find_if(
+        ifaces_res.value().begin(), ifaces_res.value().end(),
+        [](const PlatformInterfaceInfo& info) {
+            return info.type == PlatformInterfaceType::Loopback;
+        });
+    ASSERT_NE(lo_iface, ifaces_res.value().end());
+    const std::string& lo_id = lo_iface->native_id;
+#if defined(__linux__)
+    EXPECT_EQ(lo_id, "lo");
+#elif defined(__APPLE__)
+    EXPECT_EQ(lo_id, "lo0");
+#endif
+
+    const auto lo_res = bw.read_counters(lo_id);
     ASSERT_TRUE(lo_res.has_value()) << lo_res.error().message;
-    EXPECT_EQ(lo_res.value().native_id, "lo");
+    EXPECT_EQ(lo_res.value().native_id, lo_id);
     EXPECT_GT(lo_res.value().ifindex, 0u);
     EXPECT_NE(lo_res.value().timestamp,
               std::chrono::steady_clock::time_point{});
@@ -436,7 +497,7 @@ TEST(PlatformBwCountersTest, ReadsLoopbackAndAllAndRejectsInvalidNames) {
     ASSERT_TRUE(all_res.has_value()) << all_res.error().message;
     const auto all_lo = std::find_if(
         all_res.value().begin(), all_res.value().end(),
-        [](const InterfaceCounters& c) { return c.native_id == "lo"; });
+        [&](const InterfaceCounters& c) { return c.native_id == lo_id; });
     ASSERT_NE(all_lo, all_res.value().end());
     EXPECT_EQ(all_lo->ifindex, lo_res.value().ifindex);
 
@@ -447,9 +508,16 @@ TEST(PlatformBwCountersTest, ReadsLoopbackAndAllAndRejectsInvalidNames) {
         EXPECT_EQ(r.error().err_no, EINVAL) << bad;
     }
 
+#if defined(_WIN32)
+    const auto missing =
+        bw.read_counters("{00000000-0000-0000-0000-000000000000}");
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_NE(missing.error().err_no, 0);
+#else
     const auto missing = bw.read_counters("nonexistent_j0");
     ASSERT_FALSE(missing.has_value());
     EXPECT_EQ(missing.error().err_no, ENODEV);
+#endif
 }
 
 // -----------------------------------------------------------------------------
@@ -470,12 +538,18 @@ TEST(PlatformSocketBinderTest, ValidatesArgumentsAndBindsLoopbackSafely) {
     iface.native_id.clear();
     EXPECT_EQ(binder.format_libtorrent_device_id(iface), "Wi-Fi");
 
+#if defined(__APPLE__)
+    constexpr std::string_view kLoopbackIf = "lo0";
+#else
+    constexpr std::string_view kLoopbackIf = "lo";
+#endif
+
     const auto bad_fd = binder.bind_socket_to_interface(
-        kInvalidNativeSocket, AddressFamily::IPv4, "lo", 0u, "");
+        kInvalidNativeSocket, AddressFamily::IPv4, kLoopbackIf, 0u, "");
     ASSERT_FALSE(bad_fd.has_value());
     EXPECT_EQ(bad_fd.error().err_no, EBADF);
 
-    FdCloser sock(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    FdCloser sock(create_cloexec_socket(AF_INET, SOCK_DGRAM, 0));
     ASSERT_GE(sock.fd, 0);
 
     const auto empty_args = binder.bind_socket_to_interface(
@@ -505,19 +579,20 @@ TEST(PlatformSocketBinderTest, ValidatesArgumentsAndBindsLoopbackSafely) {
         "127.0.0.1");
     EXPECT_TRUE(bind_ip_res.has_value()) << bind_ip_res.error().message;
 
-    FdCloser sock_lo(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    FdCloser sock_lo(create_cloexec_socket(AF_INET, SOCK_DGRAM, 0));
     ASSERT_GE(sock_lo.fd, 0);
     const auto bind_lo = binder.bind_socket_to_interface(
-        static_cast<NativeSocket>(sock_lo.fd), AddressFamily::IPv4, "lo", 0u,
-        "");
+        static_cast<NativeSocket>(sock_lo.fd), AddressFamily::IPv4, kLoopbackIf,
+        0u, "");
     if (!bind_lo.has_value()) {
         EXPECT_TRUE(bind_lo.error().err_no == EPERM ||
                     bind_lo.error().err_no == EACCES)
             << bind_lo.error().message;
     }
 
-    if (!binder.capabilities().has_elevation) {
-        FdCloser sock_mark(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    if (binder.capabilities().fwmark_supported &&
+        !binder.capabilities().has_elevation) {
+        FdCloser sock_mark(create_cloexec_socket(AF_INET, SOCK_DGRAM, 0));
         ASSERT_GE(sock_mark.fd, 0);
         const auto mark_res = binder.bind_socket_to_interface(
             static_cast<NativeSocket>(sock_mark.fd), AddressFamily::IPv4, "",
@@ -586,7 +661,7 @@ TEST(PlatformProbeTransportTest, ValidatesInputsAndProbesLoopbackTcpAndHttp) {
     }
 
     // Local TCP listening socket on 127.0.0.1:0
-    FdCloser listen_fd(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    FdCloser listen_fd(create_cloexec_socket(AF_INET, SOCK_STREAM, 0));
     ASSERT_GE(listen_fd.fd, 0);
     struct sockaddr_in sa {};
     sa.sin_family = AF_INET;
@@ -611,6 +686,11 @@ TEST(PlatformProbeTransportTest, ValidatesInputsAndProbesLoopbackTcpAndHttp) {
             if (client < 0) {
                 break;
             }
+#if defined(SO_NOSIGPIPE)
+            int nosig = 1;
+            (void)::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &nosig,
+                               sizeof(nosig));
+#endif
             if (i == 1) {
                 char req_buf[512]{};
                 (void)::recv(client, req_buf, sizeof(req_buf), 0);
@@ -618,7 +698,12 @@ TEST(PlatformProbeTransportTest, ValidatesInputsAndProbesLoopbackTcpAndHttp) {
                     "HTTP/1.1 204 No Content\r\n"
                     "Content-Length: 0\r\n"
                     "Connection: close\r\n\r\n";
-                (void)::send(client, kResp, sizeof(kResp) - 1, MSG_NOSIGNAL);
+#if defined(MSG_NOSIGNAL)
+                const int send_flags = MSG_NOSIGNAL;
+#else
+                const int send_flags = 0;
+#endif
+                (void)::send(client, kResp, sizeof(kResp) - 1, send_flags);
             }
             ::close(client);
         }

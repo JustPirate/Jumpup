@@ -767,4 +767,335 @@ TEST(PeerSchedTest, RePinsEstablishedConnectionOnDegradedDisabledAndMeteredCap) 
     EXPECT_EQ(sched.interface_snapshot("wwan0")->connecting_peers, 1u);
 }
 
+TEST(PeerSchedTest, ColdStartSpreadsFirstPeersAcrossComparableEqualWans) {
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = seed;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", ""),
+            make_disc("wan1", 4, "10.202.0.2", ""),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 20.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::UP_HEALTHY, 20.0, 0.0, 1.0),
+        });
+
+        const auto p1 = sched.select_interface_for_new_peer(
+            PeerTarget{"198.51.100.10", 6881, platform::AddressFamily::IPv4, false});
+        ASSERT_TRUE(p1.has_value()) << "seed=" << seed;
+        ASSERT_TRUE(sched.on_peer_connecting(1, p1->ifname)) << "seed=" << seed;
+
+        const auto p2 = sched.select_interface_for_new_peer(
+            PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+        ASSERT_TRUE(p2.has_value()) << "seed=" << seed;
+        EXPECT_NE(p1->ifname, p2->ifname) << "seed=" << seed;
+        ASSERT_TRUE(sched.on_peer_connecting(2, p2->ifname)) << "seed=" << seed;
+
+        EXPECT_EQ(sched.interface_snapshot("wan0")->active_peers, 1u) << "seed=" << seed;
+        EXPECT_EQ(sched.interface_snapshot("wan1")->active_peers, 1u) << "seed=" << seed;
+    }
+}
+
+TEST(PeerSchedTest, DoesNotForceOneToOneForWarmupOrHighCostWans) {
+    // 1. WARMUP (0.25x) WAN1 is NOT forced 1:1 ahead of UP_HEALTHY WAN0.
+    {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = 42;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", ""),
+            make_disc("wan1", 4, "10.202.0.2", ""),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::WARMUP, 0.0, 0.0, 1.0),
+        });
+
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0"));
+
+        int c0 = 0;
+        int c1 = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto sel = sched.select_interface_for_new_peer(
+                PeerTarget{"198.51.100.10", 6881, platform::AddressFamily::IPv4, false});
+            ASSERT_TRUE(sel.has_value());
+            if (sel->ifname == "wan0") {
+                ++c0;
+            } else if (sel->ifname == "wan1") {
+                ++c1;
+            }
+        }
+        EXPECT_GT(c0, c1 * 2);
+        EXPECT_GT(c0, 100);
+        EXPECT_GT(c1, 0);
+    }
+
+    // 2. High cost_weight=5.0 WAN1 is NOT forced 1:1 ahead of UP_HEALTHY WAN0.
+    {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = 99;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        config::InterfacePolicyConfig pol0{};
+        pol0.cost_weight = 1.0;
+        config::InterfacePolicyConfig pol1{};
+        pol1.cost_weight = 5.0;
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", "", true, pol0),
+            make_disc("wan1", 4, "10.202.0.2", "", true, pol1),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+        });
+
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0"));
+
+        int c0 = 0;
+        int c1 = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto sel = sched.select_interface_for_new_peer(
+                PeerTarget{"198.51.100.10", 6881, platform::AddressFamily::IPv4, false});
+            ASSERT_TRUE(sel.has_value());
+            if (sel->ifname == "wan0") {
+                ++c0;
+            } else if (sel->ifname == "wan1") {
+                ++c1;
+            }
+        }
+        EXPECT_GT(c0, c1 * 2);
+        EXPECT_GT(c0, 100);
+        EXPECT_GT(c1, 0);
+    }
+}
+
+TEST(PeerSchedTest, SpreadsPeerToColdStartWanEvenWhenFirstWanMeasuredAt40Mbps) {
+    // 1. wan0 measured at 40 Mbps with 1 active peer vs wan1 at cold-start 10 Mbps (0 peers,
+    //    UP_HEALTHY, equal cost_weight): Peer 2 deterministically spreads to wan1 across seeds.
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = seed;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", ""),
+            make_disc("wan1", 4, "10.202.0.2", ""),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+        });
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0")) << "seed=" << seed;
+        sched.on_bandwidth_updated({
+            make_bw("wan0", 3, 40.0, 0.0, false),
+        });
+
+        const auto p2 = sched.select_interface_for_new_peer(
+            PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+        ASSERT_TRUE(p2.has_value()) << "seed=" << seed;
+        EXPECT_EQ(p2->ifname, "wan1") << "seed=" << seed;
+    }
+
+    // 2. When wan1 is in WARMUP, it is NOT forced ahead of 40 Mbps wan0.
+    {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = 42;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", ""),
+            make_disc("wan1", 4, "10.202.0.2", ""),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::WARMUP, 0.0, 0.0, 1.0),
+        });
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0"));
+        sched.on_bandwidth_updated({
+            make_bw("wan0", 3, 40.0, 0.0, false),
+        });
+
+        int c0 = 0;
+        int c1 = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto sel = sched.select_interface_for_new_peer(
+                PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+            ASSERT_TRUE(sel.has_value());
+            if (sel->ifname == "wan0") {
+                ++c0;
+            } else if (sel->ifname == "wan1") {
+                ++c1;
+            }
+        }
+        EXPECT_GT(c0, 160);
+        EXPECT_GT(c0, c1 * 5);
+    }
+
+    // 3. When wan1 has cost_weight=5.0, it is NOT forced ahead of 40 Mbps wan0.
+    {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = 99;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        config::InterfacePolicyConfig pol0{};
+        pol0.cost_weight = 1.0;
+        config::InterfacePolicyConfig pol1{};
+        pol1.cost_weight = 5.0;
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", "", true, pol0),
+            make_disc("wan1", 4, "10.202.0.2", "", true, pol1),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+        });
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0"));
+        sched.on_bandwidth_updated({
+            make_bw("wan0", 3, 40.0, 0.0, false),
+        });
+
+        int c0 = 0;
+        int c1 = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto sel = sched.select_interface_for_new_peer(
+                PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+            ASSERT_TRUE(sel.has_value());
+            if (sel->ifname == "wan0") {
+                ++c0;
+            } else if (sel->ifname == "wan1") {
+                ++c1;
+            }
+        }
+        EXPECT_GT(c0, 160);
+        EXPECT_GT(c0, c1 * 5);
+    }
+}
+
+TEST(PeerSchedTest, TierBFallbackSpreadsPeerToUnestablishedWanWithTransientConnectingPeer) {
+    // 1. wan0 has established_peers == 1 and wan1 has connecting_peers == 1, established_peers == 0
+    //    (UP_HEALTHY, equal cost_weight): deterministically picks wan1 across seeds.
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = seed;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", ""),
+            make_disc("wan1", 4, "10.202.0.2", ""),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+        });
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0")) << "seed=" << seed;
+        sched.on_peer_connected(1, "wan0");
+        ASSERT_TRUE(sched.on_peer_connecting(2, "wan1")) << "seed=" << seed;
+        sched.on_bandwidth_updated({
+            make_bw("wan0", 3, 40.0, 0.0, false),
+        });
+
+        ASSERT_EQ(sched.interface_snapshot("wan0")->established_peers, 1u);
+        ASSERT_EQ(sched.interface_snapshot("wan1")->connecting_peers, 1u);
+        ASSERT_EQ(sched.interface_snapshot("wan1")->established_peers, 0u);
+
+        const auto sel = sched.select_interface_for_new_peer(
+            PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+        ASSERT_TRUE(sel.has_value()) << "seed=" << seed;
+        EXPECT_EQ(sel->ifname, "wan1") << "seed=" << seed;
+    }
+
+    // 2. WARMUP wan1 with connecting_peers == 1, established_peers == 0 is NOT forced ahead of wan0.
+    {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = 42;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", ""),
+            make_disc("wan1", 4, "10.202.0.2", ""),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::WARMUP, 0.0, 0.0, 1.0),
+        });
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0"));
+        sched.on_peer_connected(1, "wan0");
+        ASSERT_TRUE(sched.on_peer_connecting(2, "wan1"));
+        sched.on_bandwidth_updated({
+            make_bw("wan0", 3, 40.0, 0.0, false),
+        });
+
+        int c0 = 0;
+        int c1 = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto sel = sched.select_interface_for_new_peer(
+                PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+            ASSERT_TRUE(sel.has_value());
+            if (sel->ifname == "wan0") {
+                ++c0;
+            } else if (sel->ifname == "wan1") {
+                ++c1;
+            }
+        }
+        EXPECT_GT(c0, 160);
+        EXPECT_GT(c0, c1 * 5);
+    }
+
+    // 3. cost_weight=5.0 wan1 with connecting_peers == 1, established_peers == 0 is NOT forced ahead of wan0.
+    {
+        auto cfg = std::make_shared<config::ConfigManager>();
+        PeerSchedulerOptions opts{};
+        opts.rng_seed = 99;
+        PeerScheduler sched(cfg, nullptr, opts);
+
+        config::InterfacePolicyConfig pol0{};
+        pol0.cost_weight = 1.0;
+        config::InterfacePolicyConfig pol1{};
+        pol1.cost_weight = 5.0;
+
+        sched.on_interfaces_updated({
+            make_disc("wan0", 3, "10.201.0.2", "", true, pol0),
+            make_disc("wan1", 4, "10.202.0.2", "", true, pol1),
+        });
+        sched.on_health_updated({
+            make_health("wan0", 3, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+            make_health("wan1", 4, common::WanState::UP_HEALTHY, 0.0, 0.0, 1.0),
+        });
+        ASSERT_TRUE(sched.on_peer_connecting(1, "wan0"));
+        sched.on_peer_connected(1, "wan0");
+        ASSERT_TRUE(sched.on_peer_connecting(2, "wan1"));
+        sched.on_bandwidth_updated({
+            make_bw("wan0", 3, 40.0, 0.0, false),
+        });
+
+        int c0 = 0;
+        int c1 = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto sel = sched.select_interface_for_new_peer(
+                PeerTarget{"198.51.100.11", 6881, platform::AddressFamily::IPv4, false});
+            ASSERT_TRUE(sel.has_value());
+            if (sel->ifname == "wan0") {
+                ++c0;
+            } else if (sel->ifname == "wan1") {
+                ++c1;
+            }
+        }
+        EXPECT_GT(c0, 160);
+        EXPECT_GT(c0, c1 * 5);
+    }
+}
+
 }  // namespace

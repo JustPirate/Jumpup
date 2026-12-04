@@ -1,7 +1,17 @@
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "jumpup/piece_sched/piece_sched_lt.hpp"
 #include "jumpup/verifier/verifier_lt.hpp"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <libtorrent/add_torrent_params.hpp>
 #include <libtorrent/alert_types.hpp>
@@ -11,16 +21,22 @@
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/settings_pack.hpp>
+
+#if !defined(_WIN32)
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <numeric>
 #include <string>
 #include <thread>
@@ -347,18 +363,56 @@ TEST(M2LtAdapterTest, FormatEndpointConvertQueuePeersAndEndgameFromAlert) {
     EXPECT_EQ(ver.torrent_status(tid)->verified_piece_count, 64u);
 }
 
+#if defined(_WIN32)
+using SocketHandle = SOCKET;
+constexpr SocketHandle kInvalidSocketHandle = INVALID_SOCKET;
+
+inline void close_socket_handle(SocketHandle s) noexcept {
+    if (s != INVALID_SOCKET) {
+        ::closesocket(s);
+    }
+}
+
+inline void ensure_wsa_started() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        WSADATA wsa{};
+        (void)::WSAStartup(MAKEWORD(2, 2), &wsa);
+    });
+}
+#else
+using SocketHandle = int;
+constexpr SocketHandle kInvalidSocketHandle = -1;
+
+inline void close_socket_handle(SocketHandle s) noexcept {
+    if (s >= 0) {
+        ::close(s);
+    }
+}
+#endif
+
 // Minimal BEP 3 loopback peer that sends corrupt PIECE payloads for pieces in bitfield_byte.
 struct CorruptPeerServer {
-    int listen_fd = -1;
+    SocketHandle listen_fd = kInvalidSocketHandle;
     uint16_t port = 0;
     std::atomic<bool> stop{false};
     std::thread worker;
 
-    static bool write_all(int fd, const void* data, std::size_t n) {
+    static bool write_all(SocketHandle fd, const void* data, std::size_t n) {
         const auto* p = static_cast<const uint8_t*>(data);
         std::size_t off = 0;
         while (off < n) {
-            const ssize_t w = ::send(fd, p + off, n - off, MSG_NOSIGNAL);
+#if defined(_WIN32)
+            const int w = ::send(fd, reinterpret_cast<const char*>(p + off),
+                                 static_cast<int>(n - off), 0);
+#else
+#if defined(MSG_NOSIGNAL)
+            const int send_flags = MSG_NOSIGNAL;
+#else
+            const int send_flags = 0;
+#endif
+            const ssize_t w = ::send(fd, p + off, n - off, send_flags);
+#endif
             if (w <= 0) {
                 return false;
             }
@@ -367,20 +421,32 @@ struct CorruptPeerServer {
         return true;
     }
 
-    static bool read_exact(int fd, void* data, std::size_t n,
+    static bool read_exact(SocketHandle fd, void* data, std::size_t n,
                            const std::atomic<bool>& stop_flag) {
         auto* p = static_cast<uint8_t*>(data);
         std::size_t off = 0;
         while (off < n && !stop_flag.load()) {
+#if defined(_WIN32)
+            WSAPOLLFD pfd{};
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            const int pr = ::WSAPoll(&pfd, 1, 50);
+#else
             pollfd pfd{fd, POLLIN, 0};
             const int pr = ::poll(&pfd, 1, 50);
+#endif
             if (pr < 0) {
                 return false;
             }
             if (pr == 0) {
                 continue;
             }
+#if defined(_WIN32)
+            const int r = ::recv(fd, reinterpret_cast<char*>(p + off),
+                                 static_cast<int>(n - off), 0);
+#else
             const ssize_t r = ::recv(fd, p + off, n - off, 0);
+#endif
             if (r <= 0) {
                 return false;
             }
@@ -392,10 +458,18 @@ struct CorruptPeerServer {
     void start(const lt::sha1_hash& info_hash, uint8_t bitfield_byte,
                const char* bind_ip = "127.0.0.1", int reply_delay_ms = 0,
                const char* peer_id = "-JU0001-012345678902") {
+#if defined(_WIN32)
+        ensure_wsa_started();
+#endif
         listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+#if defined(_WIN32)
+        ASSERT_NE(listen_fd, kInvalidSocketHandle);
+#else
         ASSERT_GE(listen_fd, 0);
+#endif
         int yes = 1;
-        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR,
+                     reinterpret_cast<const char*>(&yes), sizeof(yes));
         sockaddr_in sin{};
         sin.sin_family = AF_INET;
         ASSERT_EQ(::inet_pton(AF_INET, bind_ip, &sin.sin_addr), 1);
@@ -409,18 +483,35 @@ struct CorruptPeerServer {
         worker = std::thread([this, info_hash, bitfield_byte, reply_delay_ms,
                               pid = std::string(peer_id)]() {
             while (!stop.load()) {
+#if defined(_WIN32)
+                WSAPOLLFD pfd{};
+                pfd.fd = listen_fd;
+                pfd.events = POLLIN;
+                if (::WSAPoll(&pfd, 1, 50) <= 0) {
+                    continue;
+                }
+                const SocketHandle cfd = ::accept(listen_fd, nullptr, nullptr);
+                if (cfd == kInvalidSocketHandle) {
+                    continue;
+                }
+#else
                 pollfd pfd{listen_fd, POLLIN, 0};
                 if (::poll(&pfd, 1, 50) <= 0) {
                     continue;
                 }
-                const int cfd = ::accept(listen_fd, nullptr, nullptr);
+                const SocketHandle cfd = ::accept(listen_fd, nullptr, nullptr);
                 if (cfd < 0) {
                     continue;
                 }
+#if defined(SO_NOSIGPIPE)
+                int nosig = 1;
+                (void)::setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+#endif
+#endif
 
                 uint8_t hs_in[68]{};
                 if (!read_exact(cfd, hs_in, sizeof(hs_in), stop)) {
-                    ::close(cfd);
+                    close_socket_handle(cfd);
                     continue;
                 }
 
@@ -430,7 +521,7 @@ struct CorruptPeerServer {
                 std::memcpy(hs_out + 28, info_hash.data(), 20);
                 std::memcpy(hs_out + 48, pid.data(), std::min<std::size_t>(20, pid.size()));
                 if (!write_all(cfd, hs_out, sizeof(hs_out))) {
-                    ::close(cfd);
+                    close_socket_handle(cfd);
                     continue;
                 }
 
@@ -438,7 +529,7 @@ struct CorruptPeerServer {
                 const uint8_t unchoke[5] = {0, 0, 0, 1, 1};
                 if (!write_all(cfd, bf_msg, sizeof(bf_msg)) ||
                     !write_all(cfd, unchoke, sizeof(unchoke))) {
-                    ::close(cfd);
+                    close_socket_handle(cfd);
                     continue;
                 }
 
@@ -502,7 +593,7 @@ struct CorruptPeerServer {
                         }
                     }
                 }
-                ::close(cfd);
+                close_socket_handle(cfd);
             }
         });
     }
@@ -512,9 +603,8 @@ struct CorruptPeerServer {
         if (worker.joinable()) {
             worker.join();
         }
-        if (listen_fd >= 0) {
-            ::close(listen_fd);
-        }
+        close_socket_handle(listen_fd);
+        listen_fd = kInvalidSocketHandle;
     }
 };
 

@@ -623,9 +623,27 @@ public:
         torrents_ = std::move(next);
     }
 
+    std::optional<TorrentDetailsSnapshot> torrent_details(
+        std::string_view id_or_infohash) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& d : details_) {
+            if (d.summary.id == id_or_infohash ||
+                d.summary.infohash == id_or_infohash) {
+                return d;
+            }
+        }
+        return std::nullopt;
+    }
+
+    void set_details(std::vector<TorrentDetailsSnapshot> next) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        details_ = std::move(next);
+    }
+
 private:
     mutable std::mutex mutex_{};
     std::vector<TorrentTelemetrySnapshot> torrents_{};
+    std::vector<TorrentDetailsSnapshot> details_{};
 };
 
 class FakeTorrentControl final : public ITorrentControl {
@@ -683,6 +701,30 @@ public:
         return handle_op_locked(id_or_infohash, removed_ids);
     }
 
+    common::Result<void> set_file_priority(std::string_view id_or_infohash,
+                                           int32_t file_index,
+                                           int32_t priority) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (id_or_infohash == "missing") {
+            return common::Result<void>::err(ENOENT, "torrent not found");
+        }
+        if (id_or_infohash == "bad-id") {
+            return common::Result<void>::err(EINVAL, "invalid torrent id");
+        }
+        if (file_index < 0 || priority < 0 || priority > 7) {
+            return common::Result<void>::err(EINVAL, "invalid file priority");
+        }
+        file_priority_updates.push_back(
+            {std::string(id_or_infohash), file_index, priority});
+        return common::Result<void>::ok();
+    }
+
+    struct FilePrioUpdate {
+        std::string id{};
+        int32_t index = 0;
+        int32_t priority = 1;
+    };
+
     std::string last_b64{};
     std::string last_magnet{};
     std::string last_save_dir{};
@@ -690,6 +732,7 @@ public:
     std::vector<std::string> paused_ids{};
     std::vector<std::string> resumed_ids{};
     std::vector<std::string> removed_ids{};
+    std::vector<FilePrioUpdate> file_priority_updates{};
 
 private:
     common::Result<void> handle_op(std::string_view id,
@@ -989,7 +1032,7 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
     EXPECT_EQ(root_res.body.find("<link rel=\"stylesheet\" href=\"http"),
               std::string::npos);
 
-    // Regression assertions for Gate 2 dashboard_assets.hpp fixes:
+    // Regression assertions & qBittorrent-style SPA elements:
     EXPECT_NE(root_res.body.find("ewma_block_latency_ms"), std::string::npos);
     EXPECT_EQ(root_res.body.find("ewma_latency_ms"), std::string::npos);
     EXPECT_NE(root_res.body.find("iface.max_peers != null"), std::string::npos);
@@ -998,6 +1041,18 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
               std::string::npos);
     EXPECT_EQ(root_res.body.find("iface.target_peers || 16"),
               std::string::npos);
+    EXPECT_EQ(root_res.body.find("preview-banner"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("preview_mode"), std::string::npos);
+    EXPECT_NE(root_res.body.find("panel-torrents"), std::string::npos);
+    EXPECT_NE(root_res.body.find("panel-wans"), std::string::npos);
+    EXPECT_NE(root_res.body.find("panel-settings"), std::string::npos);
+    EXPECT_NE(root_res.body.find("add-torrent-modal"), std::string::npos);
+    EXPECT_NE(root_res.body.find("torrent-inspector"), std::string::npos);
+    EXPECT_NE(root_res.body.find("confirm-remove-modal"), std::string::npos);
+    EXPECT_NE(root_res.body.find("settings-modal"), std::string::npos);
+    EXPECT_NE(root_res.body.find("filter-query"), std::string::npos);
+    EXPECT_NE(root_res.body.find("/api/v1/torrents/bulk"), std::string::npos);
+    EXPECT_NE(root_res.body.find("/api/v1/settings"), std::string::npos);
 
     const auto idx_res = http_call(port, "GET", "/index.html");
     ASSERT_TRUE(idx_res.ok);
@@ -1033,13 +1088,12 @@ TEST(UiTest, RestStatusInterfacesAndPolicyMutations) {
     UiServerOptions opts{};
     opts.bind = "127.0.0.1";
     opts.port = 0;
-    opts.preview_mode = true;
 
     UiServer srv(deps, opts);
     ASSERT_TRUE(srv.start().has_value());
     const uint16_t port = srv.actual_port();
 
-    // GET /api/v1/status (preview_mode = true)
+    // GET /api/v1/status (no preview_mode; includes general settings)
     {
         const auto r = http_call(port, "GET", "/api/v1/status");
         ASSERT_TRUE(r.ok);
@@ -1047,13 +1101,16 @@ TEST(UiTest, RestStatusInterfacesAndPolicyMutations) {
         EXPECT_EQ(r.header("content-type"), "application/json; charset=utf-8");
         const auto j = parse_json(r.body);
         ASSERT_TRUE(j.has_value());
-        EXPECT_EQ(j.value().find("preview_mode")->as_bool(),
-                  std::optional<bool>(true));
+        EXPECT_EQ(j.value().find("preview_mode"), nullptr);
         EXPECT_EQ(*j.value().find("platform")->as_string(), "linux");
         EXPECT_EQ(j.value().find("total_torrents")->as_uint64(),
                   std::optional<uint64_t>(1u));
         EXPECT_NE(j.value().find("capabilities"), nullptr);
         EXPECT_NE(j.value().find("mptcp"), nullptr);
+        const auto* gen = j.value().find("general");
+        ASSERT_NE(gen, nullptr);
+        EXPECT_EQ(gen->find("max_connections")->as_int64(),
+                  std::optional<int64_t>(200));
     }
 
     // GET /api/v1/interfaces & GET /api/v1/interfaces/{name}
@@ -1877,6 +1934,255 @@ TEST(UiTest, ConcurrentRestMutationsAndWsUpgradesDuringStopCycles) {
     srv.stop();
     EXPECT_FALSE(srv.is_running());
     EXPECT_EQ(srv.actual_port(), 0u);
+}
+
+TEST(UiTest, TorrentDetailsFilesBulkAndSettingsEndpoints) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+    TorrentDetailsSnapshot det{};
+    det.summary.id = "deadbeef";
+    det.summary.infohash = "deadbeef";
+    det.summary.name = "arch.iso";
+    det.summary.state = "downloading";
+    det.summary.save_dir = "/downloads";
+    det.summary.progress = 0.25;
+    det.summary.total_bytes = 4096ULL;
+    det.summary.verified_bytes = 1024ULL;
+    det.summary.peers_by_wan = {{"wan0", 2}};
+    det.trackers.push_back(TorrentTrackerSnapshot{
+        "https://tracker.example.org/announce", 0, "working", 5, 120, "ok"});
+    det.peers.push_back(TorrentPeerSnapshot{
+        "198.51.100.2:6881", "10.0.0.2:41000", "wan0", "libtorrent", "tcp",
+        "I D", 50000.0, 10000.0, 1.0});
+    det.files.push_back(
+        TorrentFileSnapshot{0, "archlinux.iso", 4096ULL, 0.25, 1});
+    h.engine.set_details({det});
+
+    std::atomic<int> policy_changed_count{0};
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    deps.torrent_ctrl = &h.torrent_ctrl;
+    deps.on_policy_changed = [&]() {
+        policy_changed_count.fetch_add(1, std::memory_order_relaxed);
+    };
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    // GET /api/v1/torrents/{id}/details
+    {
+        const auto r_det =
+            http_call(port, "GET", "/api/v1/torrents/deadbeef/details");
+        ASSERT_TRUE(r_det.ok);
+        EXPECT_EQ(r_det.status_code, 200);
+        const auto j = parse_json(r_det.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("summary")->find("id")->as_string(),
+                  "deadbeef");
+        ASSERT_EQ(j.value().find("trackers")->as_array()->size(), 1u);
+        ASSERT_EQ(j.value().find("peers")->as_array()->size(), 1u);
+        EXPECT_EQ(*(*j.value().find("peers")->as_array())[0]
+                       .find("wan_ifname")
+                       ->as_string(),
+                  "wan0");
+        ASSERT_EQ(j.value().find("files")->as_array()->size(), 1u);
+
+        EXPECT_EQ(
+            http_call(port, "GET", "/api/v1/torrents/missing/details")
+                .status_code,
+            404);
+        EXPECT_EQ(
+            http_call(port, "POST", "/api/v1/torrents/deadbeef/details", "{}")
+                .status_code,
+            405);
+    }
+
+    // POST /api/v1/torrents/{id}/files
+    {
+        const auto r_single = http_call(
+            port, "POST", "/api/v1/torrents/deadbeef/files",
+            R"({"index":0,"priority":4})");
+        ASSERT_TRUE(r_single.ok);
+        EXPECT_EQ(r_single.status_code, 200);
+
+        const auto r_batch = http_call(
+            port, "POST", "/api/v1/torrents/deadbeef/files",
+            R"({"priorities":[{"index":0,"priority":7},{"index":1,"priority":0}]})");
+        ASSERT_TRUE(r_batch.ok);
+        EXPECT_EQ(r_batch.status_code, 200);
+        ASSERT_EQ(h.torrent_ctrl.file_priority_updates.size(), 3u);
+        EXPECT_EQ(h.torrent_ctrl.file_priority_updates[0].priority, 4);
+        EXPECT_EQ(h.torrent_ctrl.file_priority_updates[1].priority, 7);
+        EXPECT_EQ(h.torrent_ctrl.file_priority_updates[2].priority, 0);
+
+        EXPECT_EQ(http_call(port, "GET", "/api/v1/torrents/deadbeef/files")
+                      .status_code,
+                  405);
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/torrents/deadbeef/files",
+                            R"({"index":-1,"priority":1})")
+                      .status_code,
+                  400);
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/torrents/deadbeef/files",
+                            R"({"index":0,"priority":9})")
+                      .status_code,
+                  400);
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/torrents/missing/files",
+                            R"({"index":0,"priority":1})")
+                      .status_code,
+                  404);
+    }
+
+    // POST /api/v1/torrents/bulk (must dispatch before generic {id} GET!)
+    {
+        EXPECT_EQ(
+            http_call(port, "GET", "/api/v1/torrents/bulk").status_code, 405);
+
+        const auto r_bulk_ids = http_call(
+            port, "POST", "/api/v1/torrents/bulk",
+            R"({"action":"pause","ids":["deadbeef","missing"]})");
+        ASSERT_TRUE(r_bulk_ids.ok);
+        EXPECT_EQ(r_bulk_ids.status_code, 200);
+        const auto jb = parse_json(r_bulk_ids.body);
+        ASSERT_TRUE(jb.has_value());
+        EXPECT_EQ(jb.value().find("ok")->as_bool(), std::optional<bool>(false));
+        EXPECT_EQ(jb.value().find("affected")->as_uint64(),
+                  std::optional<uint64_t>(1u));
+        ASSERT_EQ(jb.value().find("errors")->as_array()->size(), 1u);
+
+        const auto r_bulk_all = http_call(
+            port, "POST", "/api/v1/torrents/bulk",
+            R"({"action":"remove","all":true,"delete_files":true})");
+        ASSERT_TRUE(r_bulk_all.ok);
+        EXPECT_EQ(r_bulk_all.status_code, 200);
+        const auto ja = parse_json(r_bulk_all.body);
+        ASSERT_TRUE(ja.has_value());
+        EXPECT_EQ(ja.value().find("ok")->as_bool(), std::optional<bool>(true));
+        EXPECT_EQ(ja.value().find("affected")->as_uint64(),
+                  std::optional<uint64_t>(1u));
+        EXPECT_TRUE(h.torrent_ctrl.last_delete_files);
+
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/torrents/bulk",
+                            R"({"action":"bogus","all":true})")
+                      .status_code,
+                  400);
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/torrents/bulk",
+                            R"({"action":"pause"})")
+                      .status_code,
+                  400);
+    }
+
+    // GET & POST /api/v1/settings (reflected in /api/v1/config & /api/v1/status)
+    {
+        const auto r_get = http_call(port, "GET", "/api/v1/settings");
+        ASSERT_TRUE(r_get.ok);
+        EXPECT_EQ(r_get.status_code, 200);
+
+        const auto r_post = http_call(
+            port, "POST", "/api/v1/settings",
+            R"({"max_download_rate_bps":2097152,"max_upload_rate_bps":524288,"max_connections":320,"max_connections_per_torrent":64,"enable_pex":false,"enable_lsd":true})");
+        ASSERT_TRUE(r_post.ok);
+        EXPECT_EQ(r_post.status_code, 200);
+        const auto js = parse_json(r_post.body);
+        ASSERT_TRUE(js.has_value());
+        EXPECT_EQ(js.value().find("max_download_rate_bps")->as_int64(),
+                  std::optional<int64_t>(2097152));
+        EXPECT_EQ(js.value().find("max_upload_rate_bps")->as_int64(),
+                  std::optional<int64_t>(524288));
+        EXPECT_EQ(js.value().find("max_connections")->as_int64(),
+                  std::optional<int64_t>(320));
+        EXPECT_EQ(js.value().find("max_connections_per_torrent")->as_int64(),
+                  std::optional<int64_t>(64));
+        EXPECT_EQ(js.value().find("enable_pex")->as_bool(),
+                  std::optional<bool>(false));
+        EXPECT_EQ(js.value().find("enable_lsd")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_GE(policy_changed_count.load(), 1);
+
+        const auto r_cfg = http_call(port, "GET", "/api/v1/config");
+        ASSERT_TRUE(r_cfg.ok);
+        const auto jc = parse_json(r_cfg.body);
+        ASSERT_TRUE(jc.has_value());
+        EXPECT_EQ(jc.value().find("general")->find("max_download_rate_bps")->as_int64(),
+                  std::optional<int64_t>(2097152));
+
+        const auto r_st = http_call(port, "GET", "/api/v1/status");
+        ASSERT_TRUE(r_st.ok);
+        const auto jst = parse_json(r_st.body);
+        ASSERT_TRUE(jst.has_value());
+        EXPECT_EQ(jst.value().find("general")->find("enable_lsd")->as_bool(),
+                  std::optional<bool>(true));
+
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/settings",
+                            R"({"max_download_rate_bps":-1})")
+                      .status_code,
+                  400);
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/settings",
+                            R"({"max_connections":-5})")
+                      .status_code,
+                  400);
+        EXPECT_EQ(http_call(port, "POST", "/api/v1/settings",
+                            R"({"enable_pex":"yes"})")
+                      .status_code,
+                  400);
+        EXPECT_EQ(http_call(port, "DELETE", "/api/v1/settings").status_code,
+                  405);
+    }
+
+    srv.stop();
+
+    // Default ITorrentControl::set_file_priority -> 501, nullptr -> 503
+    class MinimalTorrentControl final : public ITorrentControl {
+    public:
+        common::Result<UiTorrentAddResult> add_torrent_base64(
+            std::string_view, std::string_view) override {
+            return common::Result<UiTorrentAddResult>::err(ENOTSUP, "no");
+        }
+        common::Result<UiTorrentAddResult> add_magnet(
+            std::string_view, std::string_view) override {
+            return common::Result<UiTorrentAddResult>::err(ENOTSUP, "no");
+        }
+        common::Result<void> pause_torrent(std::string_view) override {
+            return common::Result<void>::ok();
+        }
+        common::Result<void> resume_torrent(std::string_view) override {
+            return common::Result<void>::ok();
+        }
+        common::Result<void> remove_torrent(std::string_view, bool) override {
+            return common::Result<void>::ok();
+        }
+    } min_ctrl;
+
+    deps.torrent_ctrl = &min_ctrl;
+    UiServer srv_min(deps, opts);
+    ASSERT_TRUE(srv_min.start().has_value());
+    EXPECT_EQ(http_call(srv_min.actual_port(), "POST",
+                        "/api/v1/torrents/deadbeef/files",
+                        R"({"index":0,"priority":1})")
+                  .status_code,
+              501);
+    srv_min.stop();
+
+    deps.torrent_ctrl = nullptr;
+    UiServer srv_null(deps, opts);
+    ASSERT_TRUE(srv_null.start().has_value());
+    EXPECT_EQ(http_call(srv_null.actual_port(), "POST",
+                        "/api/v1/torrents/bulk",
+                        R"({"action":"pause","all":true})")
+                  .status_code,
+              503);
+    EXPECT_EQ(http_call(srv_null.actual_port(), "POST",
+                        "/api/v1/torrents/deadbeef/files",
+                        R"({"index":0,"priority":1})")
+                  .status_code,
+              503);
+    srv_null.stop();
 }
 
 }  // namespace

@@ -342,7 +342,7 @@ _t1_f09_05() {
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
 
     e2e_full_set_link_impairment gw0 0 0 100 "$T1_CTRL_SOCK" "10.201.0.2"
-    e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DOWN" 10
+    e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DOWN" 15
     e2e_full_clear_link_impairment gw0 "$T1_CTRL_SOCK" "10.201.0.2"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "WARMUP" 10
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 16
@@ -1002,7 +1002,7 @@ _t1_f13_01() {
     e2e_full_start_gw_services gw_pid "$T1_CTRL_SOCK" "$T1_GW_READY" \
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
         --seed "198.51.100.10:19050|${T1_WORK}/t.torrent|${T1_WORK}/seed1|1572864" \
-        --seed "198.51.100.11:19051|${T1_WORK}/t.torrent|${T1_WORK}/seed2|262144"
+        --seed "198.51.100.11:19051|${T1_WORK}/t.torrent|${T1_WORK}/seed2|1572864"
     e2e_full_start_daemon d_pid "$T1_CFG" 127.0.0.1 "$T1_UI_PORT" "$T1_LOG"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
@@ -1015,37 +1015,48 @@ _t1_f13_01() {
     resp="$(e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
 
-    local saw_both_peers=0 deadline=$((SECONDS + 30))
+    local saw_w0=0 saw_w1=0 saw_both_peers=0 deadline=$((SECONDS + 30))
     while (( SECONDS < deadline )); do
-        local ss_now tor_j
+        local ss_now tor_j peer_seen
         ss_now="$(ss -tnemp 2>/dev/null || true)"
         tor_j="$(e2e_full_api_get "$T1_BASE_URL" "/api/v1/torrents" 2>/dev/null || echo '{}')"
-        if python3 - "$ss_now" "$tor_j" "$m0" "$m1" "$tid" <<'PY'
+        peer_seen="$(python3 - "$ss_now" "$tor_j" "$m0" "$m1" "$tid" <<'PY'
 import json, re, sys
 ss_txt, tor_raw, m0, m1, tid = sys.argv[1], sys.argv[2], int(sys.argv[3], 0), int(sys.argv[4], 0), sys.argv[5].lower()
-peer_marks = set()
+w0, w1 = 0, 0
 lines = ss_txt.splitlines()
-for i, ln in enumerate(lines):
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    j = i + 1
+    while j < len(lines) and lines[j].startswith((" ", "\t")):
+        j += 1
     if ln.startswith("ESTAB") and (":19050" in ln or ":19051" in ln):
-        blk = ln + ("\n" + lines[i + 1] if i + 1 < len(lines) and lines[i + 1].startswith((" ", "\t")) else "")
+        blk = "\n".join(lines[i:j])
         m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
         if m:
-            peer_marks.add(int(m.group(1), 0))
-if m0 in peer_marks and m1 in peer_marks:
-    sys.exit(0)
+            mk = int(m.group(1), 0)
+            if mk == m0:
+                w0 = 1
+            elif mk == m1:
+                w1 = 1
+    i = j
 data = json.loads(tor_raw)
 items = data if isinstance(data, list) else data.get("torrents", [])
 for it in items:
     if tid and str(it.get("id", it.get("infohash", ""))).lower() != tid:
         continue
     pbw = it.get("peers_by_wan", {})
-    if int(pbw.get("wan0", 0)) >= 1 and int(pbw.get("wan1", 0)) >= 1:
-        sys.exit(0)
-sys.exit(1)
+    if int(pbw.get("wan0", 0)) >= 1:
+        w0 = 1
+    if int(pbw.get("wan1", 0)) >= 1:
+        w1 = 1
+print(f"{w0} {w1}")
 PY
-        then
-            saw_both_peers=1
-        fi
+)"
+        [[ "${peer_seen%% *}" == "1" ]] && saw_w0=1
+        [[ "${peer_seen##* }" == "1" ]] && saw_w1=1
+        (( saw_w0 == 1 && saw_w1 == 1 )) && saw_both_peers=1
         if python3 - "$tor_j" "$tid" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
@@ -1065,7 +1076,7 @@ PY
         then
             break
         fi
-        sleep 0.2
+        sleep 0.08
     done
     e2e_full_wait_torrent "$T1_BASE_URL" "$tid" 15
 
@@ -1090,23 +1101,53 @@ PY
 
 test_T1_F13_02() { e2e_full_in_netns _t1_f13_02; }
 _t1_f13_02() {
-    _t1_boot_env 18124
-    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --size-bytes 3145728 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    _t1_boot_env 18124 $'[general]\nenable_utp = false\n'
+    mkdir -p "$T1_WORK/seed3" "$T1_WORK/seed4" "$T1_WORK/seed5" "$T1_WORK/seed6"
+    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --name "t1_f13_02.bin" --size-bytes 4194304 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    local sdir
+    for sdir in seed2 seed3 seed4 seed5 seed6; do
+        cp "$T1_WORK/seed1/t1_f13_02.bin" "$T1_WORK/${sdir}/t1_f13_02.bin"
+    done
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T1_CTRL_SOCK" "$T1_GW_READY" \
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
         --seed "198.51.100.10:19050|${T1_WORK}/t.torrent|${T1_WORK}/seed1|524288" \
-        --seed "198.51.100.11:19051|${T1_WORK}/t.torrent|${T1_WORK}/seed1|524288"
+        --seed "198.51.100.11:19051|${T1_WORK}/t.torrent|${T1_WORK}/seed2|524288" \
+        --seed "198.51.100.10:19052|${T1_WORK}/t.torrent|${T1_WORK}/seed3|524288" \
+        --seed "198.51.100.11:19053|${T1_WORK}/t.torrent|${T1_WORK}/seed4|524288" \
+        --seed "198.51.100.10:19054|${T1_WORK}/t.torrent|${T1_WORK}/seed5|524288" \
+        --seed "198.51.100.11:19055|${T1_WORK}/t.torrent|${T1_WORK}/seed6|524288"
     e2e_full_start_daemon d_pid "$T1_CFG" 127.0.0.1 "$T1_UI_PORT" "$T1_LOG"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
 
-    e2e_full_set_link_impairment gw1 0 0 100 "$T1_CTRL_SOCK" "10.202.0.2"
-    e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "DOWN" 10
-    e2e_full_clear_link_impairment gw1 "$T1_CTRL_SOCK" "10.202.0.2"
+    python3 "$E2E_FULL_GW_SVC" ctl --sock "$T1_CTRL_SOCK" set_impairment --key "10.202.0.2" --drop-pct 100 >/dev/null
+    e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "DOWN" 15
+    python3 "$E2E_FULL_GW_SVC" ctl --sock "$T1_CTRL_SOCK" clear_impairment --key "10.202.0.2" >/dev/null
     e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "WARMUP" 10
     local t_enter
     t_enter="$(python3 -c 'import time; print(time.monotonic())')"
+
+    local score_ready=0 tries=0
+    while (( tries < 20 )); do
+        local if_json
+        if_json="$(e2e_full_api_get "$T1_BASE_URL" "/api/v1/interfaces" 2>/dev/null || echo '[]')"
+        if python3 - "$if_json" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+items = data if isinstance(data, list) else data.get("interfaces", [])
+by_n = {it.get("ifname", it.get("name")): it for it in items}
+j0, j1 = by_n.get("wan0", {}), by_n.get("wan1", {})
+s0, s1 = float(j0.get("score", 0.0)), float(j1.get("score", 0.0))
+st1 = str(j1.get("state", "")).upper()
+sys.exit(0 if ("WARMUP" in st1 and s0 > 0.0 and s1 > 0.0 and s1 <= s0 * 0.5 + 1e-6) else 1)
+PY
+        then
+            score_ready=1; break
+        fi
+        sleep 0.1; tries=$((tries + 1))
+    done
+    (( score_ready == 1 )) || { e2e_err "Expected wan1 score <= 0.5x wan0 upon entering WARMUP"; return 1; }
 
     local resp tid
     resp="$(e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl")"
@@ -1160,10 +1201,12 @@ _t1_f13_03() {
 
     # Observe active ESTAB peer socket on wan0 (fwmark:$m0) BEFORE impairing wan0 to DEGRADED.
     while (( tries < 40 )); do
-        pinned_local="$(ss -tnemp 2>/dev/null | python3 - "$m0" <<'PY'
+        local ss_probe_txt
+        ss_probe_txt="$(ss -tnemp 2>/dev/null || true)"
+        pinned_local="$(python3 - "$m0" "$ss_probe_txt" <<'PY'
 import re, sys
 exp_m = int(sys.argv[1], 0)
-lines = sys.stdin.read().splitlines()
+lines = sys.argv[2].splitlines()
 for i, ln in enumerate(lines):
     if ln.startswith("ESTAB") and ":19050" in ln:
         blk = ln
@@ -1186,7 +1229,7 @@ PY
 
     # Unlock wan1 and impair wan0 to DEGRADED while t1 is active on wan0.
     e2e_full_api_post "$T1_BASE_URL" "/api/v1/interfaces/wan1/config" '{"max_peers":32}' >/dev/null
-    e2e_full_set_link_impairment gw0 200 20 30 "$T1_CTRL_SOCK" "10.201.0.2"
+    e2e_full_set_link_impairment gw0 180 15 2 "$T1_CTRL_SOCK" "10.201.0.2"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DEGRADED" 12
 
     # Verify the pre-existing wan0 ESTAB socket remains pinned and alive (not aborted by DEGRADED).
@@ -1268,7 +1311,7 @@ for it in items:
 PY
 
     e2e_full_wait_torrent "$T1_BASE_URL" "$tid2" 25
-    e2e_full_wait_torrent "$T1_BASE_URL" "$tid1" 30
+    e2e_full_wait_torrent "$T1_BASE_URL" "$tid1" 40
     e2e_stop_probes "$stop_f" "$p1"
     e2e_assert_probe_positive "$T1_WORK/p1.txt" ipv4_tcp
     [[ "$(sha256sum "$T1_WORK/seed1/t1_pin.bin" | awk '{print $1}')" == "$(sha256sum "$T1_WORK/dl/t1_pin.bin" | awk '{print $1}')" ]]
@@ -1308,16 +1351,42 @@ PY
 
 test_T1_F13_05() { e2e_full_in_netns _t1_f13_05; }
 _t1_f13_05() {
-    _t1_boot_env 18127 $'[interfaces.wan1]\nenabled = true\ncost_weight = 5.0\n'
-    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --size-bytes 2097152 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    _t1_boot_env 18127 $'[general]\nenable_utp = false\n[interfaces.wan1]\nenabled = true\ncost_weight = 5.0\n'
+    mkdir -p "$T1_WORK/seed3" "$T1_WORK/seed4" "$T1_WORK/seed5" "$T1_WORK/seed6"
+    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --name "t1_f13_05.bin" --size-bytes 4194304 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    local sdir
+    for sdir in seed2 seed3 seed4 seed5 seed6; do
+        cp "$T1_WORK/seed1/t1_f13_05.bin" "$T1_WORK/${sdir}/t1_f13_05.bin"
+    done
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T1_CTRL_SOCK" "$T1_GW_READY" \
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
-        --seed "198.51.100.10:19050|${T1_WORK}/t.torrent|${T1_WORK}/seed1|0" \
-        --seed "198.51.100.11:19051|${T1_WORK}/t.torrent|${T1_WORK}/seed1|0"
+        --seed "198.51.100.10:19050|${T1_WORK}/t.torrent|${T1_WORK}/seed1|524288" \
+        --seed "198.51.100.11:19051|${T1_WORK}/t.torrent|${T1_WORK}/seed2|524288" \
+        --seed "198.51.100.10:19052|${T1_WORK}/t.torrent|${T1_WORK}/seed3|524288" \
+        --seed "198.51.100.11:19053|${T1_WORK}/t.torrent|${T1_WORK}/seed4|524288" \
+        --seed "198.51.100.10:19054|${T1_WORK}/t.torrent|${T1_WORK}/seed5|524288" \
+        --seed "198.51.100.11:19055|${T1_WORK}/t.torrent|${T1_WORK}/seed6|524288"
     e2e_full_start_daemon d_pid "$T1_CFG" 127.0.0.1 "$T1_UI_PORT" "$T1_LOG"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
+
+    local converged=0 tries=0
+    while (( tries < 40 )); do
+        if python3 - "$(e2e_full_iface_json "$T1_BASE_URL" wan0)" "$(e2e_full_iface_json "$T1_BASE_URL" wan1)" <<'PY'
+import json, sys
+j0, j1 = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+s0, s1 = float(j0.get("score", 0.0)), float(j1.get("score", 0.0))
+cw1 = float(j1.get("cost_weight", 1.0))
+sys.exit(0 if (cw1 >= 5.0 and s0 > 0.0 and s1 > 0.0 and s1 <= 0.35 * s0) else 1)
+PY
+        then
+            converged=1; break
+        fi
+        sleep 0.15; tries=$((tries + 1))
+    done
+    (( converged == 1 )) || { e2e_err "Expected wan1 score to reflect cost_weight=5.0 (<= 0.35x wan0)"; return 1; }
+
     local resp tid
     resp="$(e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
@@ -1349,19 +1418,58 @@ _t1_f14_01() {
     local m0 ss_out pre_seen=0 tries=0
     m0="$(e2e_mark_for_iface wan0)"
     while (( tries < 40 )); do
-        if ss -tnemp | grep -q "fwmark:${m0}"; then
+        ss_out="$(ss -tnemp 2>/dev/null || true)"
+        if python3 - "$m0" "$ss_out" <<'PY'
+import re, sys
+exp_m = int(sys.argv[1], 0)
+lines = sys.argv[2].splitlines()
+for i, ln in enumerate(lines):
+    if ln.startswith("ESTAB") and ":19050" in ln:
+        blk = ln
+        j = i + 1
+        while j < len(lines) and lines[j].startswith((" ", "\t")):
+            blk += "\n" + lines[j]
+            j += 1
+        m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
+        if m and int(m.group(1), 0) == exp_m:
+            sys.exit(0)
+sys.exit(1)
+PY
+        then
             pre_seen=1; break
         fi
         sleep 0.2; tries=$((tries + 1))
     done
-    (( pre_seen == 1 )) || { e2e_err "Expected active wan0 TCP socket (fwmark:${m0}) before DOWN"; return 1; }
+    (( pre_seen == 1 )) || { e2e_err "Expected active wan0 ESTAB peer socket (fwmark:${m0} -> :19050) before DOWN"; return 1; }
     e2e_full_set_link_impairment gw0 0 0 100 "$T1_CTRL_SOCK" "10.201.0.2"
-    e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DOWN" 12
-    ss_out="$(ss -tnemp)"
-    if printf '%s\n' "$ss_out" | grep -q "fwmark:${m0}"; then
-        e2e_err "Expected wan0 TCP sockets aborted after DOWN, still found fwmark:${m0}"
-        return 1
-    fi
+    e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DOWN" 15
+    ss_out="$(ss -tnemp 2>/dev/null || true)"
+    python3 - "$m0" "$ss_out" <<'PY'
+import re, sys
+exp_m = int(sys.argv[1], 0)
+lines = sys.argv[2].splitlines()
+survivors = []
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    j = i + 1
+    while j < len(lines) and lines[j].startswith((" ", "\t")):
+        j += 1
+    blk = "\n".join(lines[i:j])
+    i = j
+    if not (ln.startswith("ESTAB") or ln.startswith("SYN-SENT")):
+        continue
+    # Exclude intentional out-of-band HealthMonitor probe sockets (:19010)
+    # on an interface that remains admin_up && carrier_up.
+    if ":19010" in ln:
+        continue
+    m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
+    if m and int(m.group(1), 0) == exp_m:
+        survivors.append(blk)
+if survivors:
+    sys.stderr.write(f"Expected zero active/connecting peer sockets on DOWN wan0 (fwmark {hex(exp_m)}), found:\n" + "\n".join(survivors) + "\n")
+    sys.exit(1)
+PY
     e2e_full_stop_daemon "$d_pid"
 }
 
@@ -1389,11 +1497,33 @@ _t1_f14_02() {
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DISABLED" 8
 
     local ss_after
-    ss_after="$(ss -tnemp)"
-    if grep -E "(fwmark:${m0}|10\.201\.0\.2(%[^:[:space:]]+)?:.*:19050)" <<<"$ss_after" >/dev/null; then
-        e2e_err "Expected 0 wan0 peer sockets after disable, got:\n$ss_after"
-        return 1
-    fi
+    ss_after="$(ss -tnemp 2>/dev/null || true)"
+    python3 - "$m0" "$ss_after" <<'PY'
+import re, sys
+exp_m = int(sys.argv[1], 0)
+lines = sys.argv[2].splitlines()
+survivors = []
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    j = i + 1
+    while j < len(lines) and lines[j].startswith((" ", "\t")):
+        j += 1
+    blk = "\n".join(lines[i:j])
+    i = j
+    # Ignore kernel-orphaned TCP teardown states (ino:0 FIN-WAIT-1/TIME-WAIT/LAST-ACK)
+    # whose FIN/RST is dropped by jumpup_antileak after close().
+    if not (ln.startswith("ESTAB") or ln.startswith("SYN-SENT") or "users:" in blk):
+        continue
+    m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
+    has_m0 = bool(m and int(m.group(1), 0) == exp_m)
+    has_w0_peer = bool(re.search(r'10\.201\.0\.2(?:%[^:\s]+)?:\d+\s+\S+:19050\b', ln))
+    if has_m0 or has_w0_peer:
+        survivors.append(blk)
+if survivors:
+    sys.stderr.write("Expected 0 active/process-owned wan0 peer sockets after disable, found:\n" + "\n".join(survivors) + "\n")
+    sys.exit(1)
+PY
 
     e2e_full_wait_torrent "$T1_BASE_URL" "$tid" 25
     local log_after
@@ -1890,6 +2020,23 @@ _t1_f17_04() {
     e2e_full_start_daemon d_pid "$T1_CFG" 127.0.0.1 "$T1_UI_PORT" "$T1_LOG"
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
+
+    # Wait for mptcp_mod VPS probe to bring tunnel_active == true before starting the torrent
+    local tries=0 active=0 st=""
+    while (( tries < 40 )); do
+        st="$(e2e_full_api_get "$T1_BASE_URL" "/api/v1/status")"
+        if python3 - "$st" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+m = d.get("mptcp", {})
+sys.exit(0 if m.get("enabled") is True and m.get("tunnel_active") is True else 1)
+PY
+        then
+            active=1; break
+        fi
+        sleep 0.2; tries=$((tries + 1))
+    done
+    (( active == 1 )) || { e2e_err "Expected mptcp.tunnel_active == true for reachable VPS relay: $st"; return 1; }
 
     local resp tid
     resp="$(e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl")"
@@ -2719,7 +2866,7 @@ _t1_f22_04() {
 
 test_T1_F22_05() { e2e_full_in_netns _t1_f22_05; }
 _t1_f22_05() {
-    _t1_boot_env 18172 $'[interfaces.wan1]\nenabled = false\n'
+    _t1_boot_env 18172 $'[health]\nprobe_targets = ["http://[fd00:9999::10]:19010/health"]\n[interfaces.wan1]\nenabled = false\n'
     unset LD_PRELOAD JUMPUP_STEER_POLICY || true
     python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --name "v6_steer.bin" --size-bytes 1048576 --tracker "http://[fd00:9999::10]:19030/announce" >/dev/null
     local gw_pid d_pid

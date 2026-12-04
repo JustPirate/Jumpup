@@ -590,4 +590,237 @@ TEST(SteerBridgeInProcessHookTest,
     bridge.uninstall_in_process();
 }
 
+TEST(SteerBridgeInProcessHookTest,
+     AppliesSoMarkOnBindEvenWhenSoBindToDeviceIsPreSet) {
+    ::unsetenv("LD_PRELOAD");
+    ::unsetenv("JUMPUP_STEER_POLICY");
+    ::unsetenv("JUMPUP_STEER_DISABLE");
+
+    SteerPolicyBridge bridge;
+    ASSERT_TRUE(bridge.install_in_process());
+    bridge.set_mode(SteerMode::Both);
+    bridge.set_allow_unpriv_fallback(false);
+    bridge.update_wan_bindings({
+        WanBindEntry{"lo", 0x1007u, "10.201.0.2", ""},
+    });
+
+    const auto wan_addr = make_v4("10.201.0.2", 0);
+
+    // 1. Socket with SO_BINDTODEVICE="lo" pre-set and SO_MARK==0 MUST still go
+    //    through SteerPolicyBridge on bind() and apply SO_MARK (or fail EPERM
+    //    cleanly when unprivileged with allow_unpriv_fallback=false).
+    {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        const int freebind = 1;
+        ASSERT_EQ(::setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &freebind, sizeof(freebind)), 0);
+        ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3), 0);
+
+        uint32_t pre_mark = 99u;
+        socklen_t mlen = sizeof(pre_mark);
+        ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_MARK, &pre_mark, &mlen), 0);
+        EXPECT_EQ(pre_mark, 0u);
+
+        errno = 0;
+        const int rc = ::bind(fd, reinterpret_cast<const sockaddr*>(&wan_addr),
+                              sizeof(wan_addr));
+        if (::geteuid() == 0) {
+            EXPECT_EQ(rc, 0) << std::strerror(errno);
+            uint32_t observed_mark = 0;
+            mlen = sizeof(observed_mark);
+            ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_MARK, &observed_mark, &mlen), 0);
+            EXPECT_EQ(observed_mark, 0x1007u);
+
+            char dev[IFNAMSIZ]{};
+            socklen_t dlen = sizeof(dev);
+            ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dlen), 0);
+            EXPECT_STREQ(dev, "lo");
+        } else {
+            EXPECT_EQ(rc, -1);
+            EXPECT_EQ(errno, EPERM);
+        }
+        ::close(fd);
+    }
+
+    // 2. With allow_unpriv_fallback=true and SO_BINDTODEVICE="lo" already set,
+    //    unprivileged bind() falls back cleanly without failing on redundant
+    //    SO_BINDTODEVICE, while elevated bind() still applies SO_MARK.
+    bridge.set_allow_unpriv_fallback(true);
+    {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        const int freebind = 1;
+        ASSERT_EQ(::setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &freebind, sizeof(freebind)), 0);
+        ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3), 0);
+
+        errno = 0;
+        const int rc = ::bind(fd, reinterpret_cast<const sockaddr*>(&wan_addr),
+                              sizeof(wan_addr));
+        EXPECT_EQ(rc, 0) << std::strerror(errno);
+
+        char dev[IFNAMSIZ]{};
+        socklen_t dlen = sizeof(dev);
+        ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dlen), 0);
+        EXPECT_STREQ(dev, "lo");
+
+        if (::geteuid() == 0) {
+            uint32_t observed_mark = 0;
+            socklen_t mlen = sizeof(observed_mark);
+            ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_MARK, &observed_mark, &mlen), 0);
+            EXPECT_EQ(observed_mark, 0x1007u);
+        }
+        ::close(fd);
+    }
+
+    // 3. Socket with SO_MARK != 0 pre-set still bypasses SteerPolicyBridge on bind().
+    if (::geteuid() == 0) {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        const int freebind = 1;
+        ASSERT_EQ(::setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &freebind, sizeof(freebind)), 0);
+        const uint32_t custom_mark = 0x3333u;
+        ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_MARK, &custom_mark, sizeof(custom_mark)), 0);
+
+        EXPECT_EQ(::bind(fd, reinterpret_cast<const sockaddr*>(&wan_addr),
+                         sizeof(wan_addr)),
+                  0)
+            << std::strerror(errno);
+        uint32_t observed_mark = 0;
+        socklen_t mlen = sizeof(observed_mark);
+        ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_MARK, &observed_mark, &mlen), 0);
+        EXPECT_EQ(observed_mark, custom_mark);
+        ::close(fd);
+    }
+
+    // 4. connect() continues to treat SO_BINDTODEVICE as pre-bound bypass.
+    {
+        std::atomic<int> resolver_calls{0};
+        bridge.set_allow_unpriv_fallback(false);
+        bridge.set_default_deny_errno(EACCES);
+        bridge.set_resolver([&](const SteerRequest&) -> std::optional<BridgeDecision> {
+            ++resolver_calls;
+            return std::nullopt;
+        });
+        const int conn_fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(conn_fd, 0);
+        ASSERT_EQ(::setsockopt(conn_fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3), 0);
+        const auto ext_target = make_v4("198.51.100.10", 19201);
+        errno = 0;
+        (void)::connect(conn_fd, reinterpret_cast<const sockaddr*>(&ext_target),
+                        sizeof(ext_target));
+        EXPECT_EQ(resolver_calls.load(), 0);
+        EXPECT_NE(errno, EACCES);
+        ::close(conn_fd);
+    }
+
+    bridge.uninstall_in_process();
+}
+
+TEST(SteerBridgeInProcessHookTest,
+     PreBoundAnyAndLoopbackSocketsReusePortOnRedirect) {
+    ::unsetenv("LD_PRELOAD");
+    ::unsetenv("JUMPUP_STEER_POLICY");
+    ::unsetenv("JUMPUP_STEER_DISABLE");
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listen_fd, 0);
+    const int one = 1;
+    ASSERT_EQ(::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)), 0);
+    const auto lo_listen = make_v4("127.0.0.1", 0);
+    ASSERT_EQ(::bind(listen_fd, reinterpret_cast<const sockaddr*>(&lo_listen),
+                     sizeof(lo_listen)),
+              0);
+    ASSERT_EQ(::listen(listen_fd, 4), 0);
+    sockaddr_in bound_listen{};
+    socklen_t blen = sizeof(bound_listen);
+    ASSERT_EQ(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&bound_listen), &blen), 0);
+    const uint16_t relay_port = ntohs(bound_listen.sin_port);
+    ASSERT_NE(relay_port, 0u);
+
+    SteerPolicyBridge bridge;
+    ASSERT_TRUE(bridge.install_in_process());
+
+    std::atomic<uint16_t> registered_port{0};
+    std::atomic<int> close_events{0};
+    bridge.set_allow_unpriv_fallback(true);
+    bridge.set_resolver([&](const SteerRequest& req) -> std::optional<BridgeDecision> {
+        BridgeDecision allow_dec{};
+        if (req.hook == HookKind::Bind) {
+            return allow_dec;
+        }
+        if (req.hook == HookKind::RedirectRegister) {
+            registered_port.store(req.local_bound_port, std::memory_order_release);
+            return allow_dec;
+        }
+        if (req.hook == HookKind::Close) {
+            close_events.fetch_add(1, std::memory_order_relaxed);
+            return allow_dec;
+        }
+        if (req.hook == HookKind::Connect && req.addr_str == "198.51.100.10" &&
+            req.port == 19050u) {
+            BridgeDecision dec{};
+            dec.allow = true;
+            dec.redirect = true;
+            dec.redirect_port = relay_port;
+            return dec;
+        }
+        return allow_dec;
+    });
+
+    // 1. Pre-bind 0.0.0.0:0 before connect() (libtorrent pattern): must reuse the
+    //    kernel-assigned port without failing on a second bind(127.0.0.1:0).
+    {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        ASSERT_GE(fd, 0);
+        const auto any_addr = make_v4("0.0.0.0", 0);
+        ASSERT_EQ(::bind(fd, reinterpret_cast<const sockaddr*>(&any_addr),
+                         sizeof(any_addr)),
+                  0)
+            << std::strerror(errno);
+        sockaddr_in pre_bound{};
+        socklen_t pblen = sizeof(pre_bound);
+        ASSERT_EQ(::getsockname(fd, reinterpret_cast<sockaddr*>(&pre_bound), &pblen), 0);
+        const uint16_t pre_port = ntohs(pre_bound.sin_port);
+        ASSERT_NE(pre_port, 0u);
+
+        const auto peer_dst = make_v4("198.51.100.10", 19050);
+        ASSERT_EQ(::connect(fd, reinterpret_cast<const sockaddr*>(&peer_dst),
+                            sizeof(peer_dst)),
+                  0)
+            << std::strerror(errno);
+        EXPECT_EQ(registered_port.load(std::memory_order_acquire), pre_port);
+
+        sockaddr_in accepted_peer{};
+        socklen_t alen = sizeof(accepted_peer);
+        const int acc_fd = ::accept(listen_fd,
+                                    reinterpret_cast<sockaddr*>(&accepted_peer), &alen);
+        ASSERT_GE(acc_fd, 0) << std::strerror(errno);
+        EXPECT_EQ(ntohs(accepted_peer.sin_port), pre_port);
+        ::close(acc_fd);
+        ::close(fd);
+        EXPECT_GE(close_events.load(std::memory_order_relaxed), 1);
+    }
+
+    // 2. Pre-bind to a non-INADDR_ANY / non-127.0.0.1 address must fail cleanly with EINVAL.
+    {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        ASSERT_GE(fd, 0);
+        const auto lo2_addr = make_v4("127.0.0.2", 0);
+        ASSERT_EQ(::bind(fd, reinterpret_cast<const sockaddr*>(&lo2_addr),
+                         sizeof(lo2_addr)),
+                  0)
+            << std::strerror(errno);
+        const auto peer_dst = make_v4("198.51.100.10", 19050);
+        errno = 0;
+        EXPECT_EQ(::connect(fd, reinterpret_cast<const sockaddr*>(&peer_dst),
+                            sizeof(peer_dst)),
+                  -1);
+        EXPECT_EQ(errno, EINVAL);
+        ::close(fd);
+    }
+
+    bridge.uninstall_in_process();
+    ::close(listen_fd);
+}
+
 }  // namespace

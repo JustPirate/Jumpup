@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -451,6 +452,89 @@ TEST(HealthMonTest, ActiveWanDisableThenReenableEntersWarmup) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     ASSERT_TRUE(mon.probe_once());
     EXPECT_EQ(mon.interface_health("wan0")->state, common::WanState::UP_HEALTHY);
+}
+
+TEST(HealthMonTest, TransitionVisibilityGatedUntilEmitOutputsCompletes) {
+    config::JumpUpConfig cfg_data{};
+    cfg_data.health.probe_targets = {"198.51.100.10:19010"};
+    cfg_data.health.down_failures = 2;
+    cfg_data.health.recovery_successes = 1;
+
+    auto cfg = std::make_shared<config::ConfigManager>(cfg_data);
+    auto transport = std::make_shared<FakeProbeTransport>();
+    transport->set_iface_behavior("wan0", {true, 5.0, 0, "", 0});
+
+    HealthMonitor mon(transport, cfg);
+    mon.on_interfaces_updated({make_wan("wan0", 3)});
+    ASSERT_TRUE(mon.probe_once());
+    ASSERT_EQ(mon.interface_health("wan0")->state, common::WanState::UP_HEALTHY);
+
+    std::promise<void> entered_cb_promise;
+    auto entered_cb_future = entered_cb_promise.get_future();
+    std::promise<void> release_cb_promise;
+    auto release_cb_future = release_cb_promise.get_future().share();
+    std::atomic<bool> saw_down_on_emitting_thread{false};
+    std::atomic<bool> saw_down_snapshot_on_emitting_thread{false};
+
+    const auto sub = mon.subscribe_detailed(
+        [&](const HealthTransitionEvent& ev) {
+            if (ev.ifname != "wan0" || ev.new_state != common::WanState::DOWN) {
+                return;
+            }
+            const auto ih = mon.interface_health("wan0");
+            saw_down_on_emitting_thread.store(
+                ih.has_value() && ih->state == common::WanState::DOWN);
+            for (const auto& h : mon.snapshot()) {
+                if (h.ifname == "wan0" && h.state == common::WanState::DOWN) {
+                    saw_down_snapshot_on_emitting_thread.store(true);
+                }
+            }
+            entered_cb_promise.set_value();
+            (void)release_cb_future.wait_for(std::chrono::seconds(5));
+        });
+
+    transport->set_iface_behavior("wan0", {false, 0.0, 110, "timeout", 0});
+    ASSERT_TRUE(mon.probe_once());
+    ASSERT_EQ(mon.interface_health("wan0")->state, common::WanState::UP_HEALTHY);
+
+    common::Result<void> second_probe_res = common::Result<void>::ok();
+    std::thread probe_thread([&]() { second_probe_res = mon.probe_once(); });
+
+    ASSERT_EQ(entered_cb_future.wait_for(std::chrono::seconds(5)),
+              std::future_status::ready);
+
+    // While emit_outputs() is still running (e.g., RecoveryManager draining sockets),
+    // external threads reading snapshot()/interface_health() must still see UP_HEALTHY.
+    const auto ext_during = mon.interface_health("wan0");
+    ASSERT_TRUE(ext_during.has_value());
+    EXPECT_EQ(ext_during->state, common::WanState::UP_HEALTHY);
+    bool ext_snap_still_healthy = false;
+    for (const auto& h : mon.snapshot()) {
+        if (h.ifname == "wan0") {
+            ext_snap_still_healthy = (h.state == common::WanState::UP_HEALTHY);
+        }
+    }
+    EXPECT_TRUE(ext_snap_still_healthy);
+
+    release_cb_promise.set_value();
+    probe_thread.join();
+    ASSERT_TRUE(second_probe_res.has_value());
+
+    EXPECT_TRUE(saw_down_on_emitting_thread.load());
+    EXPECT_TRUE(saw_down_snapshot_on_emitting_thread.load());
+
+    const auto ext_after = mon.interface_health("wan0");
+    ASSERT_TRUE(ext_after.has_value());
+    EXPECT_EQ(ext_after->state, common::WanState::DOWN);
+    bool ext_snap_now_down = false;
+    for (const auto& h : mon.snapshot()) {
+        if (h.ifname == "wan0") {
+            ext_snap_now_down = (h.state == common::WanState::DOWN);
+        }
+    }
+    EXPECT_TRUE(ext_snap_now_down);
+
+    mon.unsubscribe(sub);
 }
 
 }  // namespace

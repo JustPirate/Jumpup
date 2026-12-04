@@ -4,8 +4,10 @@
 #include "jumpup/route/route_manager.hpp"
 #include "jumpup/route/types.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <gtest/gtest.h>
@@ -14,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -477,10 +480,97 @@ public:
         }
         scripts.emplace_back(script);
         if (script.find("table inet jumpup_antileak {") != std::string::npos) {
-            // Reflect policy state into simplified nftables JSON for subsequent reads.
-            std::string json =
-                R"({"nftables":[{"table":{"family":"inet","name":"jumpup_antileak"}},{"chain":{"family":"inet","table":"jumpup_antileak","name":"output","hook":"output"}}]})";
-            current_json = std::move(json);
+            // Reflect policy state into nftables JSON for subsequent reads.
+            std::ostringstream oss;
+            oss << R"({"nftables":[{"table":{"family":"inet","name":"jumpup_antileak"}},{"chain":{"family":"inet","table":"jumpup_antileak","name":"output","hook":"output"}})";
+
+            if (const auto elem_pos = script.find("elements = {");
+                elem_pos != std::string::npos) {
+                const auto open_brace = script.find('{', elem_pos);
+                const auto close_brace = script.find('}', open_brace);
+                if (open_brace != std::string::npos &&
+                    close_brace != std::string::npos) {
+                    const std::string_view elems =
+                        script.substr(open_brace + 1, close_brace - open_brace - 1);
+                    std::vector<std::pair<uint32_t, std::string>> pairs;
+                    std::size_t pos = 0;
+                    while (pos < elems.size()) {
+                        const auto comma = elems.find(',', pos);
+                        const std::string_view item =
+                            (comma == std::string_view::npos)
+                                ? elems.substr(pos)
+                                : elems.substr(pos, comma - pos);
+                        pos = (comma == std::string_view::npos) ? elems.size()
+                                                                : comma + 1;
+                        const auto dot = item.find('.');
+                        if (dot == std::string_view::npos) {
+                            continue;
+                        }
+                        const std::string mark_str(item.substr(0, dot));
+                        const unsigned long mark_val =
+                            std::strtoul(mark_str.c_str(), nullptr, 0);
+                        const auto q1 = item.find('"', dot);
+                        const auto q2 =
+                            (q1 == std::string_view::npos)
+                                ? std::string_view::npos
+                                : item.find('"', q1 + 1);
+                        if (mark_val > 0 && q1 != std::string_view::npos &&
+                            q2 != std::string_view::npos && q2 > q1 + 1) {
+                            pairs.emplace_back(
+                                static_cast<uint32_t>(mark_val),
+                                std::string(item.substr(q1 + 1, q2 - q1 - 1)));
+                        }
+                    }
+                    if (!pairs.empty()) {
+                        oss << R"(,{"set":{"name":"allowed_marks","elem":[)";
+                        for (std::size_t i = 0; i < pairs.size(); ++i) {
+                            if (i > 0) {
+                                oss << ",";
+                            }
+                            oss << R"({"concat":[)" << pairs[i].first << R"(,")"
+                                << pairs[i].second << R"("]})";
+                        }
+                        oss << "]}}";
+                    }
+                }
+            }
+
+            std::istringstream lines{std::string(script)};
+            std::string line;
+            while (std::getline(lines, line)) {
+                if (const auto sk = line.find("meta skuid ");
+                    sk != std::string::npos &&
+                    line.find("oifname != \"lo\" counter drop") !=
+                        std::string::npos) {
+                    const unsigned long uid_val = std::strtoul(
+                        line.c_str() + sk + 11, nullptr, 10);
+                    oss << R"(,{"rule":{"expr":[{"match":{"op":"==","left":{"meta":{"key":"skuid"}},"right":)"
+                        << uid_val
+                        << R"(}},{"match":{"op":"!=","left":{"meta":{"key":"oifname"}},"right":"lo"}},{"drop":null}]}})";
+                    continue;
+                }
+                if (line.find("oifname != \"lo\" counter drop") !=
+                    std::string::npos) {
+                    oss << R"(,{"rule":{"expr":[{"match":{"op":"!=","left":{"meta":{"key":"oifname"}},"right":"lo"}},{"drop":null}]}})";
+                    continue;
+                }
+                if (const auto oif_pos = line.find("oifname \"");
+                    oif_pos != std::string::npos &&
+                    line.find("\" counter drop") != std::string::npos) {
+                    const auto q1 = oif_pos + 9;
+                    const auto q2 = line.find('"', q1);
+                    if (q2 != std::string::npos && q2 > q1) {
+                        const std::string ifn = line.substr(q1, q2 - q1);
+                        if (ifn != "lo") {
+                            oss << R"(,{"rule":{"expr":[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":")"
+                                << ifn << R"("}},{"drop":null}]}})";
+                        }
+                    }
+                }
+            }
+
+            oss << "]}";
+            current_json = oss.str();
         } else {
             current_json.reset();
         }
@@ -1378,6 +1468,134 @@ TEST(RouteManagerTest,
     EXPECT_TRUE(h.nl->rules_v4.empty());
     EXPECT_EQ(h.nl->routes_v6.size(), 2u);
     EXPECT_EQ(h.nl->rules_v6.size(), 2u);
+}
+
+TEST(RouteManagerTest,
+     CleansCrashLeftOrphanFwmarkRuleEvenWhenTableHasLiveOifRoute) {
+    // Reproduces T2-F12-03 crash-left state:
+    // - wan2 is live in the netns
+    // - table 1999 has a proto 208 default route via dev wan2
+    // - proto 208 rule `fwmark 0x10ff table 1999 priority 10999` exists
+    // - partial jumpup_antileak table drops wan2 without `allowed_marks`
+    auto h = Harness::create();
+    h.nl->links = {{2, "wan0", IFF_UP}, {3, "wan1", IFF_UP}, {4, "wan2", IFF_UP}};
+
+    RouteSpec crash_rt{};
+    crash_rt.family = AF_INET;
+    crash_rt.dst_len = 0;
+    crash_rt.gateway = parse_ip("10.203.0.1", AF_INET).value();
+    crash_rt.oif_index = 4u;  // wan2 (live)
+    crash_rt.table_id = 1999u;
+    crash_rt.protocol = kJumpUpRouteProto;
+    crash_rt.scope = RT_SCOPE_UNIVERSE;
+    crash_rt.type = RTN_UNICAST;
+    h.nl->routes_v4.push_back(crash_rt);
+
+    RuleSpec crash_rule{};
+    crash_rule.family = AF_INET;
+    crash_rule.table_id = 1999u;
+    crash_rule.action = FR_ACT_TO_TBL;
+    crash_rule.protocol = kJumpUpRouteProto;
+    crash_rule.priority = 10999u;
+    crash_rule.fwmark = 0x10ffu;
+    crash_rule.fwmask = kMarkMask;
+    h.nl->rules_v4.push_back(crash_rule);
+
+    h.nft->current_json = R"json(
+{"nftables": [
+  {"table": {"family": "inet", "name": "jumpup_antileak"}},
+  {"chain": {"family": "inet", "table": "jumpup_antileak", "name": "output", "hook": "output"}},
+  {"rule": {"expr": [{"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "wan2"}}, {"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]}}
+]}
+)json";
+
+    WanRouteConfig c0{};
+    c0.ifname = "wan0";
+    c0.ipv4_cidr = parse_cidr("10.201.0.2/24", AF_INET).value();
+    c0.ipv4_gateway = parse_ip("10.201.0.1", AF_INET).value();
+
+    // First verify rollback on mid-up failure does NOT resurrect 0x10ff.
+    h.nft->inject_exec_error = Error::from_errno(EPERM, "nft");
+    const auto fail_res = h.mgr->up(c0);
+    ASSERT_FALSE(fail_res.has_value());
+    EXPECT_EQ(fail_res.error().err_no, EPERM);
+    for (const auto& r : h.nl->rules_v4) {
+        EXPECT_NE(r.fwmark, 0x10ffu);
+    }
+
+    // Re-seed 0x10ff and run a normal up(wan0): 0x10ff must be deleted cleanly.
+    h.nft->inject_exec_error.reset();
+    h.nl->rules_v4.push_back(crash_rule);
+    const auto up_res = h.mgr->up(c0);
+    ASSERT_TRUE(up_res.has_value()) << up_res.error().message;
+    ASSERT_EQ(h.nl->rules_v4.size(), 2u);
+    for (const auto& r : h.nl->rules_v4) {
+        EXPECT_NE(r.fwmark, 0x10ffu);
+        EXPECT_EQ(r.table_id, 1002u);
+    }
+}
+
+TEST(RouteManagerTest,
+     SyncAntileakPreservesPrimaryWanMarkAlongsideSharedExtraBindingMark) {
+    auto h = Harness::create();
+    h.nl->links = {{3, "wan0", IFF_UP}, {4, "wan1", IFF_UP}};
+
+    WanRouteConfig c0{};
+    c0.ifname = "wan0";
+    c0.ipv4_cidr = parse_cidr("10.201.0.2/24", AF_INET).value();
+    c0.ipv4_gateway = parse_ip("10.201.0.1", AF_INET).value();
+    ASSERT_TRUE(h.mgr->up(c0).has_value());
+
+    WanRouteConfig c1{};
+    c1.ifname = "wan1";
+    c1.ipv4_cidr = parse_cidr("10.202.0.2/24", AF_INET).value();
+    c1.ipv4_gateway = parse_ip("10.202.0.1", AF_INET).value();
+    ASSERT_TRUE(h.mgr->up(c1).has_value());
+
+    // Simulate MPTCP fwmark 0x2000 rule pointing to primary WAN wan0's table 1003
+    // (added after wan0's 0x1003 rule, so it would overwrite table_to_mark[1003]
+    // if extra_marks were not skipped in sync_antileak()).
+    RuleSpec mptcp_rule{};
+    mptcp_rule.family = AF_INET;
+    mptcp_rule.table_id = 1003u;
+    mptcp_rule.action = FR_ACT_TO_TBL;
+    mptcp_rule.protocol = kJumpUpRouteProto;
+    mptcp_rule.priority = 20000u;
+    mptcp_rule.fwmark = 0x2000u;
+    mptcp_rule.fwmask = kMarkMask;
+    h.nl->rules_v4.push_back(mptcp_rule);
+
+    SyncAntileakRequest req{};
+    req.allow_ifaces = {"wan0", "wan1"};
+    req.uid = 0u;
+    req.strict_unmarked = true;
+    req.extra_bindings = {{0x2000u, "wan0"}, {0x2000u, "wan1"}};
+
+    const auto sync1 = h.mgr->sync_antileak(req);
+    ASSERT_TRUE(sync1.has_value()) << sync1.error().message;
+
+    auto has_binding = [](const AntileakPolicy& p, uint32_t mark,
+                          std::string_view iface) {
+        return std::any_of(p.allowed_bindings.begin(), p.allowed_bindings.end(),
+                           [&](const AllowedBinding& b) {
+                               return b.fwmark == mark && b.ifname == iface;
+                           });
+    };
+    EXPECT_TRUE(has_binding(sync1.value(), 0x1003u, "wan0"));
+    EXPECT_TRUE(has_binding(sync1.value(), 0x1004u, "wan1"));
+    EXPECT_TRUE(has_binding(sync1.value(), 0x2000u, "wan0"));
+    EXPECT_TRUE(has_binding(sync1.value(), 0x2000u, "wan1"));
+    EXPECT_EQ(sync1.value().allowed_bindings.size(), 4u);
+
+    // Also verify prev_nft_marks fallback when an interface temporarily disappears
+    // from links (e.g. hotplug) and allowed_bindings previously held 0x2000 after 0x1003.
+    h.nl->links = {{4, "wan1", IFF_UP}};
+    const auto sync2 = h.mgr->sync_antileak(req);
+    ASSERT_TRUE(sync2.has_value()) << sync2.error().message;
+    EXPECT_TRUE(has_binding(sync2.value(), 0x1003u, "wan0"));
+    EXPECT_TRUE(has_binding(sync2.value(), 0x1004u, "wan1"));
+    EXPECT_TRUE(has_binding(sync2.value(), 0x2000u, "wan0"));
+    EXPECT_TRUE(has_binding(sync2.value(), 0x2000u, "wan1"));
 }
 
 }  // namespace

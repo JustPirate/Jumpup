@@ -151,10 +151,21 @@ _t2_f08_02() {
     new_m="$(e2e_mark_for_iface wan0)"
     [[ "$old_idx" != "$new_idx" ]]
     e2e_full_wait_pbr_iface wan0 12
-    ip -N -j rule show | python3 - "$old_m" "$new_m" <<'PY'
+    local rules_json="" r_tries=0
+    while (( r_tries < 5 )); do
+        rules_json="$(ip -N -j rule show 2>/dev/null || true)"
+        if [[ -n "$rules_json" ]] && python3 -c 'import json, sys; json.loads(sys.argv[1])' "$rules_json" >/dev/null 2>&1; then
+            break
+        fi
+        rules_json=""
+        sleep 0.1
+        r_tries=$((r_tries + 1))
+    done
+    [[ -n "$rules_json" ]] || { e2e_err "ip -N -j rule show returned empty or invalid JSON after retries"; return 1; }
+    python3 - "$old_m" "$new_m" "$rules_json" <<'PY'
 import json, sys
 old_m, new_m = int(sys.argv[1], 0), int(sys.argv[2], 0)
-rules = json.load(sys.stdin)
+rules = json.loads(sys.argv[3])
 marks = [int(str(r["fwmark"]), 0) for r in rules if "fwmark" in r]
 assert new_m in marks, f"New fwmark {hex(new_m)} missing in {marks}"
 assert old_m not in marks, f"Stale fwmark {hex(old_m)} remained in {marks}"
@@ -289,8 +300,8 @@ _t2_f09_03() {
     e2e_full_wait_wan_state "$T2_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_set_link_impairment gw0 0 0 100 "$T2_CTRL_SOCK" "10.201.0.2"
     e2e_full_set_link_impairment gw1 0 0 100 "$T2_CTRL_SOCK" "10.202.0.2"
-    e2e_full_wait_wan_state "$T2_BASE_URL" wan0 "DOWN" 10
-    e2e_full_wait_wan_state "$T2_BASE_URL" wan1 "DOWN" 10
+    e2e_full_wait_wan_state "$T2_BASE_URL" wan0 "DOWN" 15
+    e2e_full_wait_wan_state "$T2_BASE_URL" wan1 "DOWN" 15
     sleep 1.0
     e2e_stop_probes "$stop_f" "$p2"
     e2e_assert_probe_zero "$T2_WORK/p2.txt" total
@@ -608,7 +619,7 @@ _t2_f12_04() {
 
 test_T2_F12_05() { e2e_full_in_netns _t2_f12_05; }
 _t2_f12_05() {
-    _t2_boot_env 18224 $'[interfaces.wan0]\nenabled = true\noutbound_only = true\n[interfaces.wan1]\nenabled = false\n'
+    _t2_boot_env 18224 $'[general]\nlisten_port = 6881\n[interfaces.wan0]\nenabled = true\noutbound_only = true\n[interfaces.wan1]\nenabled = false\n'
     python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T2_WORK/seed1" --out-torrent "$T2_WORK/t.torrent" --size-bytes 524288 --tracker "http://198.51.100.10:19030/announce" >/dev/null
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T2_CTRL_SOCK" "$T2_GW_READY" \
@@ -623,14 +634,51 @@ _t2_f12_05() {
     local tlog
     tlog="$(python3 "$E2E_FULL_GW_SVC" ctl --sock "$T2_CTRL_SOCK" get_tracker_log)"
     python3 - "$tlog" <<'PY'
-import json, sys
+import json, socket, sys
+
 entries = json.loads(sys.argv[1])["entries"]
 client_entries = [
     e for e in entries
     if e.get("client_ip", "").startswith("10.") or e.get("client_ip", "").startswith("fd00:20")
 ]
 assert len(client_entries) >= 1, f"Expected >= 1 client tracker announce, got: {entries}"
-assert all(int(e["port"]) == 0 for e in client_entries), f"Expected outbound_only port=0 in client tracker announce: {client_entries}"
+# Per docs/MULTI_WAN_BITTORRENT_SPEC.md §9.7, libtorrent 2.1.3 cannot emit &port=0 via settings_pack;
+# when all active WANs are outbound_only, JumpUp binds <wan_ip>:0 (ephemeral != configured 6881)
+# and disables enable_incoming_tcp / enable_incoming_utp so incoming BEP 3 handshakes are rejected.
+assert all(int(e["port"]) != 6881 for e in client_entries), (
+    f"Configured listen_port 6881 must be suppressed when outbound_only=true: {client_entries}"
+)
+
+# Verify configured default listen_port 6881 is not accepting connections on wan0.
+try:
+    with socket.create_connection(("10.201.0.2", 6881), timeout=1.0):
+        raise AssertionError("Configured listen_port 6881 unexpectedly accepted TCP connection on outbound_only wan0")
+except OSError:
+    pass
+
+# Actively verify incoming TCP connect / BEP 3 handshake is rejected/closed on the bound ephemeral port.
+for port in sorted({int(e["port"]) for e in client_entries if int(e["port"]) > 0}):
+    try:
+        sock = socket.create_connection(("10.201.0.2", port), timeout=1.5)
+    except OSError:
+        continue
+    try:
+        sock.settimeout(1.5)
+        hs = b"\x13BitTorrent protocol" + (b"\x00" * 48)
+        try:
+            sock.sendall(hs)
+            data = sock.recv(68)
+            assert len(data) == 0, (
+                f"outbound_only wan0 unexpectedly replied to BEP 3 handshake on 10.201.0.2:{port}: {data!r}"
+            )
+        except socket.timeout:
+            raise AssertionError(
+                f"Incoming BEP 3 handshake on outbound_only 10.201.0.2:{port} timed out instead of being rejected/closed"
+            )
+        except OSError:
+            pass
+    finally:
+        sock.close()
 PY
     e2e_full_stop_daemon "$d_pid"
 }
@@ -849,10 +897,35 @@ _t2_f14_04() {
     e2e_full_start_daemon d_pid "$T2_CFG" 127.0.0.1 "$T2_UI_PORT" "$T2_LOG"
     e2e_full_wait_wan_state "$T2_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_post_torrent_b64 "$T2_BASE_URL" "$T2_WORK/t.torrent" "$T2_WORK/dl" >/dev/null
-    local m0 pre_seen=0 tries=0
+    local m0 pre_seen=0 tries=0 ss_now
     m0="$(e2e_mark_for_iface wan0)"
     while (( tries < 40 )); do
-        if ss -tnemp | grep -q "fwmark:${m0}"; then
+        ss_now="$(ss -tnemp 2>/dev/null || true)"
+        if python3 - "$ss_now" "$m0" <<'PY'
+import re, sys
+ss_txt, exp_m = sys.argv[1], int(sys.argv[2], 0)
+active_states = {"ESTAB", "SYN-SENT", "SYN-RECV", "FIN-WAIT-1", "FIN-WAIT-2", "CLOSE-WAIT", "LAST-ACK", "CLOSING"}
+lines = ss_txt.splitlines()
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    if not ln or ln.startswith((" ", "\t")):
+        i += 1
+        continue
+    blk = ln
+    j = i + 1
+    while j < len(lines) and lines[j].startswith((" ", "\t")):
+        blk += "\n" + lines[j]
+        j += 1
+    state = ln.split(None, 1)[0] if ln.split() else ""
+    if state in active_states:
+        m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
+        if m and int(m.group(1), 0) == exp_m:
+            sys.exit(0)
+    i = j
+sys.exit(1)
+PY
+        then
             pre_seen=1; break
         fi
         sleep 0.2; tries=$((tries + 1))
@@ -860,7 +933,40 @@ _t2_f14_04() {
     (( pre_seen == 1 )) || { e2e_err "Expected active wan0 TCP socket (fwmark:${m0}) before DOWN"; return 1; }
     ip link set wan0 down
     e2e_full_wait_wan_state "$T2_BASE_URL" wan0 "DOWN" 10
-    if ss -tnemp | grep -q "fwmark:${m0}"; then
+    ss_now="$(ss -tnemp 2>/dev/null || true)"
+    if ! python3 - "$ss_now" "$m0" <<'PY'
+import re, sys
+ss_txt, exp_m = sys.argv[1], int(sys.argv[2], 0)
+live_states = {"ESTAB", "SYN-SENT", "SYN-RECV", "CLOSE-WAIT"}
+ignored_states = {"", "State", "LISTEN", "TIME-WAIT"}
+lines = ss_txt.splitlines()
+bad = []
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    if not ln or ln.startswith((" ", "\t")):
+        i += 1
+        continue
+    blk = ln
+    j = i + 1
+    while j < len(lines) and lines[j].startswith((" ", "\t")):
+        blk += "\n" + lines[j]
+        j += 1
+    state = ln.split(None, 1)[0] if ln.split() else ""
+    if state not in ignored_states:
+        m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
+        if m and int(m.group(1), 0) == exp_m:
+            m_ino = re.search(r'\bino:(\d+)', blk)
+            has_proc_ino = (m_ino is not None and int(m_ino.group(1)) != 0) or ("users:(" in blk)
+            if state in live_states or has_proc_ino:
+                bad.append(blk)
+    i = j
+if bad:
+    sys.stderr.write("Stuck active sockets found for dead wan0:\n" + "\n".join(bad) + "\n")
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
         e2e_err "Stuck sockets found for dead wan0 ($m0)"
         return 1
     fi

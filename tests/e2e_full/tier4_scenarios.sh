@@ -52,7 +52,7 @@ _t4_01() {
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 \
         --tracker-http 198.51.100.10:19030 \
         --seed "198.51.100.10:19050|${T4_WORK}/iso.torrent|${T4_WORK}/seed1|1572864" \
-        --seed "198.51.100.11:19051|${T4_WORK}/iso.torrent|${T4_WORK}/seed2|262144"
+        --seed "198.51.100.11:19051|${T4_WORK}/iso.torrent|${T4_WORK}/seed2|1572864"
 
     local stop_f="$T4_WORK/t4_01.stop" p0 p1 p2
     e2e_start_probe p0 wan0 "$T4_WORK/p0.txt" "$T4_WORK/p0.ready" "$stop_f"
@@ -63,7 +63,7 @@ _t4_01() {
     e2e_full_wait_wan_state "$T4_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T4_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
 
-    local rx0_b rx1_b rx0_a rx1_a resp tid m0 m1 saw_both_peers=0
+    local rx0_b rx1_b rx0_a rx1_a resp tid m0 m1 saw_w0=0 saw_w1=0 saw_both_peers=0
     m0="$(e2e_mark_for_iface wan0)"
     m1="$(e2e_mark_for_iface wan1)"
     rx0_b="$(e2e_full_sysfs_rx_bytes wan0)"
@@ -73,35 +73,46 @@ _t4_01() {
 
     local deadline=$((SECONDS + 35))
     while (( SECONDS < deadline )); do
-        local ss_now tor_j
+        local ss_now tor_j peer_seen
         ss_now="$(ss -tnemp 2>/dev/null || true)"
         tor_j="$(e2e_full_api_get "$T4_BASE_URL" "/api/v1/torrents" 2>/dev/null || echo '{}')"
-        if python3 - "$ss_now" "$tor_j" "$m0" "$m1" "$tid" <<'PY'
+        peer_seen="$(python3 - "$ss_now" "$tor_j" "$m0" "$m1" "$tid" <<'PY'
 import json, re, sys
 ss_txt, tor_raw, m0, m1, tid = sys.argv[1], sys.argv[2], int(sys.argv[3], 0), int(sys.argv[4], 0), sys.argv[5].lower()
-peer_marks = set()
+w0, w1 = 0, 0
 lines = ss_txt.splitlines()
-for i, ln in enumerate(lines):
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    j = i + 1
+    while j < len(lines) and lines[j].startswith((" ", "\t")):
+        j += 1
     if ln.startswith("ESTAB") and (":19050" in ln or ":19051" in ln):
-        blk = ln + ("\n" + lines[i + 1] if i + 1 < len(lines) and lines[i + 1].startswith((" ", "\t")) else "")
+        blk = "\n".join(lines[i:j])
         m = re.search(r'fwmark:(0x[0-9a-fA-F]+|\d+)', blk)
         if m:
-            peer_marks.add(int(m.group(1), 0))
-if m0 in peer_marks and m1 in peer_marks:
-    sys.exit(0)
+            mk = int(m.group(1), 0)
+            if mk == m0:
+                w0 = 1
+            elif mk == m1:
+                w1 = 1
+    i = j
 data = json.loads(tor_raw)
 items = data if isinstance(data, list) else data.get("torrents", [])
 for it in items:
     if tid and str(it.get("id", it.get("infohash", ""))).lower() != tid:
         continue
     pbw = it.get("peers_by_wan", {})
-    if int(pbw.get("wan0", 0)) >= 1 and int(pbw.get("wan1", 0)) >= 1:
-        sys.exit(0)
-sys.exit(1)
+    if int(pbw.get("wan0", 0)) >= 1:
+        w0 = 1
+    if int(pbw.get("wan1", 0)) >= 1:
+        w1 = 1
+print(f"{w0} {w1}")
 PY
-        then
-            saw_both_peers=1
-        fi
+)"
+        [[ "${peer_seen%% *}" == "1" ]] && saw_w0=1
+        [[ "${peer_seen##* }" == "1" ]] && saw_w1=1
+        (( saw_w0 == 1 && saw_w1 == 1 )) && saw_both_peers=1
         if python3 - "$tor_j" "$tid" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
@@ -117,7 +128,7 @@ PY
         then
             break
         fi
-        sleep 0.2
+        sleep 0.08
     done
     e2e_full_wait_torrent "$T4_BASE_URL" "$tid" 15
     rx0_a="$(e2e_full_sysfs_rx_bytes wan0)"
@@ -159,7 +170,8 @@ _t4_02() {
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
         --seed "198.51.100.10:19050|${T4_WORK}/iso.torrent|${T4_WORK}/seed1|262144" \
         --seed "198.51.100.11:19051|${T4_WORK}/iso.torrent|${T4_WORK}/seed1|262144" \
-        --seed "198.51.100.10:19052|${T4_WORK}/iso2.torrent|${T4_WORK}/seed2_rec|0"
+        --seed "198.51.100.10:19052|${T4_WORK}/iso2.torrent|${T4_WORK}/seed2_rec|0" \
+        --seed "198.51.100.11:19053|${T4_WORK}/iso2.torrent|${T4_WORK}/seed2_rec|0"
 
     e2e_full_start_daemon d_pid "$T4_CFG" 127.0.0.1 "$T4_UI_PORT" "$T4_LOG"
     e2e_full_wait_wan_state "$T4_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
@@ -463,7 +475,7 @@ _t4_07() {
     e2e_full_start_gw_services gw_pid "$T4_CTRL_SOCK" "$T4_GW_READY" \
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
         --seed "198.51.100.10:19050|${T4_WORK}/t1.torrent|${T4_WORK}/seed_b1|131072" \
-        --seed "198.51.100.11:19051|${T4_WORK}/t2.torrent|${T4_WORK}/seed_b2|0"
+        --seed "198.51.100.10:19051|${T4_WORK}/t2.torrent|${T4_WORK}/seed_b2|0"
     e2e_full_peer_exec python3 "$E2E_FULL_GW_SVC" seed --listen 198.51.100.11:19052 --torrent "$T4_WORK/t1.torrent" --save-dir "$T4_WORK/seed2" --corrupt --ready-file "$c_ready" --timeout-sec 30 &
     e2e_ns_register_pid $!
     local i=0; while [[ ! -f "$c_ready" ]] && (( i < 100 )); do sleep 0.02; i=$((i+1)); done
@@ -543,20 +555,21 @@ _t4_09() {
     e2e_full_wait_wan_state "$T4_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T4_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
 
-    local m0 m1=4670 resp tid saw0=0 saw1=0 tries=0
+    local m0 m1=4670 m1_hex resp tid saw0=0 saw1=0 tries=0
     m0="$(e2e_mark_for_iface wan0)"
+    m1_hex="$(printf '0x%x' "$m1")"
     resp="$(e2e_full_post_torrent_b64 "$T4_BASE_URL" "$T4_WORK/iso.torrent" "$T4_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
     while (( tries < 40 )); do
         local ss_now
-        ss_now="$(ss -tnemp)"
+        ss_now="$(ss -tnemp 2>/dev/null || true)"
         printf '%s\n' "$ss_now" | grep -q "fwmark:${m0}" && saw0=1
-        printf '%s\n' "$ss_now" | grep -q "fwmark:${m1}" && saw1=1
+        printf '%s\n' "$ss_now" | grep -qE "fwmark:(${m1_hex}|${m1})" && saw1=1
         (( saw0 == 1 && saw1 == 1 )) && break
         sleep 0.15; tries=$((tries + 1))
     done
     e2e_full_wait_torrent "$T4_BASE_URL" "$tid" 25
-    (( saw0 == 1 && saw1 == 1 )) || { e2e_err "Expected SteerPolicyBridge steering across m0=$m0 and m1=$m1"; return 1; }
+    (( saw0 == 1 && saw1 == 1 )) || { e2e_err "Expected SteerPolicyBridge steering across m0=$m0 and m1=$m1 ($m1_hex)"; return 1; }
     [[ "$(sha256sum "$T4_WORK/seed1/lifecycle.bin" | awk '{print $1}')" == "$(sha256sum "$T4_WORK/dl/lifecycle.bin" | awk '{print $1}')" ]]
     e2e_full_api_get "$T4_BASE_URL" "/api/v1/diagnostics" | jq -e . >/dev/null
 

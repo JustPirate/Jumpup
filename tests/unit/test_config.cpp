@@ -65,6 +65,12 @@ TEST(ConfigSaveLoadTest, AtomicSaveAndLoadRoundTripAndErrors) {
         "[fd00:9999::10]:19068",
     };
     cfg.general.strict_unmarked = true;
+    cfg.general.max_download_rate_bps = 10485760;
+    cfg.general.max_upload_rate_bps = 2097152;
+    cfg.general.max_connections = 350;
+    cfg.general.max_connections_per_torrent = 80;
+    cfg.general.enable_pex = false;
+    cfg.general.enable_lsd = true;
     cfg.ui.bind = "0.0.0.0";
     cfg.ui.port = 18080;
     cfg.health.probe_targets = {"198.51.100.10:19010", "198.51.100.11:19010"};
@@ -310,6 +316,14 @@ TEST(ConfigParseErrorTest, RejectsConflictingAliasesMalformedTomlAndBadValues) {
         "[mptcp]\nvps_host = \"198.51.100.10\"\nvps_port = 0\n",
         "[mptcp]\nvps_host = \"\"\nvps_port = 19045\n",
         "[mptcp]\nfwmark = 0\n",
+        "[general]\nmax_download_rate_bps = -1\n",
+        "[general]\nmax_upload_rate_bps = -500\n",
+        "[general]\nmax_connections = -1\n",
+        "[general]\nmax_connections_per_torrent = -5\n",
+        "[general]\nmax_connections = 3000000000\n",
+        "[general]\nmax_connections_per_torrent = 3000000000\n",
+        "[general]\nenable_pex = \"yes\"\n",
+        "[general]\nenable_lsd = 1\n",
     };
 
     for (const std::string_view bad : bad_cases) {
@@ -437,10 +451,36 @@ TEST(ConfigManagerTest, UpdatesPoliciesSafelyNotifiesOutsideLockAndIsThreadSafe)
     EXPECT_EQ(bad_mptcp_res.error().err_no, EINVAL);
     EXPECT_EQ(mgr.generation(), 4u);
 
+    GeneralPolicyPatch gen_patch{};
+    gen_patch.max_download_rate_bps = 5242880;
+    gen_patch.max_upload_rate_bps = 1048576;
+    gen_patch.max_connections = 400;
+    gen_patch.max_connections_per_torrent = 75;
+    gen_patch.enable_pex = false;
+    gen_patch.enable_lsd = true;
+    gen_patch.log_level = "WARN";
+    const auto gen_res = mgr.update_general_config(gen_patch);
+    ASSERT_TRUE(gen_res.has_value()) << gen_res.error().message;
+    EXPECT_EQ(gen_res.value().max_download_rate_bps, 5242880);
+    EXPECT_EQ(gen_res.value().max_upload_rate_bps, 1048576);
+    EXPECT_EQ(gen_res.value().max_connections, 400);
+    EXPECT_EQ(gen_res.value().max_connections_per_torrent, 75);
+    EXPECT_FALSE(gen_res.value().enable_pex);
+    EXPECT_TRUE(gen_res.value().enable_lsd);
+    EXPECT_EQ(gen_res.value().log_level, "warn");
+    EXPECT_EQ(mgr.generation(), 5u);
+
+    GeneralPolicyPatch bad_gen{};
+    bad_gen.max_download_rate_bps = -10;
+    const auto bad_gen_res = mgr.update_general_config(bad_gen);
+    ASSERT_FALSE(bad_gen_res.has_value());
+    EXPECT_EQ(bad_gen_res.error().err_no, EINVAL);
+    EXPECT_EQ(mgr.generation(), 5u);
+
     mgr.unsubscribe(sub_id);
     EXPECT_TRUE(mgr.replace_config(JumpUpConfig{}).has_value());
-    EXPECT_EQ(mgr.generation(), 5u);
-    EXPECT_EQ(callback_count.load(), 3);
+    EXPECT_EQ(mgr.generation(), 6u);
+    EXPECT_EQ(callback_count.load(), 4);
 
     // Concurrent writers and readers
     std::vector<std::thread> threads;
@@ -459,7 +499,7 @@ TEST(ConfigManagerTest, UpdatesPoliciesSafelyNotifiesOutsideLockAndIsThreadSafe)
     for (auto& th : threads) {
         th.join();
     }
-    EXPECT_GE(mgr.generation(), 205u);
+    EXPECT_GE(mgr.generation(), 206u);
 }
 
 TEST(ConfigDhtBootstrapNodesTest, ParsesAndValidatesIpv4Ipv6AndHostnames) {

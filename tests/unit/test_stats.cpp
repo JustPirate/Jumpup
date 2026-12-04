@@ -1592,7 +1592,7 @@ TEST(StatsTest, JsonTelemetryAndConfigSerializers) {
     alert.ifname = "wan0";
     snap.alerts.push_back(alert);
 
-    const std::string sys_json_str = dump_json(to_json(snap, true));
+    const std::string sys_json_str = dump_json(to_json(snap));
     const auto sys_parsed_res = parse_json(sys_json_str);
     ASSERT_TRUE(sys_parsed_res.has_value());
     const JsonValue& sys_parsed = sys_parsed_res.value();
@@ -1606,7 +1606,7 @@ TEST(StatsTest, JsonTelemetryAndConfigSerializers) {
     ASSERT_NE(status_v, nullptr);
     EXPECT_EQ(status_v->find("sequence")->as_uint64(), std::optional<uint64_t>(7u));
     EXPECT_EQ(*status_v->find("platform")->as_string(), "linux");
-    EXPECT_EQ(status_v->find("preview_mode")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(status_v->find("preview_mode"), nullptr);
     EXPECT_EQ(status_v->find("active_torrents")->as_uint64(), std::optional<uint64_t>(1u));
     EXPECT_EQ(status_v->find("total_torrents")->as_uint64(), std::optional<uint64_t>(2u));
     EXPECT_EQ(status_v->find("active_peers")->as_uint64(), std::optional<uint64_t>(5u));
@@ -1654,6 +1654,12 @@ TEST(StatsTest, JsonTelemetryAndConfigSerializers) {
     // JumpUpConfig serializer
     config::JumpUpConfig cfg{};
     cfg.general.listen_port = 6881;
+    cfg.general.max_download_rate_bps = 1048576;
+    cfg.general.max_upload_rate_bps = 524288;
+    cfg.general.max_connections = 300;
+    cfg.general.max_connections_per_torrent = 60;
+    cfg.general.enable_pex = false;
+    cfg.general.enable_lsd = true;
     cfg.ui.bind = "127.0.0.1";
     cfg.ui.port = 8080;
     cfg.interfaces["wan0"].enabled = true;
@@ -1668,6 +1674,18 @@ TEST(StatsTest, JsonTelemetryAndConfigSerializers) {
     const JsonValue& cfg_parsed = cfg_parsed_res.value();
     EXPECT_EQ(cfg_parsed.find("general")->find("listen_port")->as_uint64(),
               std::optional<uint64_t>(6881u));
+    EXPECT_EQ(cfg_parsed.find("general")->find("max_download_rate_bps")->as_int64(),
+              std::optional<int64_t>(1048576));
+    EXPECT_EQ(cfg_parsed.find("general")->find("max_upload_rate_bps")->as_int64(),
+              std::optional<int64_t>(524288));
+    EXPECT_EQ(cfg_parsed.find("general")->find("max_connections")->as_int64(),
+              std::optional<int64_t>(300));
+    EXPECT_EQ(cfg_parsed.find("general")->find("max_connections_per_torrent")->as_int64(),
+              std::optional<int64_t>(60));
+    EXPECT_EQ(cfg_parsed.find("general")->find("enable_pex")->as_bool(),
+              std::optional<bool>(false));
+    EXPECT_EQ(cfg_parsed.find("general")->find("enable_lsd")->as_bool(),
+              std::optional<bool>(true));
     EXPECT_EQ(*cfg_parsed.find("ui")->find("bind")->as_string(), "127.0.0.1");
     EXPECT_NE(cfg_parsed.find("health"), nullptr);
     EXPECT_NE(cfg_parsed.find("scheduler"), nullptr);
@@ -1892,7 +1910,6 @@ TEST(StatsTest, TelemetryStreamInProcessLifecycleAndNotifyNow) {
     TelemetryStreamOptions opts{};
     opts.push_interval = std::chrono::milliseconds(5000);
     opts.tick_aggregator = true;
-    opts.preview_mode = true;
 
     TelemetryStream stream(agg, opts);
     EXPECT_FALSE(stream.is_running());
@@ -1922,8 +1939,8 @@ TEST(StatsTest, TelemetryStreamInProcessLifecycleAndNotifyNow) {
 
     const auto initial_json = parse_json(stream.latest_snapshot_json());
     ASSERT_TRUE(initial_json.has_value());
-    EXPECT_EQ(initial_json.value().find("status")->find("preview_mode")->as_bool(),
-              std::optional<bool>(true));
+    EXPECT_EQ(initial_json.value().find("status")->find("preview_mode"),
+              nullptr);
 
     // notify_now() immediately triggers a tick + subscriber broadcast.
     stream.notify_now();
@@ -2229,5 +2246,106 @@ TEST(StatsTest, TelemetryStreamUnixIpcMultiClientAndCleanDisconnect) {
 }
 
 #endif  // !defined(_WIN32)
+
+TEST(StatsTest, TorrentDetailsSnapshotAndJsonSerialization) {
+    class DetailsEngineProvider final : public IEngineStatsProvider {
+    public:
+        std::vector<TorrentTelemetrySnapshot> torrents_snapshot() const override {
+            return {};
+        }
+        std::string libtorrent_version() const override { return "2.1.3.0"; }
+        std::optional<TorrentDetailsSnapshot> torrent_details(
+            std::string_view id_or_infohash) const override {
+            if (id_or_infohash != "deadbeef") {
+                return std::nullopt;
+            }
+            TorrentDetailsSnapshot d{};
+            d.summary.id = "deadbeef";
+            d.summary.infohash = "deadbeef";
+            d.summary.name = "arch.iso";
+            d.summary.state = "downloading";
+            d.summary.save_dir = "/downloads";
+            d.summary.progress = 0.5;
+            d.summary.total_bytes = 2048ULL;
+            d.summary.verified_bytes = 1024ULL;
+            d.summary.dl_rate = 10000.0;
+            d.summary.ul_rate = 2500.0;
+            d.summary.peers_by_wan = {{"wan0", 1}, {"wan1", 1}};
+
+            TorrentTrackerSnapshot tr{};
+            tr.url = "https://tracker.example.org/announce";
+            tr.tier = 0;
+            tr.status = "working";
+            tr.peers = 12;
+            tr.next_announce_sec = 450;
+            tr.message = "ok";
+            d.trackers.push_back(tr);
+
+            TorrentPeerSnapshot pr{};
+            pr.remote_endpoint = "198.51.100.5:51413";
+            pr.local_endpoint = "10.0.0.2:41234";
+            pr.wan_ifname = "wan0";
+            pr.client = "libtorrent/2.1.3";
+            pr.proto = "tcp";
+            pr.flags = "I D";
+            pr.dl_rate = 10000.0;
+            pr.ul_rate = 0.0;
+            pr.progress = 1.0;
+            d.peers.push_back(pr);
+
+            TorrentFileSnapshot fl{};
+            fl.index = 0;
+            fl.path = "arch/archlinux.iso";
+            fl.size_bytes = 2048ULL;
+            fl.progress = 0.5;
+            fl.priority = 4;
+            d.files.push_back(fl);
+
+            return d;
+        }
+    };
+
+    DetailsEngineProvider eng{};
+    StatsDependencies deps{};
+    deps.engine_provider = &eng;
+    StatsAggregator agg(deps);
+
+    EXPECT_FALSE(agg.torrent_details("missing").has_value());
+    const auto details = agg.torrent_details("deadbeef");
+    ASSERT_TRUE(details.has_value());
+    EXPECT_EQ(details->summary.active_peers, 2u);
+    ASSERT_EQ(details->trackers.size(), 1u);
+    ASSERT_EQ(details->peers.size(), 1u);
+    ASSERT_EQ(details->files.size(), 1u);
+
+    const auto parsed_res = parse_json(dump_json(to_json(*details)));
+    ASSERT_TRUE(parsed_res.has_value());
+    const JsonValue& j = parsed_res.value();
+    EXPECT_EQ(*j.find("summary")->find("id")->as_string(), "deadbeef");
+    const auto* tr_arr = j.find("trackers")->as_array();
+    ASSERT_NE(tr_arr, nullptr);
+    ASSERT_EQ(tr_arr->size(), 1u);
+    EXPECT_EQ(*(*tr_arr)[0].find("url")->as_string(),
+              "https://tracker.example.org/announce");
+    EXPECT_EQ((*tr_arr)[0].find("next_announce_sec")->as_int64(),
+              std::optional<int64_t>(450));
+
+    const auto* pr_arr = j.find("peers")->as_array();
+    ASSERT_NE(pr_arr, nullptr);
+    ASSERT_EQ(pr_arr->size(), 1u);
+    EXPECT_EQ(*(*pr_arr)[0].find("wan_ifname")->as_string(), "wan0");
+    EXPECT_EQ(*(*pr_arr)[0].find("proto")->as_string(), "tcp");
+
+    const auto* fl_arr = j.find("files")->as_array();
+    ASSERT_NE(fl_arr, nullptr);
+    ASSERT_EQ(fl_arr->size(), 1u);
+    EXPECT_EQ((*fl_arr)[0].find("index")->as_int64(), std::optional<int64_t>(0));
+    EXPECT_EQ((*fl_arr)[0].find("priority")->as_int64(), std::optional<int64_t>(4));
+    EXPECT_EQ(*(*fl_arr)[0].find("path")->as_string(), "arch/archlinux.iso");
+
+    // Default IEngineStatsProvider::torrent_details() returns nullopt.
+    FakeEngineStatsProvider default_eng{};
+    EXPECT_FALSE(default_eng.torrent_details("deadbeef").has_value());
+}
 
 }  // namespace

@@ -908,7 +908,10 @@ e2e_full_api_get() {
 e2e_full_api_post() {
     local base_url="$1"
     local path="$2"
-    local body="${3:-{}}"
+    local body="${3-}"
+    if [[ -z "$body" ]]; then
+        body='{}'
+    fi
     curl -fsS --max-time 5 -X POST -H "Content-Type: application/json" -d "$body" "${base_url}${path}"
 }
 
@@ -1094,10 +1097,10 @@ e2e_full_wait_mptcp_subflows() {
     local expected_ips_csv="$2"
     local timeout_s="${3:-10}"
     local deadline=$((SECONDS + timeout_s))
-    local ss_txt=""
+    local _e2e_ss_txt=""
     while (( SECONDS < deadline )); do
-        ss_txt="$(ss -tin 2>/dev/null || true)"
-        if python3 - "$ss_txt" "$expected_ips_csv" <<'PY'
+        _e2e_ss_txt="$(ss -tin 2>/dev/null || true)"
+        if python3 - "$_e2e_ss_txt" "$expected_ips_csv" <<'PY'
 import sys
 ss_txt, ips_csv = sys.argv[1], sys.argv[2]
 if "tcp-ulp-mptcp" not in ss_txt:
@@ -1108,12 +1111,12 @@ for ip in [x.strip() for x in ips_csv.split(",") if x.strip()]:
 sys.exit(0)
 PY
         then
-            printf -v "$out_var" '%s' "$ss_txt"
+            printf -v "$out_var" '%s' "$_e2e_ss_txt"
             return 0
         fi
         sleep 0.15
     done
-    printf -v "$out_var" '%s' "$ss_txt"
+    printf -v "$out_var" '%s' "$_e2e_ss_txt"
     return 0
 }
 

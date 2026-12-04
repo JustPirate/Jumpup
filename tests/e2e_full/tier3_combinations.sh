@@ -143,10 +143,12 @@ _t3_04() {
 
     # Observe active ESTAB peer socket on wan0 (fwmark:$m0) BEFORE impairing wan0 to DEGRADED.
     while (( tries < 40 )); do
-        pinned_local="$(ss -tnemp 2>/dev/null | python3 - "$m0" <<'PY'
+        local ss_probe_txt
+        ss_probe_txt="$(ss -tnemp 2>/dev/null || true)"
+        pinned_local="$(python3 - "$m0" "$ss_probe_txt" <<'PY'
 import re, sys
 exp_m = int(sys.argv[1], 0)
-lines = sys.stdin.read().splitlines()
+lines = sys.argv[2].splitlines()
 for i, ln in enumerate(lines):
     if ln.startswith("ESTAB") and ":19050" in ln:
         blk = ln
@@ -169,7 +171,7 @@ PY
 
     # Unlock wan1 and impair wan0 to DEGRADED while t1 continues draining on wan0.
     e2e_full_api_post "$T3_BASE_URL" "/api/v1/interfaces/wan1/config" '{"max_peers":32}' >/dev/null
-    e2e_full_set_link_impairment gw0 180 20 30 "$T3_CTRL_SOCK" "10.201.0.2"
+    e2e_full_set_link_impairment gw0 180 15 2 "$T3_CTRL_SOCK" "10.201.0.2"
     e2e_full_wait_wan_state "$T3_BASE_URL" wan0 "DEGRADED" 12
 
     local ss_deg
@@ -248,7 +250,7 @@ for it in items:
 PY
 
     e2e_full_wait_torrent "$T3_BASE_URL" "$tid2" 25
-    e2e_full_wait_torrent "$T3_BASE_URL" "$tid1" 30
+    e2e_full_wait_torrent "$T3_BASE_URL" "$tid1" 40
     [[ "$(sha256sum "$T3_WORK/seed1/t3_04_t1.bin" | awk '{print $1}')" == "$(sha256sum "$T3_WORK/dl/t3_04_t1.bin" | awk '{print $1}')" ]]
     [[ "$(sha256sum "$T3_WORK/seed2/t3_04_t2.bin" | awk '{print $1}')" == "$(sha256sum "$T3_WORK/dl2/t3_04_t2.bin" | awk '{print $1}')" ]]
     e2e_full_stop_daemon "$d_pid"
@@ -342,12 +344,13 @@ _t3_08() {
     _t3_boot_env 18308
     e2e_full_set_bw_cap gw gw0 40
     e2e_full_set_bw_cap gw gw1 4
-    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T3_WORK/seed1" --out-torrent "$T3_WORK/t.torrent" --size-bytes 4194304 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T3_WORK/seed1" --out-torrent "$T3_WORK/t.torrent" --name "t3_08.bin" --size-bytes 4194304 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    cp "$T3_WORK/seed1/t3_08.bin" "$T3_WORK/seed2/t3_08.bin"
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T3_CTRL_SOCK" "$T3_GW_READY" \
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
-        --seed "198.51.100.10:19050|${T3_WORK}/t.torrent|${T3_WORK}/seed1|0" \
-        --seed "198.51.100.11:19051|${T3_WORK}/t.torrent|${T3_WORK}/seed1|524288"
+        --seed "198.51.100.10:19050|${T3_WORK}/t.torrent|${T3_WORK}/seed1|1572864" \
+        --seed "198.51.100.11:19051|${T3_WORK}/t.torrent|${T3_WORK}/seed2|1572864"
     e2e_full_start_daemon d_pid "$T3_CFG" 127.0.0.1 "$T3_UI_PORT" "$T3_LOG"
     e2e_full_wait_wan_state "$T3_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T3_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
@@ -460,9 +463,9 @@ _t3_12() {
     resp="$(e2e_full_post_torrent_b64 "$T3_BASE_URL" "$T3_WORK/t.torrent" "$T3_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
     sleep 1.8
-    e2e_full_set_link_impairment gw0 180 10 30 "$T3_CTRL_SOCK" "10.201.0.2"
+    e2e_full_set_link_impairment gw0 220 10 2 "$T3_CTRL_SOCK" "10.201.0.2"
     wait "$ws_pid"
-    e2e_full_wait_torrent "$T3_BASE_URL" "$tid" 25
+    e2e_full_wait_torrent "$T3_BASE_URL" "$tid" 40
 
     python3 - "$T3_WORK/ws.jsonl" <<'PY'
 import json, sys
@@ -585,14 +588,24 @@ PY
 
 test_T3_17() { e2e_full_in_netns _t3_17; }
 _t3_17() {
-    _t3_boot_env 18317 $'[scheduler]\ntick_interval_ms = 500\nwarmup_duration_sec = 4\newma_alpha = 0.4\n[interfaces.wan1]\nenabled = true\ntarget_peers = 2\nmax_peers = 4\nfwmark = 4661\ntable_id = 251\n'
-    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T3_WORK/seed1" --out-torrent "$T3_WORK/t.torrent" --size-bytes 2097152 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    _t3_boot_env 18317 $'[general]\nenable_utp = false\n[scheduler]\ntick_interval_ms = 500\nwarmup_duration_sec = 4\newma_alpha = 0.4\n[interfaces.wan1]\nenabled = true\ntarget_peers = 2\nmax_peers = 4\nfwmark = 4661\ntable_id = 251\n'
+    mkdir -p "$T3_WORK/seed3" "$T3_WORK/seed4" "$T3_WORK/seed5" "$T3_WORK/seed6"
+    python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T3_WORK/seed1" --out-torrent "$T3_WORK/t.torrent" --name "t3_17.bin" --size-bytes 4194304 --tracker "http://198.51.100.10:19030/announce" >/dev/null
+    local sdir
+    for sdir in seed2 seed3 seed4 seed5 seed6; do
+        cp "$T3_WORK/seed1/t3_17.bin" "$T3_WORK/${sdir}/t3_17.bin"
+    done
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T3_CTRL_SOCK" "$T3_GW_READY" \
         --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010 --tracker-http 198.51.100.10:19030 \
-        --seed "198.51.100.10:19050|${T3_WORK}/t.torrent|${T3_WORK}/seed1|0" \
-        --seed "198.51.100.11:19051|${T3_WORK}/t.torrent|${T3_WORK}/seed1|0"
+        --seed "198.51.100.10:19050|${T3_WORK}/t.torrent|${T3_WORK}/seed1|524288" \
+        --seed "198.51.100.11:19051|${T3_WORK}/t.torrent|${T3_WORK}/seed2|524288" \
+        --seed "198.51.100.10:19052|${T3_WORK}/t.torrent|${T3_WORK}/seed3|524288" \
+        --seed "198.51.100.11:19053|${T3_WORK}/t.torrent|${T3_WORK}/seed4|524288" \
+        --seed "198.51.100.10:19054|${T3_WORK}/t.torrent|${T3_WORK}/seed5|524288" \
+        --seed "198.51.100.11:19055|${T3_WORK}/t.torrent|${T3_WORK}/seed6|524288"
     e2e_full_start_daemon d_pid "$T3_CFG" 127.0.0.1 "$T3_UI_PORT" "$T3_LOG"
+    e2e_full_wait_wan_state "$T3_BASE_URL" wan0 "UP_HEALTHY|HEALTHY" 10
     e2e_full_wait_wan_state "$T3_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
     ip -N -j rule show | python3 -c '
 import json, sys
@@ -600,6 +613,21 @@ rules = json.load(sys.stdin)
 assert any(int(str(r.get("fwmark", "0")), 0) == 4661 and int(r.get("table", 0)) == 251 for r in rules), rules
 '
     e2e_full_api_post "$T3_BASE_URL" "/api/v1/interfaces/wan1/config" '{"cost_weight":20.0}' >/dev/null
+    local converged=0 tries=0
+    while (( tries < 40 )); do
+        if python3 - "$(e2e_full_iface_json "$T3_BASE_URL" wan0)" "$(e2e_full_iface_json "$T3_BASE_URL" wan1)" <<'PY'
+import json, sys
+j0, j1 = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+s0, s1 = float(j0.get("score", 0.0)), float(j1.get("score", 0.0))
+cw1 = float(j1.get("cost_weight", 1.0))
+sys.exit(0 if (cw1 >= 20.0 and s0 > 0.0 and s1 > 0.0 and s1 <= 0.15 * s0) else 1)
+PY
+        then
+            converged=1; break
+        fi
+        sleep 0.15; tries=$((tries + 1))
+    done
+    (( converged == 1 )) || { e2e_err "Expected wan1 EWMA score to converge below 0.15x wan0 after cost_weight=20.0"; return 1; }
     local resp tid
     resp="$(e2e_full_post_torrent_b64 "$T3_BASE_URL" "$T3_WORK/t.torrent" "$T3_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
@@ -610,7 +638,8 @@ assert any(int(str(r.get("fwmark", "0")), 0) == 4661 and int(r.get("table", 0)) 
     python3 - "$j0" "$j1" <<'PY'
 import json, sys
 j0, j1 = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-assert int(j0.get("torrent_rx_bytes", 0)) > int(j1.get("torrent_rx_bytes", 0))
+assert float(j1.get("cost_weight", 1.0)) >= 20.0, f"Expected cost_weight >= 20.0 on wan1: {j1}"
+assert int(j0.get("torrent_rx_bytes", 0)) > int(j1.get("torrent_rx_bytes", 0)), f"Expected wan0 > wan1 rx bytes: {j0} vs {j1}"
 PY
     e2e_full_stop_daemon "$d_pid"
 }

@@ -397,6 +397,267 @@ TEST(NetDiscoverTest, ConcurrentStartRefreshStopUnderSanitizers) {
     disc.stop();
 }
 
+TEST(NetDiscoverTest, GatewayCacheRestoresSameSubnetAcrossDownUpRefreshAndWatch) {
+    auto fake_plat = std::make_unique<FakeNetDiscovery>();
+    auto* raw_plat = fake_plat.get();
+
+    auto wan0 = make_iface("wan0", 3, platform::PlatformInterfaceType::Virtual,
+                           true, true, "10.201.0.2", "10.201.0.1");
+    wan0.ipv6_addrs = {{"fd00:201::2", 64}, {"fe80::2", 64}};
+    wan0.gateway_v6 = "fd00:201::1";
+
+    auto wan1 = make_iface("wan1", 4, platform::PlatformInterfaceType::Virtual,
+                           true, true, "10.202.0.2", "10.202.0.1");
+    wan1.ipv6_addrs = {{"fd00:202::2", 64}, {"fe80::202", 64}};
+    wan1.gateway_v6 = "fe80::1";
+
+    raw_plat->set_interfaces({wan0, wan1});
+
+    auto cfg = std::make_shared<config::ConfigManager>();
+    auto cmd = std::make_shared<FakeCommandRunner>();
+    NetDiscoveryOptions opts{};
+    opts.poll_interval_ms = 0;
+    opts.detect_host_manager = false;
+
+    NetDiscover disc(std::move(fake_plat), cfg, nullptr, nullptr, cmd, opts);
+    ASSERT_TRUE(disc.start());
+
+    // Simulate link down via refresh(): OS flushes main-table gateways and
+    // temporarily leaves only link-local IPv6 or no IPv4.
+    auto wan0_down = wan0;
+    wan0_down.admin_up = false;
+    wan0_down.carrier_up = false;
+    wan0_down.ipv4_addrs.clear();
+    wan0_down.ipv6_addrs = {{"fe80::2", 64}};
+    wan0_down.gateway_v4.reset();
+    wan0_down.gateway_v6.reset();
+
+    auto wan1_down = wan1;
+    wan1_down.admin_up = false;
+    wan1_down.carrier_up = false;
+    wan1_down.gateway_v4.reset();
+    wan1_down.gateway_v6.reset();
+
+    raw_plat->set_interfaces({wan0_down, wan1_down});
+    ASSERT_TRUE(disc.refresh().has_value());
+
+    // While IPv4/global-IPv6 are absent on wan0, gateways are not injected.
+    auto d0_down = disc.find_interface("wan0");
+    ASSERT_TRUE(d0_down.has_value());
+    EXPECT_FALSE(d0_down->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d0_down->platform_info.gateway_v6.has_value());
+
+    // wan1 still has same-subnet addresses while down -> cached gateways kept.
+    auto d1_down = disc.find_interface("wan1");
+    ASSERT_TRUE(d1_down.has_value());
+    EXPECT_EQ(d1_down->platform_info.gateway_v4, "10.202.0.1");
+    EXPECT_EQ(d1_down->platform_info.gateway_v6, "fe80::1");
+
+    // Link comes back up on same subnet with empty OS gateways (via refresh()).
+    auto wan0_up = wan0;
+    wan0_up.ipv4_addrs = {{"10.201.0.50", 24}};
+    wan0_up.ipv6_addrs = {{"fd00:201::50", 64}, {"fe80::2", 64}};
+    wan0_up.gateway_v4.reset();
+    wan0_up.gateway_v6.reset();
+
+    raw_plat->set_interfaces({wan0_up, wan1_down});
+    const auto ref = disc.refresh();
+    ASSERT_TRUE(ref.has_value());
+    const auto d0_up = disc.find_interface("wan0");
+    ASSERT_TRUE(d0_up.has_value());
+    EXPECT_EQ(d0_up->platform_info.gateway_v4, "10.201.0.1");
+    EXPECT_EQ(d0_up->platform_info.gateway_v6, "fd00:201::1");
+
+    // Verify WatchCallback ev.info path also restores cached gateways on down->up.
+    auto wan1_up = wan1;
+    wan1_up.gateway_v4.reset();
+    wan1_up.gateway_v6.reset();
+    platform::NetworkChangeEvent ev{};
+    ev.kind = platform::NetworkEventKind::LinkUpdated;
+    ev.native_id = "wan1";
+    ev.ifindex = 4;
+    ev.info = wan1_up;
+    raw_plat->emit(ev);
+
+    const auto d1_up = disc.find_interface("wan1");
+    ASSERT_TRUE(d1_up.has_value());
+    EXPECT_EQ(d1_up->platform_info.gateway_v4, "10.202.0.1");
+    EXPECT_EQ(d1_up->platform_info.gateway_v6, "fe80::1");
+
+    disc.stop();
+}
+
+TEST(NetDiscoverTest, GatewayCacheDoesNotLeakAcrossDifferentSubnets) {
+    auto fake_plat = std::make_unique<FakeNetDiscovery>();
+    auto* raw_plat = fake_plat.get();
+
+    auto wan0 = make_iface("wan0", 3, platform::PlatformInterfaceType::Virtual,
+                           true, true, "10.201.0.2", "10.201.0.1");
+    wan0.ipv6_addrs = {{"fd00:201::2", 64}, {"fe80::2", 64}};
+    wan0.gateway_v6 = "fd00:201::1";
+
+    auto wan1 = make_iface("wan1", 4, platform::PlatformInterfaceType::Virtual,
+                           true, true, "10.202.0.2", "10.202.0.1");
+    wan1.ipv6_addrs = {{"fd00:202::2", 64}, {"fe80::202", 64}};
+    wan1.gateway_v6 = "fe80::1";
+
+    raw_plat->set_interfaces({wan0, wan1});
+
+    auto cfg = std::make_shared<config::ConfigManager>();
+    auto cmd = std::make_shared<FakeCommandRunner>();
+    NetDiscoveryOptions opts{};
+    opts.poll_interval_ms = 0;
+    opts.detect_host_manager = false;
+
+    NetDiscover disc(std::move(fake_plat), cfg, nullptr, nullptr, cmd, opts);
+    ASSERT_TRUE(disc.start());
+
+    // Move wan0 to a completely different subnet via refresh() with empty gw.
+    auto wan0_moved = wan0;
+    wan0_moved.ipv4_addrs = {{"10.99.0.2", 24}};
+    wan0_moved.ipv6_addrs = {{"fd00:99::2", 64}, {"fe80::2", 64}};
+    wan0_moved.gateway_v4.reset();
+    wan0_moved.gateway_v6.reset();
+    raw_plat->set_interfaces({wan0_moved, wan1});
+    ASSERT_TRUE(disc.refresh().has_value());
+
+    const auto d0_moved = disc.find_interface("wan0");
+    ASSERT_TRUE(d0_moved.has_value());
+    EXPECT_FALSE(d0_moved->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d0_moved->platform_info.gateway_v6.has_value());
+
+    // Even if wan0 later gets 10.201.0.2/24 again without a gateway, the cleared
+    // old cache entry must not resurrect.
+    auto wan0_back = wan0;
+    wan0_back.gateway_v4.reset();
+    wan0_back.gateway_v6.reset();
+    raw_plat->set_interfaces({wan0_back, wan1});
+    ASSERT_TRUE(disc.refresh().has_value());
+    const auto d0_back = disc.find_interface("wan0");
+    ASSERT_TRUE(d0_back.has_value());
+    EXPECT_FALSE(d0_back->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d0_back->platform_info.gateway_v6.has_value());
+
+    // Move wan1 (which had a link-local fe80::1 gateway tied to fd00:202::/64)
+    // to a different global IPv6 subnet via WatchCallback ev.info.
+    auto wan1_moved = wan1;
+    wan1_moved.ipv4_addrs = {{"10.99.1.2", 24}};
+    wan1_moved.ipv6_addrs = {{"fd00:99:1::2", 64}, {"fe80::202", 64}};
+    wan1_moved.gateway_v4.reset();
+    wan1_moved.gateway_v6.reset();
+    platform::NetworkChangeEvent ev{};
+    ev.kind = platform::NetworkEventKind::AddressChanged;
+    ev.native_id = "wan1";
+    ev.ifindex = 4;
+    ev.info = wan1_moved;
+    raw_plat->emit(ev);
+
+    const auto d1_moved = disc.find_interface("wan1");
+    ASSERT_TRUE(d1_moved.has_value());
+    EXPECT_FALSE(d1_moved->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d1_moved->platform_info.gateway_v6.has_value());
+
+    disc.stop();
+}
+
+TEST(NetDiscoverTest, GatewayCacheLeavesNoGatewayInterfacesEmptyAndUpdatesExplicit) {
+    auto fake_plat = std::make_unique<FakeNetDiscovery>();
+    auto* raw_plat = fake_plat.get();
+
+    auto nogw = make_iface("veth_nogw", 5,
+                           platform::PlatformInterfaceType::Virtual, true, true,
+                           "10.205.0.2", "");
+    nogw.ipv6_addrs = {{"fd00:205::2", 64}};
+
+    auto wan0 = make_iface("wan0", 3, platform::PlatformInterfaceType::Virtual,
+                           true, true, "10.201.0.2", "10.201.0.1");
+    wan0.ipv6_addrs = {{"fd00:201::2", 64}};
+    wan0.gateway_v6 = "fd00:201::1";
+
+    auto ppp0 = make_iface("ppp0", 6, platform::PlatformInterfaceType::Wwan,
+                           true, true, "", "10.206.0.1");
+    ppp0.ipv4_addrs = {{"10.206.0.2", 32}};
+
+    raw_plat->set_interfaces({nogw, wan0, ppp0});
+
+    auto cfg = std::make_shared<config::ConfigManager>();
+    auto cmd = std::make_shared<FakeCommandRunner>();
+    NetDiscoveryOptions opts{};
+    opts.poll_interval_ms = 0;
+    opts.detect_host_manager = false;
+
+    NetDiscover disc(std::move(fake_plat), cfg, nullptr, nullptr, cmd, opts);
+    ASSERT_TRUE(disc.start());
+
+    // veth_nogw down->up keeps std::nullopt gateways.
+    auto nogw_down = nogw;
+    nogw_down.admin_up = false;
+    nogw_down.carrier_up = false;
+    raw_plat->set_interfaces({nogw_down, wan0, ppp0});
+    ASSERT_TRUE(disc.refresh().has_value());
+    raw_plat->set_interfaces({nogw, wan0, ppp0});
+    ASSERT_TRUE(disc.refresh().has_value());
+
+    const auto d_nogw = disc.find_interface("veth_nogw");
+    ASSERT_TRUE(d_nogw.has_value());
+    EXPECT_FALSE(d_nogw->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d_nogw->platform_info.gateway_v6.has_value());
+
+    // Explicit new gateway updates the cache for wan0.
+    auto wan0_new_gw = wan0;
+    wan0_new_gw.gateway_v4 = "10.201.0.254";
+    wan0_new_gw.gateway_v6 = "fd00:201::254";
+    platform::NetworkChangeEvent gw_ev{};
+    gw_ev.kind = platform::NetworkEventKind::RouteChanged;
+    gw_ev.native_id = "wan0";
+    gw_ev.ifindex = 3;
+    gw_ev.info = wan0_new_gw;
+    raw_plat->emit(gw_ev);
+
+    auto wan0_empty_gw = wan0;
+    wan0_empty_gw.gateway_v4.reset();
+    wan0_empty_gw.gateway_v6.reset();
+    platform::NetworkChangeEvent up_ev{};
+    up_ev.kind = platform::NetworkEventKind::LinkUpdated;
+    up_ev.native_id = "wan0";
+    up_ev.ifindex = 3;
+    up_ev.info = wan0_empty_gw;
+    raw_plat->emit(up_ev);
+
+    const auto d_wan0 = disc.find_interface("wan0");
+    ASSERT_TRUE(d_wan0.has_value());
+    EXPECT_EQ(d_wan0->platform_info.gateway_v4, "10.201.0.254");
+    EXPECT_EQ(d_wan0->platform_info.gateway_v6, "fd00:201::254");
+
+    // /32 point-to-point restores for exact same /32 addr and rejects changed /32.
+    auto ppp0_same = ppp0;
+    ppp0_same.gateway_v4.reset();
+    raw_plat->set_interfaces({nogw, wan0_empty_gw, ppp0_same});
+    ASSERT_TRUE(disc.refresh().has_value());
+    auto d_ppp0 = disc.find_interface("ppp0");
+    ASSERT_TRUE(d_ppp0.has_value());
+    EXPECT_EQ(d_ppp0->platform_info.gateway_v4, "10.206.0.1");
+
+    auto ppp0_diff = ppp0_same;
+    ppp0_diff.ipv4_addrs = {{"10.206.0.99", 32}};
+    raw_plat->set_interfaces({nogw, wan0_empty_gw, ppp0_diff});
+    ASSERT_TRUE(disc.refresh().has_value());
+    d_ppp0 = disc.find_interface("ppp0");
+    ASSERT_TRUE(d_ppp0.has_value());
+    EXPECT_FALSE(d_ppp0->platform_info.gateway_v4.has_value());
+
+    // stop() clears cached gateways across discovery sessions.
+    disc.stop();
+    raw_plat->set_interfaces({wan0_empty_gw});
+    ASSERT_TRUE(disc.start());
+    const auto d_wan0_restarted = disc.find_interface("wan0");
+    ASSERT_TRUE(d_wan0_restarted.has_value());
+    EXPECT_FALSE(d_wan0_restarted->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d_wan0_restarted->platform_info.gateway_v6.has_value());
+
+    disc.stop();
+}
+
 #if defined(__linux__)
 TEST(NetDiscoverLinuxLiveTest, EnumeratesRealKernelInterfaces) {
     auto cfg = std::make_shared<config::ConfigManager>();
