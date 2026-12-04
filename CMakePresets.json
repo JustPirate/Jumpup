@@ -92,7 +92,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "JUMPUP_ENABLE_ENGINE": "OFF",
-        "JUMPUP_BUILD_TESTS": "OFF"
+        "JUMPUP_BUILD_TESTS": "ON"
       }
     },
     {
@@ -186,6 +186,27 @@
     {
       "name": "linux-asan",
       "configurePreset": "linux-asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-mingw",
+      "configurePreset": "windows-mingw",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-clang",
+      "configurePreset": "macos-clang",
       "output": {
         "outputOnFailure": true
       }

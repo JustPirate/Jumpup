@@ -180,6 +180,23 @@ RouteManager::RouteManager(std::unique_ptr<INetlinkClient> netlink,
       nftables_(std::move(nftables)),
       sysctl_(std::move(sysctl)) {}
 
+bool RouteManager::is_protected_fwmark(
+    uint32_t mark,
+    const std::vector<uint32_t>& extra) const noexcept {
+    if (mark == 0u) {
+        return false;
+    }
+    if (std::find(extra.begin(), extra.end(), mark) != extra.end()) {
+        return true;
+    }
+    for (const auto& b : extra_bindings_) {
+        if (b.fwmark == mark) {
+            return true;
+        }
+    }
+    return false;
+}
+
 common::Result<InterfaceRouteStatus> RouteManager::up(
     const WanRouteConfig& config, std::vector<std::string>* warnings) {
     const auto valid = validate_up_config(config);
@@ -347,7 +364,8 @@ common::Result<InterfaceRouteStatus> RouteManager::up(
     std::set<uint32_t> live_other_allowed_marks;
     for (const auto& b : policy.allowed_bindings) {
         if (b.ifname == config.ifname) {
-            if (b.fwmark != resolved_mark) {
+            if (b.fwmark != resolved_mark &&
+                !is_protected_fwmark(b.fwmark, config.preserve_fwmarks)) {
                 stale_marks_for_iface.insert(b.fwmark);
             }
         } else if (live_ifnames.find(b.ifname) != live_ifnames.end()) {
@@ -511,11 +529,14 @@ common::Result<InterfaceRouteStatus> RouteManager::up(
         if (!common::is_jumpup_mark(fwmark)) {
             return false;
         }
-        const int decoded_idx = static_cast<int>(fwmark - common::kMarkBase);
-        if (live_ifindices.find(decoded_idx) != live_ifindices.end()) {
+        if (fwmark == resolved_mark) {
             return false;
         }
-        if (live_oif_tables.find(table_id) != live_oif_tables.end()) {
+        if (is_protected_fwmark(fwmark, config.preserve_fwmarks)) {
+            return false;
+        }
+        const int decoded_idx = static_cast<int>(fwmark - common::kMarkBase);
+        if (live_ifindices.find(decoded_idx) != live_ifindices.end()) {
             return false;
         }
         if (target_reconciled_tables.find(table_id) !=
@@ -533,6 +554,10 @@ common::Result<InterfaceRouteStatus> RouteManager::up(
         [&](const std::vector<RuleSpec>& rules) {
             for (const auto& r : rules) {
                 if (r.protocol != common::kJumpUpRouteProto) {
+                    continue;
+                }
+                if (r.fwmark.has_value() &&
+                    is_protected_fwmark(*r.fwmark, config.preserve_fwmarks)) {
                     continue;
                 }
                 bool stale = false;
@@ -596,6 +621,11 @@ common::Result<InterfaceRouteStatus> RouteManager::up(
             std::vector<RuleSpec>& remaining_out) -> common::Result<void> {
         for (const auto& r : rules) {
             if (r.protocol != common::kJumpUpRouteProto) {
+                remaining_out.push_back(r);
+                continue;
+            }
+            if (r.fwmark.has_value() &&
+                is_protected_fwmark(*r.fwmark, config.preserve_fwmarks)) {
                 remaining_out.push_back(r);
                 continue;
             }
@@ -880,15 +910,36 @@ common::Result<InterfaceRouteStatus> RouteManager::up(
         v6_rule_count = rc.value();
     }
 
-    // Update nftables anti-leak table atomically with (resolved_mark, ifname).
+    // Update nftables anti-leak table atomically with (resolved_mark, ifname)
+    // while preserving protected extra_bindings / preserve_fwmarks on config.ifname.
     std::erase_if(policy.allowed_bindings, [&](const AllowedBinding& b) {
-        return b.ifname == config.ifname;
+        return b.ifname == config.ifname &&
+               !is_protected_fwmark(b.fwmark, config.preserve_fwmarks);
     });
     std::erase_if(policy.denied_ifaces, [&](const std::string& d) {
         return d == config.ifname;
     });
-    policy.allowed_bindings.push_back(
-        AllowedBinding{resolved_mark, config.ifname});
+    auto append_unique_binding = [&](uint32_t fwmark, std::string_view iface) {
+        if (fwmark == 0u) {
+            return;
+        }
+        for (const auto& b : policy.allowed_bindings) {
+            if (b.fwmark == fwmark && b.ifname == iface) {
+                return;
+            }
+        }
+        policy.allowed_bindings.push_back(
+            AllowedBinding{fwmark, std::string(iface)});
+    };
+    append_unique_binding(resolved_mark, config.ifname);
+    for (const auto& eb : extra_bindings_) {
+        if (eb.ifname == config.ifname) {
+            append_unique_binding(eb.fwmark, config.ifname);
+        }
+    }
+    for (const uint32_t pm : config.preserve_fwmarks) {
+        append_unique_binding(pm, config.ifname);
+    }
     if (config.uid.has_value()) {
         policy.uid = config.uid;
     }
@@ -964,7 +1015,7 @@ common::Result<void> RouteManager::disable(std::string_view ifname) {
 
     std::set<uint32_t> target_marks;
     for (const auto& b : policy.allowed_bindings) {
-        if (b.ifname == ifname) {
+        if (b.ifname == ifname && !is_protected_fwmark(b.fwmark, {})) {
             target_marks.insert(b.fwmark);
         }
     }
@@ -1018,6 +1069,10 @@ common::Result<void> RouteManager::disable(std::string_view ifname) {
                     continue;
                 }
                 if (rule.fwmark.has_value() &&
+                    is_protected_fwmark(*rule.fwmark, {})) {
+                    continue;
+                }
+                if (rule.fwmark.has_value() &&
                     target_marks.find(*rule.fwmark) != target_marks.end() &&
                     other_active_tables.find(rule.table_id) ==
                         other_active_tables.end()) {
@@ -1065,6 +1120,10 @@ common::Result<void> RouteManager::disable(std::string_view ifname) {
             if (rule.protocol != common::kJumpUpRouteProto) {
                 continue;
             }
+            if (rule.fwmark.has_value() &&
+                is_protected_fwmark(*rule.fwmark, {})) {
+                continue;
+            }
             const bool match_mark =
                 rule.fwmark.has_value() &&
                 target_marks.find(*rule.fwmark) != target_marks.end();
@@ -1104,7 +1163,14 @@ common::Result<void> RouteManager::disable(std::string_view ifname) {
     if (!script_res) {
         return common::Result<void>::err(script_res.error());
     }
-    return nftables_->execute_script(script_res.value());
+    const auto exec_res = nftables_->execute_script(script_res.value());
+    if (!exec_res) {
+        return exec_res;
+    }
+    std::erase_if(extra_bindings_, [&](const AllowedBinding& b) {
+        return b.ifname == ifname;
+    });
+    return common::Result<void>::ok();
 }
 
 common::Result<AntileakPolicy> RouteManager::sync_antileak(
@@ -1126,6 +1192,25 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
         if (deny_set.find(allow) != deny_set.end()) {
             return common::Result<AntileakPolicy>::err(
                 EINVAL, "interface cannot be both allowed and denied: " + allow);
+        }
+    }
+    std::vector<AllowedBinding> next_extra;
+    std::set<std::pair<uint32_t, std::string>> seen_extra;
+    for (const auto& eb : request.extra_bindings) {
+        if (eb.fwmark == 0u) {
+            return common::Result<AntileakPolicy>::err(
+                EINVAL, "extra_binding fwmark must be non-zero");
+        }
+        if (const auto v = common::validate_ifname(eb.ifname); !v) {
+            return common::Result<AntileakPolicy>::err(v.error());
+        }
+        if (deny_set.find(eb.ifname) != deny_set.end()) {
+            return common::Result<AntileakPolicy>::err(
+                EINVAL,
+                "interface cannot be both allowed and denied: " + eb.ifname);
+        }
+        if (seen_extra.emplace(eb.fwmark, eb.ifname).second) {
+            next_extra.push_back(eb);
         }
     }
 
@@ -1161,12 +1246,21 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
         }
     }
 
+    std::set<uint32_t> extra_marks;
+    for (const auto& eb : next_extra) {
+        extra_marks.insert(eb.fwmark);
+    }
+    for (const auto& eb : extra_bindings_) {
+        extra_marks.insert(eb.fwmark);
+    }
+
     // Build table_id -> fwmark from active protocol-208 rules.
     std::map<common::RouteTableId, uint32_t> table_to_mark;
     const auto collect_marks = [&](const std::vector<RuleSpec>& rules) {
         for (const auto& rule : rules) {
             if (rule.protocol == common::kJumpUpRouteProto &&
-                rule.fwmark.has_value()) {
+                rule.fwmark.has_value() &&
+                extra_marks.find(*rule.fwmark) == extra_marks.end()) {
                 table_to_mark[rule.table_id] = *rule.fwmark;
             }
         }
@@ -1192,7 +1286,9 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
 
     std::map<std::string, uint32_t, std::less<>> prev_nft_marks;
     for (const auto& b : prev_policy_res.value().allowed_bindings) {
-        prev_nft_marks[b.ifname] = b.fwmark;
+        if (extra_marks.find(b.fwmark) == extra_marks.end()) {
+            prev_nft_marks[b.ifname] = b.fwmark;
+        }
     }
 
     AntileakPolicy policy{};
@@ -1233,6 +1329,16 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
         policy.allowed_bindings.push_back(AllowedBinding{*mark, iface});
     }
 
+    std::set<std::pair<uint32_t, std::string>> seen_pairs;
+    for (const auto& b : policy.allowed_bindings) {
+        seen_pairs.emplace(b.fwmark, b.ifname);
+    }
+    for (const auto& eb : next_extra) {
+        if (seen_pairs.emplace(eb.fwmark, eb.ifname).second) {
+            policy.allowed_bindings.push_back(eb);
+        }
+    }
+
     const auto script_res = build_antileak_apply_script(policy);
     if (!script_res) {
         return common::Result<AntileakPolicy>::err(script_res.error());
@@ -1241,10 +1347,12 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
     if (!exec_res) {
         return common::Result<AntileakPolicy>::err(exec_res.error());
     }
+    extra_bindings_ = std::move(next_extra);
     return common::Result<AntileakPolicy>::ok(std::move(policy));
 }
 
 common::Result<void> RouteManager::teardown() {
+    extra_bindings_.clear();
     const auto rules_v4_res = netlink_->list_rules(AF_INET);
     if (!rules_v4_res) {
         return common::Result<void>::err(rules_v4_res.error());

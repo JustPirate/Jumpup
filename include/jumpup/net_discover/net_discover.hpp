@@ -97,9 +97,34 @@ private:
         NetDiscoveryEvent event{};
     };
 
+    struct CachedV4Gateway {
+        std::string gateway{};
+        std::string addr{};
+        uint8_t prefix_len = 0;
+    };
+
+    struct CachedV6Prefix {
+        std::string addr{};
+        uint8_t prefix_len = 0;
+    };
+
+    struct CachedV6Gateway {
+        std::string gateway{};
+        bool is_link_local = false;
+        std::vector<CachedV6Prefix> associated_prefixes{};
+    };
+
+    struct CachedInterfaceGateways {
+        std::optional<CachedV4Gateway> v4{};
+        std::optional<CachedV6Gateway> v6{};
+    };
+
     void handle_platform_event(const platform::NetworkChangeEvent& ev);
     void handle_config_event(const config::ConfigChangeEvent& ev);
     void poll_loop();
+
+    void apply_gateway_cache_locked(const std::string& key,
+                                    platform::PlatformInterfaceInfo& info);
 
     NetworkBackendManager detect_host_manager_backend() const;
     InterfaceManagerInfo inspect_interface_manager(
@@ -138,6 +163,7 @@ private:
     std::atomic<NetworkBackendManager> host_manager_{
         NetworkBackendManager::Unknown};
     std::map<std::string, DiscoveredInterface> interfaces_{};
+    std::map<std::string, CachedInterfaceGateways> cached_gateways_{};
     uint64_t sequence_ = 0;
 
     mutable std::mutex sub_mutex_{};

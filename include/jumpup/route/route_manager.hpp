@@ -77,9 +77,14 @@ public:
     [[nodiscard]] common::Result<RouteSystemStatus> status();
 
 private:
+    [[nodiscard]] bool is_protected_fwmark(
+        uint32_t mark,
+        const std::vector<uint32_t>& extra) const noexcept;
+
     std::unique_ptr<INetlinkClient> netlink_;
     std::unique_ptr<INftablesClient> nftables_;
     std::unique_ptr<ISysctlClient> sysctl_;
+    std::vector<AllowedBinding> extra_bindings_{};
 };
 
 [[nodiscard]] std::string format_status_json(const RouteSystemStatus& status);

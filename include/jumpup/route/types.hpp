@@ -60,6 +60,7 @@ struct WanRouteConfig {
     std::optional<uint32_t> fwmark{};
     std::optional<uint32_t> priority{};
     std::optional<uint32_t> uid{};
+    std::vector<uint32_t> preserve_fwmarks{};
 
     bool operator==(const WanRouteConfig&) const = default;
 };
@@ -85,6 +86,7 @@ struct SyncAntileakRequest {
     std::vector<std::string> deny_ifaces{};
     std::optional<uint32_t> uid{};
     bool strict_unmarked = false;
+    std::vector<AllowedBinding> extra_bindings{};
 
     bool operator==(const SyncAntileakRequest&) const = default;
 };

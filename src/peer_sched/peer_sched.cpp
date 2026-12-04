@@ -570,11 +570,69 @@ std::optional<SelectedWan> PeerScheduler::select_interface_for_new_peer_locked(
         return std::nullopt;
     }
 
-    std::uniform_real_distribution<double> dist(0.0, total);
+    double max_score = 0.0;
+    double min_cost_weight = std::numeric_limits<double>::infinity();
+    bool any_used = false;
+    bool any_established = false;
+    for (const auto& c : eligible) {
+        max_score = std::max(max_score, c.score);
+        min_cost_weight = std::min(min_cost_weight,
+                                   std::max(1.0, c.entry->policy.cost_weight));
+        if ((c.entry->connecting_peers + c.entry->established_peers) > 0u) {
+            any_used = true;
+        }
+        if (c.entry->established_peers > 0u) {
+            any_established = true;
+        }
+    }
+
+    const std::vector<Candidate>* pool = &eligible;
+    double pool_total = total;
+    std::vector<Candidate> unused_comparable;
+    if (any_used) {
+        double unused_total = 0.0;
+        for (const auto& c : eligible) {
+            const double cw = std::max(1.0, c.entry->policy.cost_weight);
+            if ((c.entry->connecting_peers + c.entry->established_peers) == 0u &&
+                c.entry->health.state == common::WanState::UP_HEALTHY &&
+                cw <= min_cost_weight * 1.5 &&
+                c.score >= 0.05 * max_score) {
+                unused_comparable.push_back(c);
+                unused_total += c.score;
+            }
+        }
+        if (!unused_comparable.empty() && unused_total > 0.0) {
+            pool = &unused_comparable;
+            pool_total = unused_total;
+        }
+    }
+
+    std::vector<Candidate> unestablished_healthy;
+    if (pool == &eligible && any_established) {
+        double unestablished_total = 0.0;
+        for (const auto& c : eligible) {
+            const double cw = std::max(1.0, c.entry->policy.cost_weight);
+            if (c.entry->established_peers == 0u &&
+                c.entry->health.state == common::WanState::UP_HEALTHY &&
+                cw <= min_cost_weight * 1.5 &&
+                c.score >= 0.05 * max_score) {
+                const double w =
+                    c.score / (1.0 + static_cast<double>(c.entry->connecting_peers));
+                unestablished_healthy.push_back(Candidate{c.entry, w});
+                unestablished_total += w;
+            }
+        }
+        if (!unestablished_healthy.empty() && unestablished_total > 0.0) {
+            pool = &unestablished_healthy;
+            pool_total = unestablished_total;
+        }
+    }
+
+    std::uniform_real_distribution<double> dist(0.0, pool_total);
     const double pick = dist(rng_);
     double cumulative = 0.0;
-    const WanEntry* chosen = eligible.back().entry;
-    for (const auto& c : eligible) {
+    const WanEntry* chosen = pool->back().entry;
+    for (const auto& c : *pool) {
         cumulative += c.score;
         if (pick <= cumulative) {
             chosen = c.entry;

@@ -4,11 +4,14 @@
 #include <cerrno>
 #include <cstdlib>
 #include <limits>
+#if defined(__linux__)
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#endif
 
 namespace jumpup::common {
 
+#if defined(__linux__)
 static_assert(kMaxIfNameLen == IFNAMSIZ - 1,
               "kMaxIfNameLen must match kernel IFNAMSIZ - 1");
 static_assert(kJumpUpRouteProto >= RTPROT_STATIC && kJumpUpRouteProto < 255,
@@ -20,6 +23,7 @@ static_assert(is_reserved_table_id(RT_TABLE_COMPAT));
 static_assert(is_reserved_table_id(RT_TABLE_DEFAULT));
 static_assert(is_reserved_table_id(RT_TABLE_MAIN));
 static_assert(is_reserved_table_id(RT_TABLE_LOCAL));
+#endif
 
 namespace {
 

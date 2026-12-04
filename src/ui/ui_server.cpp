@@ -690,6 +690,29 @@ std::optional<double> extract_json_double(const stats::JsonValue& v) noexcept {
     return d;
 }
 
+std::optional<int64_t> extract_json_i64(const stats::JsonValue& v) noexcept {
+    if (v.is_int64()) {
+        return v.as_int64();
+    }
+    if (v.is_uint64()) {
+        const auto uv = *v.as_uint64();
+        if (uv <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            return static_cast<int64_t>(uv);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<int32_t> extract_json_i32(const stats::JsonValue& v) noexcept {
+    const auto iv = extract_json_i64(v);
+    if (!iv.has_value() ||
+        *iv < static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
+        *iv > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        return std::nullopt;
+    }
+    return static_cast<int32_t>(*iv);
+}
+
 stats::InterfaceTelemetrySnapshot synthesize_interface_from_policy(
     std::string_view key,
     const config::InterfacePolicyConfig& pol) {
@@ -849,7 +872,6 @@ struct UiServer::Impl {
             stats::TelemetryStreamOptions stream_opts{};
             stream_opts.push_interval = options.ws_push_interval;
             stream_opts.tick_aggregator = true;
-            stream_opts.preview_mode = options.preview_mode;
             stream_opts.enable_ws_server = false;
             stream_opts.enable_ipc_server = false;
             internal_stream = std::make_unique<stats::TelemetryStream>(
@@ -1187,7 +1209,7 @@ private:
             }
         }
         const auto snap = deps.stats->snapshot();
-        return stats::dump_json(stats::to_json(snap, options.preview_mode));
+        return stats::dump_json(stats::to_json(snap));
     }
 
     std::optional<std::string> resolve_interface_key(
@@ -1290,10 +1312,13 @@ private:
                 return HttpResponse::method_not_allowed("GET");
             }
             const auto snap = deps.stats->snapshot();
-            return HttpResponse::json(
-                200, "OK",
-                stats::dump_json(stats::to_json(snap.status, snap.sequence,
-                                                options.preview_mode)));
+            auto st_json = stats::to_json(snap.status, snap.sequence);
+            if (auto* st_obj = st_json.as_object()) {
+                st_obj->emplace(
+                    "general",
+                    stats::to_json(deps.config_mgr->snapshot().general));
+            }
+            return HttpResponse::json(200, "OK", stats::dump_json(st_json));
         }
 
         // /api/v1/interfaces...
@@ -1682,6 +1707,143 @@ private:
                 }
                 return HttpResponse::method_not_allowed("GET, POST");
             }
+            if (segs.size() == 4u && segs[3] == "bulk") {
+                if (method != "POST") {
+                    return HttpResponse::method_not_allowed("POST");
+                }
+                if (trim_ascii(body).empty()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Request body must be a JSON object");
+                }
+                auto parsed = stats::parse_json(body);
+                if (!parsed || !parsed.value().is_object()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Invalid JSON object for bulk torrent operation");
+                }
+                const auto& obj = *parsed.value().as_object();
+
+                std::string action;
+                if (const auto it = obj.find("action"); it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'action' must be a string");
+                    }
+                    action = *s;
+                }
+                if (action != "pause" && action != "resume" &&
+                    action != "remove") {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "'action' must be 'pause', 'resume', or 'remove'");
+                }
+
+                bool apply_all = false;
+                if (const auto it = obj.find("all"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'all' must be a boolean");
+                    }
+                    apply_all = *b;
+                }
+
+                bool delete_files = false;
+                if (const auto it = obj.find("delete_files");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'delete_files' must be a boolean");
+                    }
+                    delete_files = *b;
+                }
+
+                std::vector<std::string> ids;
+                bool has_ids = false;
+                if (const auto it = obj.find("ids"); it != obj.end()) {
+                    has_ids = true;
+                    const auto* arr = it->second.as_array();
+                    if (arr == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'ids' must be an array of strings");
+                    }
+                    ids.reserve(arr->size());
+                    for (const auto& elem : *arr) {
+                        const auto* s = elem.as_string();
+                        if (s == nullptr || s->empty()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'ids' elements must be non-empty strings");
+                        }
+                        ids.push_back(*s);
+                    }
+                }
+
+                if (!apply_all && !has_ids) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Provide 'ids' array or 'all': true");
+                }
+
+                if (deps.torrent_ctrl == nullptr) {
+                    return HttpResponse::json_error(
+                        503, "Service Unavailable",
+                        "Torrent engine control unavailable");
+                }
+
+                if (apply_all) {
+                    ids.clear();
+                    const auto all_torrents = deps.stats->torrents_snapshot();
+                    ids.reserve(all_torrents.size());
+                    for (const auto& t : all_torrents) {
+                        if (!t.id.empty()) {
+                            ids.push_back(t.id);
+                        } else if (!t.infohash.empty()) {
+                            ids.push_back(t.infohash);
+                        }
+                    }
+                }
+
+                uint64_t affected = 0;
+                stats::JsonArray errors;
+                for (const auto& tid : ids) {
+                    common::Result<void> op_res = common::Result<void>::ok();
+                    if (action == "pause") {
+                        op_res = deps.torrent_ctrl->pause_torrent(tid);
+                    } else if (action == "resume") {
+                        op_res = deps.torrent_ctrl->resume_torrent(tid);
+                    } else {
+                        op_res =
+                            deps.torrent_ctrl->remove_torrent(tid, delete_files);
+                    }
+                    if (op_res) {
+                        ++affected;
+                    } else {
+                        stats::JsonObject err_obj;
+                        err_obj.emplace("id", tid);
+                        err_obj.emplace("error", op_res.error().message);
+                        errors.emplace_back(std::move(err_obj));
+                    }
+                }
+
+                if (affected > 0u) {
+                    deps.stats->tick();
+                    notify_telemetry_now();
+                }
+
+                stats::JsonObject res_obj;
+                res_obj.emplace("ok", errors.empty());
+                res_obj.emplace("affected", affected);
+                res_obj.emplace("errors", std::move(errors));
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::JsonValue(std::move(res_obj))));
+            }
             if (segs.size() == 4u) {
                 if (method != "GET") {
                     return HttpResponse::method_not_allowed("GET");
@@ -1697,6 +1859,133 @@ private:
             if (segs.size() == 5u) {
                 const std::string& tid = segs[3];
                 const std::string& action = segs[4];
+                if (action == "details") {
+                    if (method != "GET") {
+                        return HttpResponse::method_not_allowed("GET");
+                    }
+                    const auto det = deps.stats->torrent_details(tid);
+                    if (!det.has_value()) {
+                        return HttpResponse::json_error(404, "Not Found",
+                                                        "Torrent not found");
+                    }
+                    return HttpResponse::json(
+                        200, "OK", stats::dump_json(stats::to_json(*det)));
+                }
+                if (action == "files") {
+                    if (method != "POST") {
+                        return HttpResponse::method_not_allowed("POST");
+                    }
+                    if (trim_ascii(body).empty()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Request body must be a JSON object");
+                    }
+                    auto parsed = stats::parse_json(body);
+                    if (!parsed || !parsed.value().is_object()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Invalid JSON object for torrent file priority");
+                    }
+                    const auto& obj = *parsed.value().as_object();
+
+                    struct FilePrioReq {
+                        int32_t index = 0;
+                        int32_t priority = 1;
+                    };
+                    std::vector<FilePrioReq> updates;
+                    auto parse_item = [](const stats::JsonObject& item)
+                        -> std::optional<FilePrioReq> {
+                        const auto it_idx = item.find("index");
+                        const auto it_prio = item.find("priority");
+                        if (it_idx == item.end() || it_prio == item.end()) {
+                            return std::nullopt;
+                        }
+                        const auto idx = extract_json_i32(it_idx->second);
+                        const auto prio = extract_json_i32(it_prio->second);
+                        if (!idx.has_value() || *idx < 0 || !prio.has_value() ||
+                            *prio < 0 || *prio > 7) {
+                            return std::nullopt;
+                        }
+                        return FilePrioReq{*idx, *prio};
+                    };
+
+                    if (const auto it = obj.find("priorities");
+                        it != obj.end()) {
+                        const auto* arr = it->second.as_array();
+                        if (arr == nullptr || arr->empty()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'priorities' must be a non-empty array");
+                        }
+                        updates.reserve(arr->size());
+                        for (const auto& elem : *arr) {
+                            const auto* item_obj = elem.as_object();
+                            if (item_obj == nullptr) {
+                                return HttpResponse::json_error(
+                                    400, "Bad Request",
+                                    "Each 'priorities' entry must be an object");
+                            }
+                            const auto parsed_item = parse_item(*item_obj);
+                            if (!parsed_item.has_value()) {
+                                return HttpResponse::json_error(
+                                    400, "Bad Request",
+                                    "Invalid 'index' (>=0) or 'priority' (0..7)");
+                            }
+                            updates.push_back(*parsed_item);
+                        }
+                    } else {
+                        const auto parsed_item = parse_item(obj);
+                        if (!parsed_item.has_value()) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "Provide 'priorities' array or valid 'index' (>=0) and 'priority' (0..7)");
+                        }
+                        updates.push_back(*parsed_item);
+                    }
+
+                    if (deps.torrent_ctrl == nullptr) {
+                        return HttpResponse::json_error(
+                            503, "Service Unavailable",
+                            "Torrent engine control unavailable");
+                    }
+
+                    for (const auto& u : updates) {
+                        const auto op_res =
+                            deps.torrent_ctrl->set_file_priority(tid, u.index,
+                                                                 u.priority);
+                        if (!op_res) {
+                            const int eno = op_res.error().err_no;
+                            if (eno == ENOENT) {
+                                return HttpResponse::json_error(
+                                    404, "Not Found", op_res.error().message);
+                            }
+                            if (eno == EINVAL) {
+                                return HttpResponse::json_error(
+                                    400, "Bad Request", op_res.error().message);
+                            }
+                            if (eno == ENOTSUP) {
+                                return HttpResponse::json_error(
+                                    501, "Not Implemented",
+                                    op_res.error().message);
+                            }
+                            return HttpResponse::json_error(
+                                500, "Internal Server Error",
+                                op_res.error().message);
+                        }
+                    }
+
+                    deps.stats->tick();
+                    notify_telemetry_now();
+
+                    stats::JsonObject ok_obj;
+                    ok_obj.emplace("ok", true);
+                    ok_obj.emplace("id", tid);
+                    ok_obj.emplace("updated",
+                                   static_cast<uint64_t>(updates.size()));
+                    return HttpResponse::json(
+                        200, "OK",
+                        stats::dump_json(stats::JsonValue(std::move(ok_obj))));
+                }
                 if (action != "pause" && action != "resume" &&
                     action != "remove") {
                     return HttpResponse::json_error(404, "Not Found",
@@ -1924,6 +2213,186 @@ private:
                     200, "OK",
                     stats::dump_json(
                         stats::to_json(deps.stats->mptcp_snapshot())));
+            }
+            return HttpResponse::method_not_allowed("GET, POST");
+        }
+
+        // /api/v1/settings
+        if (resource == "settings" && segs.size() == 3u) {
+            if (method == "GET") {
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::to_json(
+                        deps.config_mgr->snapshot().general)));
+            }
+            if (method == "POST") {
+                if (trim_ascii(body).empty()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Request body must be a JSON object");
+                }
+                auto parsed = stats::parse_json(body);
+                if (!parsed || !parsed.value().is_object()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Invalid JSON object for general settings");
+                }
+                const auto& obj = *parsed.value().as_object();
+                config::GeneralPolicyPatch patch{};
+
+                if (const auto it = obj.find("save_dir"); it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'save_dir' must be a string");
+                    }
+                    patch.save_dir = *s;
+                }
+                if (const auto it = obj.find("log_level"); it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'log_level' must be a string");
+                    }
+                    patch.log_level = *s;
+                }
+                if (const auto it = obj.find("log_dir"); it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'log_dir' must be a string");
+                    }
+                    patch.log_dir = *s;
+                }
+                if (const auto it = obj.find("listen_port");
+                    it != obj.end()) {
+                    const auto p = extract_json_u16(it->second);
+                    if (!p.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'listen_port' must be an integer in [0, 65535]");
+                    }
+                    patch.listen_port = *p;
+                }
+                if (const auto it = obj.find("enable_tcp"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_tcp' must be a boolean");
+                    }
+                    patch.enable_tcp = *b;
+                }
+                if (const auto it = obj.find("enable_utp"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_utp' must be a boolean");
+                    }
+                    patch.enable_utp = *b;
+                }
+                if (const auto it = obj.find("enable_dht"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_dht' must be a boolean");
+                    }
+                    patch.enable_dht = *b;
+                }
+                if (const auto it = obj.find("strict_unmarked");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'strict_unmarked' must be a boolean");
+                    }
+                    patch.strict_unmarked = *b;
+                }
+                if (const auto it = obj.find("block_dns_leaks");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'block_dns_leaks' must be a boolean");
+                    }
+                    patch.block_dns_leaks = *b;
+                }
+                if (const auto it = obj.find("max_download_rate_bps");
+                    it != obj.end()) {
+                    const auto v = extract_json_i64(it->second);
+                    if (!v.has_value() || *v < 0) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'max_download_rate_bps' must be a non-negative integer");
+                    }
+                    patch.max_download_rate_bps = *v;
+                }
+                if (const auto it = obj.find("max_upload_rate_bps");
+                    it != obj.end()) {
+                    const auto v = extract_json_i64(it->second);
+                    if (!v.has_value() || *v < 0) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'max_upload_rate_bps' must be a non-negative integer");
+                    }
+                    patch.max_upload_rate_bps = *v;
+                }
+                if (const auto it = obj.find("max_connections");
+                    it != obj.end()) {
+                    const auto v = extract_json_i32(it->second);
+                    if (!v.has_value() || *v < 0) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'max_connections' must be a non-negative int32 integer");
+                    }
+                    patch.max_connections = *v;
+                }
+                if (const auto it = obj.find("max_connections_per_torrent");
+                    it != obj.end()) {
+                    const auto v = extract_json_i32(it->second);
+                    if (!v.has_value() || *v < 0) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'max_connections_per_torrent' must be a non-negative int32 integer");
+                    }
+                    patch.max_connections_per_torrent = *v;
+                }
+                if (const auto it = obj.find("enable_pex"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_pex' must be a boolean");
+                    }
+                    patch.enable_pex = *b;
+                }
+                if (const auto it = obj.find("enable_lsd"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_lsd' must be a boolean");
+                    }
+                    patch.enable_lsd = *b;
+                }
+
+                const auto upd = deps.config_mgr->update_general_config(patch);
+                if (!upd) {
+                    return HttpResponse::json_error(400, "Bad Request",
+                                                    upd.error().message);
+                }
+                if (deps.on_policy_changed) {
+                    deps.on_policy_changed();
+                }
+                deps.stats->tick();
+                notify_telemetry_now();
+                return HttpResponse::json(
+                    200, "OK", stats::dump_json(stats::to_json(upd.value())));
             }
             return HttpResponse::method_not_allowed("GET, POST");
         }

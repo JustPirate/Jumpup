@@ -135,6 +135,14 @@ struct EngineDependencies {
 #if defined(__linux__)
     steer::SteerPolicyBridge* steer_bridge = nullptr;
 #endif
+    std::function<std::optional<uint32_t>()> active_mptcp_fwmark_provider{};
+    std::function<std::optional<uint16_t>()> active_mptcp_relay_port_provider{};
+    std::function<void(uint64_t sockfd_key,
+                       uint16_t client_port,
+                       std::string orig_ip,
+                       uint16_t orig_port)>
+        on_mptcp_redirect_register{};
+    std::function<void(uint64_t sockfd_key)> on_mptcp_redirect_close{};
 };
 
 struct TorrentAddResult {
@@ -179,6 +187,10 @@ public:
     [[nodiscard]] common::Result<void> resume_torrent(std::string_view id_or_infohash);
     [[nodiscard]] common::Result<void> remove_torrent(std::string_view id_or_infohash,
                                                       bool delete_files = false);
+    [[nodiscard]] common::Result<void> set_file_priority(
+        std::string_view id_or_infohash,
+        int32_t file_index,
+        int32_t priority);
     [[nodiscard]] common::Result<void> connect_peer(std::string_view id_or_infohash,
                                                     std::string_view ip,
                                                     uint16_t port);
@@ -197,6 +209,8 @@ public:
     // stats::IEngineStatsProvider
     [[nodiscard]] std::vector<stats::TorrentTelemetrySnapshot>
     torrents_snapshot() const override;
+    [[nodiscard]] std::optional<stats::TorrentDetailsSnapshot>
+    torrent_details(std::string_view id_or_infohash) const override;
     [[nodiscard]] std::string libtorrent_version() const override;
     [[nodiscard]] std::vector<diag::SocketDiagEntry>
     active_peer_sockets() const override;
@@ -269,6 +283,12 @@ private:
     };
 
     using WorkGuard = lt::executor_work_guard<lt::io_context::executor_type>;
+
+    [[nodiscard]] stats::TorrentTelemetrySnapshot build_torrent_summary(
+        const TorrentRecord& rec,
+        const lt::torrent_status& st,
+        const std::vector<lt::peer_info>& peers,
+        bool global_paused) const;
 
     [[nodiscard]] ComputedPolicy compute_network_policy() const;
     [[nodiscard]] std::string format_wan_listen_endpoints(
@@ -348,6 +368,12 @@ private:
     bool applied_outgoing_utp_ = true;
     bool applied_dht_ = true;
     std::vector<std::string> applied_dht_bootstrap_nodes_{};
+    int64_t applied_max_dl_bps_ = 0;
+    int64_t applied_max_ul_bps_ = 0;
+    int32_t applied_max_conns_ = 200;
+    int32_t applied_max_conns_per_torrent_ = 50;
+    bool applied_enable_pex_ = true;
+    bool applied_enable_lsd_ = false;
     std::map<std::string, std::string> ip_to_wan_{};
     std::map<std::string, uint32_t> wan_to_fwmark_{};
     std::map<std::string, uint32_t> applied_routes_{};

@@ -69,6 +69,7 @@ public:
         cfg.fwmark = spec.fwmark;
         cfg.priority = spec.priority;
         cfg.uid = spec.uid;
+        cfg.preserve_fwmarks = spec.preserve_fwmarks;
 
         if (spec.ipv4_cidr.has_value()) {
             const std::string cidr_text =
@@ -204,6 +205,20 @@ public:
                 return common::Result<AntileakStatus>::err(valid.error());
             }
             req.deny_ifaces.push_back(d);
+        }
+        req.extra_bindings.reserve(policy.extra_bindings.size());
+        for (const auto& eb : policy.extra_bindings) {
+            const auto valid =
+                validate_native_id(eb.native_id, PlatformOs::Linux);
+            if (!valid) {
+                return common::Result<AntileakStatus>::err(valid.error());
+            }
+            if (eb.fwmark == 0u) {
+                return common::Result<AntileakStatus>::err(
+                    EINVAL, "extra_binding fwmark must be non-zero");
+            }
+            req.extra_bindings.push_back(
+                route::AllowedBinding{eb.fwmark, eb.native_id});
         }
 
         const auto res = manager_->sync_antileak(req);

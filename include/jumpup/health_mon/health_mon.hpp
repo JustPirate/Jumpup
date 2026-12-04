@@ -144,6 +144,20 @@ private:
         PendingOutputs& out);
 
     void emit_outputs(const PendingOutputs& out);
+    void sync_published_healths_locked();
+    [[nodiscard]] bool is_emitting_on_this_thread_locked() const;
+    void begin_emit_outputs_locked();
+    void end_emit_outputs();
+
+    struct EmitScope {
+        HealthMonitor& self;
+        bool active = false;
+        ~EmitScope() {
+            if (active) {
+                self.end_emit_outputs();
+            }
+        }
+    };
 
     std::shared_ptr<platform::IProbeTransport> transport_;
     std::shared_ptr<config::ConfigManager> config_mgr_;
@@ -167,6 +181,8 @@ private:
     uint64_t last_seen_config_gen_ = 0;
     std::vector<platform::ProbeTarget> parsed_targets_{};
     std::map<std::string, InterfaceTrack> tracks_{};
+    std::map<std::string, InterfaceHealth> published_healths_{};
+    std::vector<std::thread::id> emitting_threads_{};
 
     mutable std::mutex sub_mutex_{};
     SubscriptionId next_sub_id_ = 1;

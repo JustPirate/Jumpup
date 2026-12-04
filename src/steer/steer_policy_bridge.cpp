@@ -282,7 +282,10 @@ std::string SteerPolicyBridge::lookup_bind_ip_locked(std::string_view ifname,
 
 BridgeDecision SteerPolicyBridge::evaluate(const SteerRequest& req_in) const {
     SteerRequest req = req_in;
-    if (req.hook == HookKind::Close) {
+    if (req.hook == HookKind::Close || req.hook == HookKind::RedirectRegister) {
+        if (req.addr_str.empty() && req.family != AddressFamily::Any) {
+            req.addr_str = format_bytes(req.family, req.addr_bytes);
+        }
         PolicyResolver resolver_copy;
         {
             std::shared_lock<std::shared_mutex> lock(mutex_);
@@ -466,7 +469,9 @@ void SteerPolicyBridge::c_bridge_trampoline(void* user_data,
     const auto* self = static_cast<const SteerPolicyBridge*>(user_data);
 
     SteerRequest req{};
-    if (creq->hook == 2u) {
+    if (creq->hook == 3u) {
+        req.hook = HookKind::RedirectRegister;
+    } else if (creq->hook == 2u) {
         req.hook = HookKind::Close;
     } else if (creq->hook == 1u) {
         req.hook = HookKind::Bind;
@@ -495,6 +500,7 @@ void SteerPolicyBridge::c_bridge_trampoline(void* user_data,
             break;
     }
     req.port = creq->port;
+    req.local_bound_port = creq->local_bound_port;
     std::memcpy(req.addr_bytes.data(), creq->addr_bytes, 16);
     req.addr_str = format_bytes(req.family, req.addr_bytes);
     req.sockfd_key = creq->sockfd_key;
@@ -531,6 +537,8 @@ void SteerPolicyBridge::c_bridge_trampoline(void* user_data,
     out->deny_errno = (dec.deny_errno != 0) ? dec.deny_errno : ENETUNREACH;
     copy_cstr_bounded(out->iface, sizeof(out->iface), dec.ifname);
     copy_cstr_bounded(out->bind_ip, sizeof(out->bind_ip), dec.bind_ip);
+    out->redirect = dec.redirect ? 1u : 0u;
+    out->redirect_port = dec.redirect_port;
 }
 
 bool SteerPolicyBridge::install_in_process() {

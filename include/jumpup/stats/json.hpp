@@ -143,14 +143,17 @@ private:
 // Canonical telemetry and configuration serializers (SPEC_M33 §4.1.1 & §5.2).
 [[nodiscard]] JsonValue to_json(const MptcpStatusSnapshot& s);
 [[nodiscard]] JsonValue to_json(const GlobalStatusSnapshot& s,
-                                uint64_t sequence = 0,
-                                bool preview_mode = false);
+                                uint64_t sequence = 0);
 [[nodiscard]] JsonValue to_json(const InterfaceTelemetrySnapshot& s);
 [[nodiscard]] JsonValue to_json(const TorrentTelemetrySnapshot& s);
+[[nodiscard]] JsonValue to_json(const TorrentTrackerSnapshot& t);
+[[nodiscard]] JsonValue to_json(const TorrentPeerSnapshot& p);
+[[nodiscard]] JsonValue to_json(const TorrentFileSnapshot& f);
+[[nodiscard]] JsonValue to_json(const TorrentDetailsSnapshot& d);
 [[nodiscard]] JsonValue to_json(const diag::AlertEntry& a);
-[[nodiscard]] JsonValue to_json(const SystemSnapshot& s,
-                                bool preview_mode = false);
+[[nodiscard]] JsonValue to_json(const SystemSnapshot& s);
 [[nodiscard]] JsonValue to_json(const DiagnosticsTelemetrySnapshot& s);
+[[nodiscard]] JsonValue to_json(const config::GeneralConfig& g);
 [[nodiscard]] JsonValue to_json(const config::InterfacePolicyConfig& p);
 [[nodiscard]] JsonValue to_json(const config::JumpUpConfig& c);
 

@@ -357,9 +357,11 @@ private:
                 }
             }
             const auto* dst4 = reinterpret_cast<const sockaddr_in*>(&dst_ss);
+            // Include 2 * sizeof(ULONG_PTR) padding for kernel IO_STATUS_BLOCK
+            // without requiring <winternl.h>.
             const DWORD reply_sz = static_cast<DWORD>(
                 sizeof(ICMP_ECHO_REPLY) + sizeof(payload) + 8 +
-                sizeof(IO_STATUS_BLOCK));
+                sizeof(ULONG_PTR) * 2u);
             std::vector<uint8_t> reply_buf(reply_sz, 0u);
 
             const DWORD replies = ::IcmpSendEcho2Ex(
@@ -408,7 +410,7 @@ private:
 
         const DWORD reply_sz = static_cast<DWORD>(
             sizeof(ICMPV6_ECHO_REPLY) + sizeof(payload) + 8 +
-            sizeof(IO_STATUS_BLOCK));
+            sizeof(ULONG_PTR) * 2u);
         std::vector<uint8_t> reply_buf(reply_sz, 0u);
         const DWORD replies = ::Icmp6SendEcho2(
             h6, nullptr, nullptr, nullptr, &src6, &dst6, payload,

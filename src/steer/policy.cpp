@@ -525,7 +525,8 @@ jumpup::common::Result<SteerPolicy> SteerPolicy::parse(std::string_view raw) {
 std::optional<SteerDecision> SteerPolicy::match(const struct sockaddr* addr,
                                                 socklen_t addrlen,
                                                 HookKind hook) const noexcept {
-    if (rules_.empty() || addr == nullptr ||
+    if ((hook != HookKind::Connect && hook != HookKind::Bind) ||
+        rules_.empty() || addr == nullptr ||
         addrlen < static_cast<socklen_t>(sizeof(sa_family_t))) {
         return std::nullopt;
     }

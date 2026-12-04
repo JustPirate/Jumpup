@@ -272,6 +272,7 @@ void HealthMonitor::stop() {
 void HealthMonitor::on_interfaces_updated(
     const std::vector<platform::PlatformInterfaceInfo>& interfaces) {
     PendingOutputs out;
+    EmitScope emit_scope{*this, false};
     const auto now = std::chrono::steady_clock::now();
 
     {
@@ -377,6 +378,12 @@ void HealthMonitor::on_interfaces_updated(
         }
 
         tracks_ = std::move(next_tracks);
+        if (!out.transitions.empty()) {
+            begin_emit_outputs_locked();
+            emit_scope.active = true;
+        } else if (emitting_threads_.empty()) {
+            sync_published_healths_locked();
+        }
     }
 
     emit_outputs(out);
@@ -475,6 +482,7 @@ common::Result<void> HealthMonitor::probe_once() {
     }
 
     PendingOutputs out;
+    EmitScope emit_scope{*this, false};
     const auto now = std::chrono::steady_clock::now();
     const double rtt_alpha = std::clamp(options_.rtt_ewma_alpha, 0.05, 1.0);
     const double loss_alpha = std::clamp(options_.loss_ewma_alpha, 0.05, 1.0);
@@ -684,6 +692,12 @@ common::Result<void> HealthMonitor::probe_once() {
                     break;
             }
         }
+        if (!out.transitions.empty()) {
+            begin_emit_outputs_locked();
+            emit_scope.active = true;
+        } else if (emitting_threads_.empty()) {
+            sync_published_healths_locked();
+        }
     }
 
     emit_outputs(out);
@@ -693,10 +707,18 @@ common::Result<void> HealthMonitor::probe_once() {
 std::vector<InterfaceHealth> HealthMonitor::snapshot() const {
     std::lock_guard<std::mutex> lock(state_mutex_);
     std::vector<InterfaceHealth> out;
-    out.reserve(tracks_.size());
-    for (const auto& [key, track] : tracks_) {
-        (void)key;
-        out.push_back(track.health);
+    if (emitting_threads_.empty() || is_emitting_on_this_thread_locked()) {
+        out.reserve(tracks_.size());
+        for (const auto& [key, track] : tracks_) {
+            (void)key;
+            out.push_back(track.health);
+        }
+    } else {
+        out.reserve(published_healths_.size());
+        for (const auto& [key, health] : published_healths_) {
+            (void)key;
+            out.push_back(health);
+        }
     }
     return out;
 }
@@ -705,14 +727,28 @@ std::optional<InterfaceHealth> HealthMonitor::interface_health(
     std::string_view ifname_or_native_id) const {
     std::lock_guard<std::mutex> lock(state_mutex_);
     const std::string key(ifname_or_native_id);
-    if (const auto it = tracks_.find(key); it != tracks_.end()) {
-        return it->second.health;
-    }
-    for (const auto& [k, track] : tracks_) {
-        (void)k;
-        if (track.health.ifname == ifname_or_native_id ||
-            track.health.native_id == ifname_or_native_id) {
-            return track.health;
+    if (emitting_threads_.empty() || is_emitting_on_this_thread_locked()) {
+        if (const auto it = tracks_.find(key); it != tracks_.end()) {
+            return it->second.health;
+        }
+        for (const auto& [k, track] : tracks_) {
+            (void)k;
+            if (track.health.ifname == ifname_or_native_id ||
+                track.health.native_id == ifname_or_native_id) {
+                return track.health;
+            }
+        }
+    } else {
+        if (const auto it = published_healths_.find(key);
+            it != published_healths_.end()) {
+            return it->second;
+        }
+        for (const auto& [k, health] : published_healths_) {
+            (void)k;
+            if (health.ifname == ifname_or_native_id ||
+                health.native_id == ifname_or_native_id) {
+                return health;
+            }
         }
     }
     return std::nullopt;
@@ -751,6 +787,7 @@ void HealthMonitor::unsubscribe(SubscriptionId id) {
 
 void HealthMonitor::handle_config_event(const config::ConfigChangeEvent& ev) {
     PendingOutputs out;
+    EmitScope emit_scope{*this, false};
     const auto now = std::chrono::steady_clock::now();
 
     {
@@ -794,6 +831,12 @@ void HealthMonitor::handle_config_event(const config::ConfigChangeEvent& ev) {
                                   "interface_enabled",
                                   "Interface enabled by user policy", out);
             }
+        }
+        if (!out.transitions.empty()) {
+            begin_emit_outputs_locked();
+            emit_scope.active = true;
+        } else if (emitting_threads_.empty()) {
+            sync_published_healths_locked();
         }
     }
 
@@ -920,6 +963,38 @@ void HealthMonitor::emit_outputs(const PendingOutputs& out) {
         for (const auto& cb : detailed_cbs) {
             cb(ev);
         }
+    }
+}
+
+void HealthMonitor::sync_published_healths_locked() {
+    published_healths_.clear();
+    for (const auto& [key, track] : tracks_) {
+        published_healths_.emplace(key, track.health);
+    }
+}
+
+bool HealthMonitor::is_emitting_on_this_thread_locked() const {
+    const auto tid = std::this_thread::get_id();
+    return std::find(emitting_threads_.begin(), emitting_threads_.end(),
+                     tid) != emitting_threads_.end();
+}
+
+void HealthMonitor::begin_emit_outputs_locked() {
+    emitting_threads_.push_back(std::this_thread::get_id());
+}
+
+void HealthMonitor::end_emit_outputs() {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    const auto tid = std::this_thread::get_id();
+    for (auto it = emitting_threads_.rbegin(); it != emitting_threads_.rend();
+         ++it) {
+        if (*it == tid) {
+            emitting_threads_.erase(std::next(it).base());
+            break;
+        }
+    }
+    if (emitting_threads_.empty()) {
+        sync_published_healths_locked();
     }
 }
 

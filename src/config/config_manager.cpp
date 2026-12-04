@@ -170,6 +170,79 @@ common::Result<MptcpConfig> ConfigManager::update_mptcp_config(
     return common::Result<MptcpConfig>::ok(std::move(updated));
 }
 
+common::Result<GeneralConfig> ConfigManager::update_general_config(
+    const GeneralPolicyPatch& patch) {
+    ConfigChangeEvent event{};
+    GeneralConfig updated{};
+
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        JumpUpConfig next = config_;
+        if (patch.save_dir.has_value()) {
+            next.general.save_dir = *patch.save_dir;
+        }
+        if (patch.log_level.has_value()) {
+            next.general.log_level = to_lower_ascii(*patch.log_level);
+        }
+        if (patch.log_dir.has_value()) {
+            next.general.log_dir = *patch.log_dir;
+        }
+        if (patch.listen_port.has_value()) {
+            next.general.listen_port = *patch.listen_port;
+        }
+        if (patch.enable_tcp.has_value()) {
+            next.general.enable_tcp = *patch.enable_tcp;
+        }
+        if (patch.enable_utp.has_value()) {
+            next.general.enable_utp = *patch.enable_utp;
+        }
+        if (patch.enable_dht.has_value()) {
+            next.general.enable_dht = *patch.enable_dht;
+        }
+        if (patch.dht_bootstrap_nodes.has_value()) {
+            next.general.dht_bootstrap_nodes = *patch.dht_bootstrap_nodes;
+        }
+        if (patch.strict_unmarked.has_value()) {
+            next.general.strict_unmarked = *patch.strict_unmarked;
+        }
+        if (patch.block_dns_leaks.has_value()) {
+            next.general.block_dns_leaks = *patch.block_dns_leaks;
+        }
+        if (patch.max_download_rate_bps.has_value()) {
+            next.general.max_download_rate_bps = *patch.max_download_rate_bps;
+        }
+        if (patch.max_upload_rate_bps.has_value()) {
+            next.general.max_upload_rate_bps = *patch.max_upload_rate_bps;
+        }
+        if (patch.max_connections.has_value()) {
+            next.general.max_connections = *patch.max_connections;
+        }
+        if (patch.max_connections_per_torrent.has_value()) {
+            next.general.max_connections_per_torrent =
+                *patch.max_connections_per_torrent;
+        }
+        if (patch.enable_pex.has_value()) {
+            next.general.enable_pex = *patch.enable_pex;
+        }
+        if (patch.enable_lsd.has_value()) {
+            next.general.enable_lsd = *patch.enable_lsd;
+        }
+
+        if (const auto valid = validate_config(next); !valid) {
+            return common::Result<GeneralConfig>::err(valid.error());
+        }
+
+        config_ = std::move(next);
+        ++generation_;
+        updated = config_.general;
+        event.generation = generation_;
+        event.config = config_;
+    }
+
+    notify_subscribers(event);
+    return common::Result<GeneralConfig>::ok(std::move(updated));
+}
+
 common::Result<void> ConfigManager::replace_config(JumpUpConfig next) {
     if (const auto valid = validate_config(next); !valid) {
         return valid;

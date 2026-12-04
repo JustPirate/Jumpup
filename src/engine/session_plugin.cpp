@@ -15,7 +15,8 @@ JumpUpPeerPlugin::JumpUpPeerPlugin(JumpUpSessionPlugin& session,
         verifier_plugin_ = std::make_unique<verifier::LtVerifierPeerPlugin>(
             *session_.verifier(), torrent_id_, pc_);
     }
-    if (pc_.native_handle()) {
+    if (pc_.native_handle() && !pc_.is_disconnecting() &&
+        pc_.associated_torrent().is_valid()) {
         const lt::tcp::endpoint rem = pc_.remote();
         if (!rem.address().is_unspecified()) {
             cached_remote_ep_ = piece_sched::format_lt_endpoint(rem);
@@ -38,7 +39,9 @@ lt::string_view JumpUpPeerPlugin::type() const {
 }
 
 void JumpUpPeerPlugin::refresh_wan() {
-    if (!pc_.native_handle()) {
+    if (sched_closed_ || sched_state_ == SchedState::Closed ||
+        !pc_.native_handle() || pc_.is_disconnecting() ||
+        !pc_.associated_torrent().is_valid()) {
         return;
     }
     const lt::tcp::endpoint rem = pc_.remote();
@@ -57,10 +60,12 @@ void JumpUpPeerPlugin::refresh_wan() {
 }
 
 void JumpUpPeerPlugin::sync_peer_sched(bool from_on_connected) {
-    if (sched_closed_ || sched_state_ == SchedState::Established) {
+    if (sched_closed_ || sched_state_ == SchedState::Closed ||
+        sched_state_ == SchedState::Established) {
         return;
     }
-    if (!pc_.native_handle()) {
+    if (!pc_.native_handle() || pc_.is_disconnecting() ||
+        !pc_.associated_torrent().is_valid()) {
         return;
     }
 
@@ -93,15 +98,19 @@ void JumpUpPeerPlugin::sync_peer_sched(bool from_on_connected) {
         if (cached_wan_ifname_.empty()) {
             refresh_wan();
         }
-        if (peer_sched != nullptr && !cached_wan_ifname_.empty()) {
+        if (peer_sched != nullptr && !cached_wan_ifname_.empty() &&
+            cached_wan_ifname_ != "mptcp") {
             peer_sched->on_peer_connected(tracked_conn_id_, cached_wan_ifname_);
+            sched_state_ = SchedState::Established;
+        } else if (cached_wan_ifname_ == "mptcp") {
             sched_state_ = SchedState::Established;
         }
         return;
     }
 
     if (connecting && !from_on_connected) {
-        if (sched_state_ == SchedState::None && !cached_wan_ifname_.empty()) {
+        if (sched_state_ == SchedState::None && !cached_wan_ifname_.empty() &&
+            cached_wan_ifname_ != "mptcp") {
             if (tracked_conn_id_ == 0u) {
                 tracked_conn_id_ = session_.allocate_synthetic_conn_id();
             }
@@ -117,14 +126,17 @@ void JumpUpPeerPlugin::sync_peer_sched(bool from_on_connected) {
     if (tracked_conn_id_ == 0u) {
         tracked_conn_id_ = session_.allocate_synthetic_conn_id();
     }
-    if (peer_sched != nullptr && !cached_wan_ifname_.empty()) {
+    if (peer_sched != nullptr && !cached_wan_ifname_.empty() &&
+        cached_wan_ifname_ != "mptcp") {
         peer_sched->on_peer_connected(tracked_conn_id_, cached_wan_ifname_);
         sched_state_ = SchedState::Established;
     }
 }
 
 void JumpUpPeerPlugin::flush_bw_deltas() {
-    if (!pc_.native_handle()) {
+    if (sched_closed_ || sched_state_ == SchedState::Closed ||
+        !pc_.native_handle() || pc_.is_disconnecting() ||
+        !pc_.associated_torrent().is_valid()) {
         return;
     }
     refresh_wan();
@@ -147,36 +159,56 @@ void JumpUpPeerPlugin::flush_bw_deltas() {
     }
 
     if (rx_delta > 0 || tx_delta > 0) {
-        session_.bw_meter()->record_torrent_bytes(
-            cached_wan_ifname_,
-            static_cast<uint64_t>(rx_delta),
-            static_cast<uint64_t>(tx_delta));
+        if (cached_wan_ifname_ != "mptcp") {
+            session_.bw_meter()->record_torrent_bytes(
+                cached_wan_ifname_,
+                static_cast<uint64_t>(rx_delta),
+                static_cast<uint64_t>(tx_delta));
+        }
     }
 }
 
 void JumpUpPeerPlugin::on_connected() {
+    if (sched_closed_ || sched_state_ == SchedState::Closed ||
+        !pc_.native_handle() || pc_.is_disconnecting() ||
+        !pc_.associated_torrent().is_valid()) {
+        return;
+    }
     refresh_wan();
     sync_peer_sched(true);
     flush_bw_deltas();
 }
 
 void JumpUpPeerPlugin::on_disconnect(lt::error_code const&) {
-    flush_bw_deltas();
-    if (!sched_closed_ && tracked_conn_id_ != 0u &&
-        session_.peer_sched() != nullptr) {
-        session_.peer_sched()->on_peer_closed(tracked_conn_id_);
-        sched_closed_ = true;
+    if (sched_closed_ || sched_state_ == SchedState::Closed) {
+        return;
     }
+    if (pc_.native_handle() && !pc_.is_disconnecting() &&
+        pc_.associated_torrent().is_valid()) {
+        flush_bw_deltas();
+    }
+    if (tracked_conn_id_ != 0u && session_.peer_sched() != nullptr) {
+        session_.peer_sched()->on_peer_closed(tracked_conn_id_);
+    }
+    sched_closed_ = true;
     sched_state_ = SchedState::Closed;
 }
 
 void JumpUpPeerPlugin::on_piece_failed(lt::piece_index_t index) {
+    if (sched_closed_ || sched_state_ == SchedState::Closed) {
+        return;
+    }
     if (verifier_plugin_) {
         verifier_plugin_->on_piece_failed(index);
     }
 }
 
 void JumpUpPeerPlugin::tick() {
+    if (sched_closed_ || sched_state_ == SchedState::Closed ||
+        !pc_.native_handle() || pc_.is_disconnecting() ||
+        !pc_.associated_torrent().is_valid()) {
+        return;
+    }
     refresh_wan();
     sync_peer_sched(false);
     flush_bw_deltas();
@@ -245,6 +277,12 @@ JumpUpSessionPlugin::snapshot_live_peers() {
     live.reserve(peers_.size());
     for (auto it = peers_.begin(); it != peers_.end();) {
         if (auto locked = it->lock()) {
+            const lt::peer_connection_handle pc = locked->peer_handle();
+            if (!pc.native_handle() || pc.is_disconnecting() ||
+                !pc.associated_torrent().is_valid()) {
+                it = peers_.erase(it);
+                continue;
+            }
             live.push_back(std::move(locked));
             ++it;
         } else {
@@ -263,7 +301,8 @@ void JumpUpSessionPlugin::disconnect_peers_on_wan(
         peer->flush_bw_deltas();
 
         lt::peer_connection_handle pc = peer->peer_handle();
-        if (!pc.native_handle() || pc.is_disconnecting()) {
+        if (!pc.native_handle() || pc.is_disconnecting() ||
+            !pc.associated_torrent().is_valid()) {
             continue;
         }
 
@@ -308,7 +347,8 @@ void JumpUpSessionPlugin::disconnect_peers_by_ip(std::string_view remote_ip) {
     const auto live = snapshot_live_peers();
     for (const auto& peer : live) {
         lt::peer_connection_handle pc = peer->peer_handle();
-        if (!pc.native_handle() || pc.is_disconnecting()) {
+        if (!pc.native_handle() || pc.is_disconnecting() ||
+            !pc.associated_torrent().is_valid()) {
             continue;
         }
         const lt::address addr = pc.remote().address();
@@ -323,6 +363,11 @@ void JumpUpSessionPlugin::disconnect_peers_by_ip(std::string_view remote_ip) {
 void JumpUpSessionPlugin::flush_all_bw_deltas() {
     const auto live = snapshot_live_peers();
     for (const auto& peer : live) {
+        const lt::peer_connection_handle pc = peer->peer_handle();
+        if (!pc.native_handle() || pc.is_disconnecting() ||
+            !pc.associated_torrent().is_valid()) {
+            continue;
+        }
         peer->flush_bw_deltas();
     }
 }

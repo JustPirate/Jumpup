@@ -1,0 +1,1155 @@
+#include "jumpup/bw_meter/bw_meter.hpp"
+#include "jumpup/common/types.hpp"
+#include "jumpup/config/config.hpp"
+#include "jumpup/config/config_manager.hpp"
+#include "jumpup/diag/alerts.hpp"
+#include "jumpup/diag/diagnostics.hpp"
+#include "jumpup/diag/logger.hpp"
+#include "jumpup/health_mon/health_mon.hpp"
+#include "jumpup/mptcp/mptcp.hpp"
+#include "jumpup/net_discover/net_discover.hpp"
+#include "jumpup/peer_sched/peer_sched.hpp"
+#include "jumpup/piece_sched/piece_sched.hpp"
+#include "jumpup/platform/platform.hpp"
+#include "jumpup/recovery_mgr/recovery_mgr.hpp"
+#include "jumpup/stats/stats.hpp"
+#include "jumpup/stats/telemetry_stream.hpp"
+#include "jumpup/ui/ui_server.hpp"
+#include "jumpup/verifier/verifier.hpp"
+
+#if JUMPUP_HAS_ENGINE
+#include "jumpup/engine/engine.hpp"
+#endif
+
+#if defined(__linux__)
+#include "jumpup/steer/steer_policy_bridge.hpp"
+#endif
+
+#include <atomic>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <csignal>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace jumpup::app {
+
+struct CliOptions {
+    std::optional<std::filesystem::path> config_path{};
+    std::optional<std::string> ui_bind{};
+    std::optional<uint16_t> ui_port{};
+};
+
+struct CliParseResult {
+    bool exit_early = false;
+    int exit_code = 0;
+    std::string stdout_text{};
+    CliOptions options{};
+};
+
+struct DaemonRuntimeOptions {
+    std::string executable_path{};
+    bool enable_platform_route_antileak = true;
+    std::chrono::milliseconds loop_interval{500};
+    std::chrono::milliseconds ui_ws_push_interval{1000};
+};
+
+inline constexpr std::string_view kDaemonVersion = "jumpup 0.1.0";
+
+std::string format_help_text(std::string_view prog) {
+    std::ostringstream oss;
+    oss << "Usage: " << prog << " [OPTIONS]\n"
+        << "\n"
+        << "Options:\n"
+        << "  --config <path>    Load TOML configuration from <path>\n"
+        << "  --ui-bind <ip>     Override UI HTTP/WebSocket bind IP address\n"
+        << "  --ui-port <port>   Override UI HTTP/WebSocket listen port (1..65535)\n"
+        << "  -v, --version      Print version and exit\n"
+        << "  -h, --help         Print this help message and exit\n";
+    return oss.str();
+}
+
+bool is_valid_bind_ip(std::string_view addr) {
+    if (addr.empty() || addr.size() > 64u) {
+        return false;
+    }
+    const std::string addr_str(addr);
+    struct in_addr v4 {};
+    if (::inet_pton(AF_INET, addr_str.c_str(), &v4) == 1) {
+        return true;
+    }
+    struct in6_addr v6 {};
+    if (::inet_pton(AF_INET6, addr_str.c_str(), &v6) == 1) {
+        return true;
+    }
+    return false;
+}
+
+common::Result<uint16_t> parse_strict_port(std::string_view s) {
+    if (s.empty()) {
+        return common::Result<uint16_t>::err(
+            EINVAL, "ui port must not be empty");
+    }
+    for (const char ch : s) {
+        if (ch < '0' || ch > '9') {
+            return common::Result<uint16_t>::err(
+                EINVAL, "invalid ui port '" + std::string(s) + "'");
+        }
+    }
+    if (s.size() > 1u && s.front() == '0') {
+        return common::Result<uint16_t>::err(
+            EINVAL, "invalid ui port '" + std::string(s) + "'");
+    }
+    uint32_t value = 0;
+    const char* begin = s.data();
+    const char* end = s.data() + s.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value, 10);
+    if (ec != std::errc{} || ptr != end || value < 1u || value > 65535u) {
+        return common::Result<uint16_t>::err(
+            EINVAL,
+            "ui port must be in range [1, 65535]: '" + std::string(s) + "'");
+    }
+    return common::Result<uint16_t>::ok(static_cast<uint16_t>(value));
+}
+
+common::Result<CliParseResult> parse_cli_args(int argc, const char* const* argv) {
+    CliParseResult out{};
+    const std::string_view prog =
+        (argc > 0 && argv != nullptr && argv[0] != nullptr && argv[0][0] != '\0')
+            ? std::string_view(argv[0])
+            : std::string_view("jumpup");
+
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] == nullptr) {
+            return common::Result<CliParseResult>::err(
+                EINVAL, "null command-line argument");
+        }
+        const std::string_view arg(argv[i]);
+        if (arg == "-h" || arg == "--help") {
+            out.exit_early = true;
+            out.exit_code = 0;
+            out.stdout_text = format_help_text(prog);
+            return common::Result<CliParseResult>::ok(std::move(out));
+        }
+        if (arg == "-v" || arg == "--version") {
+            out.exit_early = true;
+            out.exit_code = 0;
+            out.stdout_text = std::string(kDaemonVersion) + "\n";
+            return common::Result<CliParseResult>::ok(std::move(out));
+        }
+
+        auto consume_value = [&](std::string_view flag,
+                                 std::string_view inline_val,
+                                 bool has_inline) -> common::Result<std::string> {
+            if (has_inline) {
+                return common::Result<std::string>::ok(std::string(inline_val));
+            }
+            if (i + 1 >= argc || argv[i + 1] == nullptr) {
+                return common::Result<std::string>::err(
+                    EINVAL,
+                    "option '" + std::string(flag) + "' requires an argument");
+            }
+            ++i;
+            return common::Result<std::string>::ok(std::string(argv[i]));
+        };
+
+        if (arg == "--config" || arg.rfind("--config=", 0) == 0) {
+            const bool has_inline = arg.size() > 9u && arg[8] == '=';
+            const auto val = consume_value(
+                "--config",
+                has_inline ? arg.substr(9u) : std::string_view{},
+                has_inline || arg == "--config=");
+            if (!val) {
+                return common::Result<CliParseResult>::err(val.error());
+            }
+            if (val.value().empty()) {
+                return common::Result<CliParseResult>::err(
+                    EINVAL, "--config path must not be empty");
+            }
+            out.options.config_path = std::filesystem::path(val.value());
+            continue;
+        }
+
+        if (arg == "--ui-bind" || arg.rfind("--ui-bind=", 0) == 0) {
+            const bool has_inline = arg.size() > 10u && arg[9] == '=';
+            const auto val = consume_value(
+                "--ui-bind",
+                has_inline ? arg.substr(10u) : std::string_view{},
+                has_inline || arg == "--ui-bind=");
+            if (!val) {
+                return common::Result<CliParseResult>::err(val.error());
+            }
+            if (!is_valid_bind_ip(val.value())) {
+                return common::Result<CliParseResult>::err(
+                    EINVAL,
+                    "invalid --ui-bind IP address '" + val.value() + "'");
+            }
+            out.options.ui_bind = val.value();
+            continue;
+        }
+
+        if (arg == "--ui-port" || arg.rfind("--ui-port=", 0) == 0) {
+            const bool has_inline = arg.size() > 10u && arg[9] == '=';
+            const auto val = consume_value(
+                "--ui-port",
+                has_inline ? arg.substr(10u) : std::string_view{},
+                has_inline || arg == "--ui-port=");
+            if (!val) {
+                return common::Result<CliParseResult>::err(val.error());
+            }
+            const auto port_res = parse_strict_port(val.value());
+            if (!port_res) {
+                return common::Result<CliParseResult>::err(port_res.error());
+            }
+            out.options.ui_port = port_res.value();
+            continue;
+        }
+
+        return common::Result<CliParseResult>::err(
+            EINVAL, "unknown command-line argument '" + std::string(arg) + "'");
+    }
+
+    return common::Result<CliParseResult>::ok(std::move(out));
+}
+
+common::Result<config::JumpUpConfig> load_and_validate_daemon_config(
+    const CliOptions& opts,
+    std::vector<std::string>* warnings = nullptr) {
+    config::JumpUpConfig cfg{};
+
+    if (opts.config_path.has_value()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(*opts.config_path, ec) || ec) {
+            return common::Result<config::JumpUpConfig>::err(
+                ENOENT,
+                "config file not found: " + opts.config_path->string());
+        }
+        auto loaded = config::load_config(*opts.config_path, warnings);
+        if (!loaded) {
+            return loaded;
+        }
+        cfg = std::move(loaded.value());
+    } else if (const auto found = config::find_existing_config_path();
+               found.has_value()) {
+        auto loaded = config::load_config(*found, warnings);
+        if (!loaded) {
+            return loaded;
+        }
+        cfg = std::move(loaded.value());
+    }
+
+    if (opts.ui_bind.has_value()) {
+        cfg.ui.bind = *opts.ui_bind;
+    }
+    if (opts.ui_port.has_value()) {
+        cfg.ui.port = *opts.ui_port;
+    }
+
+    if (!is_valid_bind_ip(cfg.ui.bind)) {
+        return common::Result<config::JumpUpConfig>::err(
+            EINVAL,
+            "ui.bind must be a valid IPv4 or IPv6 address: '" +
+                cfg.ui.bind + "'");
+    }
+
+    const auto val = config::validate_config(cfg);
+    if (!val) {
+        return common::Result<config::JumpUpConfig>::err(val.error());
+    }
+
+    const auto log_lvl = diag::parse_log_level(cfg.general.log_level);
+    if (!log_lvl) {
+        return common::Result<config::JumpUpConfig>::err(log_lvl.error());
+    }
+
+    return common::Result<config::JumpUpConfig>::ok(std::move(cfg));
+}
+
+class EngineDisabledTorrentControl final : public ui::ITorrentControl {
+public:
+    common::Result<ui::UiTorrentAddResult> add_torrent_base64(
+        std::string_view,
+        std::string_view) override {
+        return common::Result<ui::UiTorrentAddResult>::err(
+            ENOTSUP,
+            "torrent engine disabled at build time (JUMPUP_ENABLE_ENGINE=OFF)");
+    }
+
+    common::Result<ui::UiTorrentAddResult> add_magnet(
+        std::string_view,
+        std::string_view) override {
+        return common::Result<ui::UiTorrentAddResult>::err(
+            ENOTSUP,
+            "torrent engine disabled at build time (JUMPUP_ENABLE_ENGINE=OFF)");
+    }
+
+    common::Result<void> pause_torrent(std::string_view) override {
+        return common::Result<void>::err(
+            ENOTSUP,
+            "torrent engine disabled at build time (JUMPUP_ENABLE_ENGINE=OFF)");
+    }
+
+    common::Result<void> resume_torrent(std::string_view) override {
+        return common::Result<void>::err(
+            ENOTSUP,
+            "torrent engine disabled at build time (JUMPUP_ENABLE_ENGINE=OFF)");
+    }
+
+    common::Result<void> remove_torrent(std::string_view, bool) override {
+        return common::Result<void>::err(
+            ENOTSUP,
+            "torrent engine disabled at build time (JUMPUP_ENABLE_ENGINE=OFF)");
+    }
+
+    common::Result<void> set_file_priority(
+        std::string_view,
+        int32_t,
+        int32_t) override {
+        return common::Result<void>::err(
+            ENOTSUP,
+            "torrent engine disabled at build time (JUMPUP_ENABLE_ENGINE=OFF)");
+    }
+};
+
+#if JUMPUP_HAS_ENGINE
+class EngineTorrentControlAdapter final : public ui::ITorrentControl {
+public:
+    explicit EngineTorrentControlAdapter(engine::TorrentEngine& engine) noexcept
+        : engine_(engine) {}
+
+    common::Result<ui::UiTorrentAddResult> add_torrent_base64(
+        std::string_view base64_torrent,
+        std::string_view save_dir) override {
+        auto res = engine_.add_torrent_base64(base64_torrent, save_dir);
+        if (!res) {
+            return common::Result<ui::UiTorrentAddResult>::err(res.error());
+        }
+        return common::Result<ui::UiTorrentAddResult>::ok(to_ui(res.value()));
+    }
+
+    common::Result<ui::UiTorrentAddResult> add_magnet(
+        std::string_view magnet_uri,
+        std::string_view save_dir) override {
+        auto res = engine_.add_magnet(magnet_uri, save_dir);
+        if (!res) {
+            return common::Result<ui::UiTorrentAddResult>::err(res.error());
+        }
+        return common::Result<ui::UiTorrentAddResult>::ok(to_ui(res.value()));
+    }
+
+    common::Result<void> pause_torrent(std::string_view id_or_infohash) override {
+        return engine_.pause_torrent(id_or_infohash);
+    }
+
+    common::Result<void> resume_torrent(std::string_view id_or_infohash) override {
+        return engine_.resume_torrent(id_or_infohash);
+    }
+
+    common::Result<void> remove_torrent(std::string_view id_or_infohash,
+                                        bool delete_files) override {
+        return engine_.remove_torrent(id_or_infohash, delete_files);
+    }
+
+    common::Result<void> set_file_priority(std::string_view id_or_infohash,
+                                           int32_t file_index,
+                                           int32_t priority) override {
+        return engine_.set_file_priority(id_or_infohash, file_index, priority);
+    }
+
+private:
+    static ui::UiTorrentAddResult to_ui(const engine::TorrentAddResult& r) {
+        ui::UiTorrentAddResult out{};
+        out.id = r.id;
+        out.infohash = r.infohash;
+        out.name = r.name;
+        out.save_dir = r.save_dir;
+        out.already_existed = r.already_existed;
+        return out;
+    }
+
+    engine::TorrentEngine& engine_;
+};
+#endif
+
+std::vector<platform::PlatformInterfaceInfo> extract_platform_infos(
+    const std::vector<net_discover::DiscoveredInterface>& discovered) {
+    std::vector<platform::PlatformInterfaceInfo> out;
+    out.reserve(discovered.size());
+    for (const auto& di : discovered) {
+        out.push_back(di.platform_info);
+    }
+    return out;
+}
+
+class DaemonRunner {
+public:
+    explicit DaemonRunner(DaemonRuntimeOptions opts = {})
+        : opts_(std::move(opts)) {}
+
+    ~DaemonRunner() { stop(); }
+
+    DaemonRunner(const DaemonRunner&) = delete;
+    DaemonRunner& operator=(const DaemonRunner&) = delete;
+
+    common::Result<void> start(
+        const config::JumpUpConfig& initial_cfg,
+        const std::vector<std::string>& config_warnings = {}) {
+        stop();
+
+        if (!is_valid_bind_ip(initial_cfg.ui.bind)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "ui.bind must be a valid IPv4 or IPv6 address");
+        }
+        auto cfg_mgr_res = config::ConfigManager::create_validated(initial_cfg);
+        if (!cfg_mgr_res) {
+            return common::Result<void>::err(cfg_mgr_res.error());
+        }
+        auto log_lvl = diag::parse_log_level(initial_cfg.general.log_level);
+        if (!log_lvl) {
+            return common::Result<void>::err(log_lvl.error());
+        }
+
+        cfg_mgr_ = std::move(cfg_mgr_res.value());
+        logger_ = std::make_unique<diag::Logger>();
+        logger_->set_level(log_lvl.value());
+        logger_->add_sink(std::make_shared<diag::ConsoleLogSink>(std::cerr));
+
+        if (!initial_cfg.general.log_dir.empty()) {
+            const auto log_path =
+                std::filesystem::path(initial_cfg.general.log_dir) /
+                "jumpup.log";
+            auto fsink = diag::RotatingFileLogSink::create(log_path);
+            if (fsink) {
+                logger_->add_sink(fsink.value());
+            } else {
+                logger_->warn("daemon",
+                              "Failed to open log file '" +
+                                  log_path.string() +
+                                  "': " + fsink.error().message);
+            }
+        }
+#if defined(__linux__)
+        if (auto jsink = diag::create_journal_sink(); jsink) {
+            logger_->add_sink(jsink.value());
+        }
+#endif
+
+        for (const auto& w : config_warnings) {
+            logger_->warn("config", w);
+        }
+
+        alerts_ = std::make_unique<diag::AlertRingBuffer>(256);
+
+        const auto caps = platform::platform_capabilities();
+#if defined(__linux__)
+        if (opts_.enable_platform_route_antileak && !caps.has_elevation) {
+            if (logger_) {
+                logger_->error(
+                    "daemon",
+                    "CAP_NET_ADMIN privilege required for PBR routing and "
+                    "antileak enforcement (Operation not permitted)");
+            }
+            stop();
+            return common::Result<void>::err(
+                EPERM,
+                "CAP_NET_ADMIN required for route and antileak enforcement "
+                "(Operation not permitted)");
+        }
+#endif
+        platform::PlatformOptions plat_opts{};
+        plat_opts.enable_route_controller = opts_.enable_platform_route_antileak;
+        plat_opts.enable_antileak_controller = opts_.enable_platform_route_antileak;
+        plat_opts.app_executable_path = opts_.executable_path;
+
+        auto plat_res = platform::create_platform_backend(plat_opts);
+        if (!plat_res) {
+            const auto err = plat_res.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+        backend_ = std::move(plat_res.value());
+
+#if defined(__linux__)
+        if (opts_.enable_platform_route_antileak) {
+            if (!backend_.route_controller || !backend_.antileak_controller) {
+                if (logger_) {
+                    logger_->error(
+                        "daemon",
+                        "Platform route or antileak controller unavailable "
+                        "(CAP_NET_ADMIN required; Operation not permitted)");
+                }
+                stop();
+                return common::Result<void>::err(
+                    EPERM,
+                    "Platform route/antileak controller unavailable "
+                    "(Operation not permitted)");
+            }
+            platform::AntileakPolicy init_anti{};
+            init_anti.strict_unmarked = initial_cfg.general.strict_unmarked;
+            init_anti.block_dns_leaks = initial_cfg.general.block_dns_leaks;
+            const auto anti_res =
+                backend_.antileak_controller->sync_antileak(init_anti);
+            if (!anti_res) {
+                const auto err = anti_res.error();
+                if (logger_) {
+                    logger_->error(
+                        "daemon",
+                        "Initial antileak sync failed (" + err.message +
+                            "); CAP_NET_ADMIN required (Operation not permitted)");
+                }
+                stop();
+                return common::Result<void>::err(err);
+            }
+        }
+#endif
+
+        net_discover_ = std::make_unique<net_discover::NetDiscover>(
+            std::move(backend_.discovery),
+            cfg_mgr_,
+            logger_.get(),
+            alerts_.get());
+
+        health_mon_ = std::make_unique<health_mon::HealthMonitor>(
+            std::shared_ptr<platform::IProbeTransport>(
+                std::move(backend_.probe_transport)),
+            cfg_mgr_,
+            logger_.get(),
+            alerts_.get());
+
+        bw_meter_ = std::make_unique<bw_meter::BwMeter>(
+            std::shared_ptr<platform::IBwCounters>(
+                std::move(backend_.bw_counters)),
+            cfg_mgr_,
+            logger_.get(),
+            alerts_.get());
+
+        peer_sched_ = std::make_unique<peer_sched::PeerScheduler>(
+            cfg_mgr_, logger_.get());
+        piece_sched_ = std::make_unique<piece_sched::PieceScheduler>(
+            piece_sched::PieceSchedulerConfig{}, logger_.get());
+
+#if JUMPUP_HAS_ENGINE
+        quarantine_proxy_ =
+            std::make_unique<engine::DelegatingQuarantineEnforcer>();
+        verifier_ = std::make_unique<verifier::Verifier>(
+            alerts_.get(), logger_.get(), quarantine_proxy_.get());
+#else
+        verifier_ = std::make_unique<verifier::Verifier>(
+            alerts_.get(), logger_.get(), nullptr);
+#endif
+
+        diag_collector_ = std::make_unique<diag::DiagnosticCollector>(
+            alerts_.get(),
+            backend_.route_controller.get(),
+            backend_.antileak_controller.get());
+
+        mptcp::MptcpOptions mptcp_opts{};
+        mptcp_opts.allow_unpriv_fallback = !caps.has_elevation;
+        mptcp_opts.on_fwmark_rules_changed = [this]() {
+#if JUMPUP_HAS_ENGINE
+            if (engine_) {
+                engine_->sync_wan_network_policy();
+            }
+#endif
+        };
+        mptcp_mgr_ = std::make_unique<mptcp::MptcpManager>(
+            cfg_mgr_,
+            net_discover_.get(),
+            health_mon_.get(),
+            logger_.get(),
+            alerts_.get(),
+            nullptr,
+            mptcp_opts);
+
+#if defined(__linux__)
+        steer_bridge_ = std::make_unique<steer::SteerPolicyBridge>();
+        steer_bridge_->set_allow_unpriv_fallback(!caps.has_elevation);
+        steer_bridge_->set_deny_when_no_eligible(true);
+#endif
+
+        auto nd_start = net_discover_->start();
+        if (!nd_start) {
+            const auto err = nd_start.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+        {
+            const auto initial_ifaces = net_discover_->snapshot();
+            const auto plat_ifaces = extract_platform_infos(initial_ifaces);
+            health_mon_->on_interfaces_updated(plat_ifaces);
+            bw_meter_->on_interfaces_updated(plat_ifaces);
+            peer_sched_->on_interfaces_updated(initial_ifaces);
+        }
+
+        nd_sub_id_ = net_discover_->subscribe(
+            [this](const net_discover::NetDiscoveryEvent& ev) {
+                const auto plat_ifaces = extract_platform_infos(ev.snapshot);
+                if (health_mon_) {
+                    health_mon_->on_interfaces_updated(plat_ifaces);
+                }
+                if (bw_meter_) {
+                    bw_meter_->on_interfaces_updated(plat_ifaces);
+                }
+                if (peer_sched_) {
+                    peer_sched_->on_interfaces_updated(ev.snapshot);
+                }
+            });
+
+        cfg_sub_id_ = cfg_mgr_->subscribe(
+            [this](const config::ConfigChangeEvent& ev) {
+                if (peer_sched_) {
+                    peer_sched_->on_config_updated(ev.config);
+                }
+                if (logger_) {
+                    if (const auto lvl =
+                            diag::parse_log_level(ev.config.general.log_level);
+                        lvl.has_value()) {
+                        logger_->set_level(lvl.value());
+                    }
+                }
+            });
+
+#if JUMPUP_HAS_ENGINE
+        {
+            engine::EngineDependencies edeps{};
+            edeps.config_mgr = cfg_mgr_;
+            edeps.net_discover = net_discover_.get();
+            edeps.health_mon = health_mon_.get();
+            edeps.bw_meter = bw_meter_.get();
+            edeps.peer_sched = peer_sched_.get();
+            edeps.piece_sched = piece_sched_.get();
+            edeps.verifier = verifier_.get();
+            edeps.alerts = alerts_.get();
+            edeps.logger = logger_.get();
+            edeps.route_ctrl = backend_.route_controller.get();
+            edeps.antileak_ctrl = backend_.antileak_controller.get();
+            edeps.socket_binder = backend_.socket_binder.get();
+            edeps.quarantine_proxy = quarantine_proxy_.get();
+#if defined(__linux__)
+            edeps.steer_bridge = steer_bridge_.get();
+#endif
+            edeps.active_mptcp_fwmark_provider =
+                [this]() -> std::optional<uint32_t> {
+                if (!mptcp_mgr_) {
+                    return std::nullopt;
+                }
+                if (const auto fw = mptcp_mgr_->active_fwmark(); fw.has_value()) {
+                    return fw;
+                }
+                if (cfg_mgr_) {
+                    const auto mcfg = cfg_mgr_->snapshot().mptcp;
+                    if (mcfg.enabled && !mcfg.vps_host.empty() &&
+                        mcfg.vps_port != 0u && mcfg.fwmark != 0u &&
+                        mptcp_mgr_->mptcp_status().supported) {
+                        return mcfg.fwmark;
+                    }
+                }
+                return std::nullopt;
+            };
+            edeps.active_mptcp_relay_port_provider =
+                [this]() -> std::optional<uint16_t> {
+                if (!mptcp_mgr_ || !mptcp_mgr_->tunnel_active()) {
+                    return std::nullopt;
+                }
+                const uint16_t port = mptcp_mgr_->local_relay_port();
+                return port != 0u ? std::optional<uint16_t>(port)
+                                  : std::nullopt;
+            };
+            edeps.on_mptcp_redirect_register =
+                [this](uint64_t sockfd_key,
+                       uint16_t client_port,
+                       std::string orig_ip,
+                       uint16_t orig_port) {
+                    if (mptcp_mgr_) {
+                        mptcp_mgr_->register_redirect(
+                            sockfd_key, client_port, std::move(orig_ip), orig_port);
+                    }
+                };
+            edeps.on_mptcp_redirect_close = [this](uint64_t sockfd_key) {
+                if (mptcp_mgr_) {
+                    mptcp_mgr_->unregister_redirect(sockfd_key);
+                }
+            };
+
+            engine::EngineOptions eopts{};
+            engine_ = std::make_unique<engine::TorrentEngine>(edeps, eopts);
+        }
+
+        recovery_mgr_ = std::make_unique<recovery_mgr::RecoveryManager>(
+            engine_.get(),
+            cfg_mgr_,
+            health_mon_.get(),
+            net_discover_.get(),
+            logger_.get(),
+            alerts_.get());
+#else
+        recovery_mgr_ = std::make_unique<recovery_mgr::RecoveryManager>(
+            nullptr,
+            cfg_mgr_,
+            health_mon_.get(),
+            net_discover_.get(),
+            logger_.get(),
+            alerts_.get());
+#endif
+
+        peer_sched_->set_warmup_factor_provider(
+            [this](std::string_view ifname,
+                   std::chrono::steady_clock::time_point now) {
+                return recovery_mgr_
+                           ? recovery_mgr_->warmup_weight_factor(ifname, now)
+                           : std::optional<double>{};
+            });
+
+        recovery_mgr_->start();
+
+        auto mptcp_start = mptcp_mgr_->start();
+        if (!mptcp_start) {
+            const auto err = mptcp_start.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+
+#if JUMPUP_HAS_ENGINE
+#if defined(__linux__)
+        if (steer_bridge_) {
+            if (!steer_bridge_->install_in_process()) {
+                if (logger_) {
+                    logger_->error("steer",
+                                   "Failed to install in-process steering hook");
+                }
+                stop();
+                return common::Result<void>::err(
+                    ENOSYS, "failed to install in-process steering hook");
+            }
+        }
+#endif
+        const auto eng_start = engine_->start();
+        if (!eng_start) {
+            const auto err = eng_start.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+        torrent_ctrl_ = std::make_unique<EngineTorrentControlAdapter>(*engine_);
+#else
+        torrent_ctrl_ = std::make_unique<EngineDisabledTorrentControl>();
+#endif
+
+        auto hm_start = health_mon_->start();
+        if (!hm_start) {
+            const auto err = hm_start.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+        peer_sched_->on_health_updated(health_mon_->snapshot());
+        hm_sub_id_ = health_mon_->subscribe_detailed(
+            [this](const health_mon::HealthTransitionEvent& ev) {
+                if (peer_sched_ && health_mon_) {
+                    peer_sched_->on_health_updated(health_mon_->snapshot());
+                    peer_sched_->on_health_transition(ev);
+                }
+            });
+
+        auto bw_start = bw_meter_->start();
+        if (!bw_start) {
+            const auto err = bw_start.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+
+        last_mptcp_active_ = mptcp_mgr_ ? mptcp_mgr_->tunnel_active() : false;
+        last_mptcp_fwmark_ =
+            mptcp_mgr_ ? mptcp_mgr_->active_fwmark() : std::optional<uint32_t>{};
+
+        stats::StatsDependencies sdeps{};
+        sdeps.config_mgr = cfg_mgr_;
+        sdeps.net_discover = net_discover_.get();
+        sdeps.health_mon = health_mon_.get();
+        sdeps.bw_meter = bw_meter_.get();
+        sdeps.peer_sched = peer_sched_.get();
+        sdeps.piece_sched = piece_sched_.get();
+        sdeps.recovery_mgr = recovery_mgr_.get();
+        sdeps.verifier = verifier_.get();
+        sdeps.alerts = alerts_.get();
+        sdeps.diag_collector = diag_collector_.get();
+#if JUMPUP_HAS_ENGINE
+        sdeps.engine_provider = engine_.get();
+#endif
+        sdeps.mptcp_provider = mptcp_mgr_.get();
+
+        stats_ = std::make_unique<stats::StatsAggregator>(std::move(sdeps));
+        stats_->tick();
+
+        stats::TelemetryStreamOptions ts_opts{};
+        ts_opts.tick_aggregator = true;
+        ts_opts.push_interval = opts_.ui_ws_push_interval;
+        telemetry_stream_ =
+            std::make_unique<stats::TelemetryStream>(*stats_, ts_opts);
+        const auto ts_start = telemetry_stream_->start();
+        if (!ts_start) {
+            const auto err = ts_start.error();
+            stop();
+            return common::Result<void>::err(err);
+        }
+
+        ui::UiDependencies udeps{};
+        udeps.config_mgr = cfg_mgr_;
+        udeps.stats = stats_.get();
+        udeps.telemetry_stream = telemetry_stream_.get();
+        udeps.torrent_ctrl = torrent_ctrl_.get();
+        udeps.logger = logger_.get();
+        udeps.on_policy_changed = [this]() {
+#if JUMPUP_HAS_ENGINE
+            if (engine_) {
+                engine_->sync_wan_network_policy();
+            }
+#endif
+            if (mptcp_mgr_) {
+                mptcp_mgr_->sync_now();
+            }
+            if (stats_) {
+                stats_->tick();
+            }
+            if (telemetry_stream_) {
+                telemetry_stream_->notify_now();
+            }
+        };
+        udeps.on_mptcp_changed = [this](const config::MptcpConfig& next_mptcp) {
+            if (mptcp_mgr_) {
+                mptcp_mgr_->on_config_changed(next_mptcp);
+            }
+#if JUMPUP_HAS_ENGINE
+            if (engine_) {
+                engine_->sync_wan_network_policy();
+            }
+#endif
+            if (stats_) {
+                stats_->tick();
+            }
+            if (telemetry_stream_) {
+                telemetry_stream_->notify_now();
+            }
+        };
+
+        ui::UiServerOptions uopts{};
+        uopts.bind = initial_cfg.ui.bind;
+        uopts.port = initial_cfg.ui.port;
+        uopts.ws_push_interval = opts_.ui_ws_push_interval;
+
+        ui_server_ =
+            std::make_unique<ui::UiServer>(std::move(udeps), std::move(uopts));
+        const auto ui_start = ui_server_->start();
+        if (!ui_start) {
+            const auto err = ui_start.error();
+            if (logger_) {
+                logger_->error("ui",
+                               "Failed to start UI server on " +
+                                   initial_cfg.ui.bind + ":" +
+                                   std::to_string(initial_cfg.ui.port) + ": " +
+                                   err.message);
+            }
+            stop();
+            return common::Result<void>::err(err);
+        }
+
+        if (logger_) {
+            logger_->info("daemon",
+                          "JumpUp daemon started (ui=" +
+                              ui_server_->base_url() + ")");
+        }
+        return common::Result<void>::ok();
+    }
+
+    void tick_once() {
+        const auto now = std::chrono::steady_clock::now();
+        if (bw_meter_) {
+            const auto bw_snap = bw_meter_->snapshot();
+            if (peer_sched_) {
+                peer_sched_->on_bandwidth_updated(bw_snap);
+            }
+            if (recovery_mgr_) {
+                recovery_mgr_->on_bandwidth_snapshot(bw_snap, now);
+            }
+        }
+        if (peer_sched_) {
+            peer_sched_->tick(now);
+        }
+        if (mptcp_mgr_) {
+            mptcp_mgr_->tick();
+            const bool cur_active = mptcp_mgr_->tunnel_active();
+            const std::optional<uint32_t> cur_fwmark =
+                mptcp_mgr_->active_fwmark();
+            if (cur_active != last_mptcp_active_ ||
+                cur_fwmark != last_mptcp_fwmark_) {
+                last_mptcp_active_ = cur_active;
+                last_mptcp_fwmark_ = cur_fwmark;
+#if JUMPUP_HAS_ENGINE
+                if (engine_) {
+                    engine_->sync_wan_network_policy();
+                }
+#endif
+            }
+        }
+    }
+
+    void run_loop(std::atomic<bool>& stop_requested) {
+        const auto interval = std::max(
+            std::chrono::milliseconds(50), opts_.loop_interval);
+        constexpr auto kSlice = std::chrono::milliseconds(50);
+
+        while (!stop_requested.load(std::memory_order_acquire)) {
+            tick_once();
+            auto waited = std::chrono::milliseconds(0);
+            while (waited < interval &&
+                   !stop_requested.load(std::memory_order_acquire)) {
+                const auto step = std::min(kSlice, interval - waited);
+                std::this_thread::sleep_for(step);
+                waited += step;
+            }
+        }
+    }
+
+    void stop() noexcept {
+        if (ui_server_) {
+            ui_server_->stop();
+            ui_server_.reset();
+        }
+        if (telemetry_stream_) {
+            telemetry_stream_->stop();
+            telemetry_stream_.reset();
+        }
+        torrent_ctrl_.reset();
+
+#if JUMPUP_HAS_ENGINE
+        if (quarantine_proxy_) {
+            quarantine_proxy_->bind(nullptr);
+        }
+        if (engine_) {
+            engine_->stop();
+            engine_.reset();
+        }
+        quarantine_proxy_.reset();
+#endif
+
+#if defined(__linux__)
+        if (steer_bridge_) {
+            steer_bridge_->uninstall_in_process();
+            steer_bridge_->clear_resolver();
+            steer_bridge_.reset();
+        }
+#endif
+
+        if (mptcp_mgr_) {
+            mptcp_mgr_->stop();
+            mptcp_mgr_.reset();
+        }
+
+        if (opts_.enable_platform_route_antileak) {
+            if (backend_.antileak_controller) {
+                (void)backend_.antileak_controller->teardown();
+            }
+            if (backend_.route_controller) {
+                (void)backend_.route_controller->teardown();
+            }
+        }
+
+        if (recovery_mgr_) {
+            recovery_mgr_->stop();
+            recovery_mgr_.reset();
+        }
+
+        if (cfg_mgr_ && cfg_sub_id_ != 0u) {
+            cfg_mgr_->unsubscribe(cfg_sub_id_);
+            cfg_sub_id_ = 0;
+        }
+        if (health_mon_ && hm_sub_id_ != 0u) {
+            health_mon_->unsubscribe(hm_sub_id_);
+            hm_sub_id_ = 0;
+        }
+        if (net_discover_ && nd_sub_id_ != 0u) {
+            net_discover_->unsubscribe(nd_sub_id_);
+            nd_sub_id_ = 0;
+        }
+
+        if (bw_meter_) {
+            bw_meter_->stop();
+            bw_meter_.reset();
+        }
+        if (health_mon_) {
+            health_mon_->stop();
+            health_mon_.reset();
+        }
+        if (net_discover_) {
+            net_discover_->stop();
+            net_discover_.reset();
+        }
+
+        stats_.reset();
+        diag_collector_.reset();
+        verifier_.reset();
+        piece_sched_.reset();
+        peer_sched_.reset();
+        backend_ = platform::PlatformBackend{};
+        alerts_.reset();
+        logger_.reset();
+        cfg_mgr_.reset();
+        last_mptcp_active_ = false;
+        last_mptcp_fwmark_.reset();
+    }
+
+    [[nodiscard]] uint16_t actual_ui_port() const noexcept {
+        return ui_server_ ? ui_server_->actual_port() : 0u;
+    }
+
+    [[nodiscard]] std::string ui_base_url() const {
+        return ui_server_ ? ui_server_->base_url() : std::string{};
+    }
+
+private:
+    DaemonRuntimeOptions opts_;
+    std::shared_ptr<config::ConfigManager> cfg_mgr_{};
+    std::unique_ptr<diag::Logger> logger_{};
+    std::unique_ptr<diag::AlertRingBuffer> alerts_{};
+    platform::PlatformBackend backend_{};
+    std::unique_ptr<net_discover::NetDiscover> net_discover_{};
+    std::unique_ptr<health_mon::HealthMonitor> health_mon_{};
+    std::unique_ptr<bw_meter::BwMeter> bw_meter_{};
+    std::unique_ptr<peer_sched::PeerScheduler> peer_sched_{};
+    std::unique_ptr<piece_sched::PieceScheduler> piece_sched_{};
+    std::unique_ptr<verifier::Verifier> verifier_{};
+#if JUMPUP_HAS_ENGINE
+    std::unique_ptr<engine::DelegatingQuarantineEnforcer> quarantine_proxy_{};
+    std::unique_ptr<engine::TorrentEngine> engine_{};
+#endif
+    std::unique_ptr<recovery_mgr::RecoveryManager> recovery_mgr_{};
+    std::unique_ptr<diag::DiagnosticCollector> diag_collector_{};
+    std::unique_ptr<mptcp::MptcpManager> mptcp_mgr_{};
+#if defined(__linux__)
+    std::unique_ptr<steer::SteerPolicyBridge> steer_bridge_{};
+#endif
+    std::unique_ptr<ui::ITorrentControl> torrent_ctrl_{};
+    std::unique_ptr<stats::StatsAggregator> stats_{};
+    std::unique_ptr<stats::TelemetryStream> telemetry_stream_{};
+    std::unique_ptr<ui::UiServer> ui_server_{};
+
+    net_discover::INetDiscoveryService::SubscriptionId nd_sub_id_ = 0;
+    health_mon::IHealthMonitor::SubscriptionId hm_sub_id_ = 0;
+    config::ConfigManager::SubscriptionId cfg_sub_id_ = 0;
+    bool last_mptcp_active_ = false;
+    std::optional<uint32_t> last_mptcp_fwmark_{};
+};
+
+}  // namespace jumpup::app
+
+#if !defined(JUMPUP_DAEMON_UNIT_TEST)
+namespace {
+
+std::atomic<bool> g_stop_requested{false};
+
+#if defined(_WIN32)
+BOOL WINAPI win_console_ctrl_handler(DWORD ctrl_type) {
+    switch (ctrl_type) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+        case CTRL_CLOSE_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+            g_stop_requested.store(true, std::memory_order_release);
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+#else
+void posix_signal_handler(int) {
+    g_stop_requested.store(true, std::memory_order_release);
+}
+#endif
+
+void install_signal_handlers() {
+#if defined(_WIN32)
+    (void)::SetConsoleCtrlHandler(win_console_ctrl_handler, TRUE);
+#else
+    struct sigaction sa {};
+    sa.sa_handler = posix_signal_handler;
+    ::sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    (void)::sigaction(SIGINT, &sa, nullptr);
+    (void)::sigaction(SIGTERM, &sa, nullptr);
+    struct sigaction ign {};
+    ign.sa_handler = SIG_IGN;
+    ::sigemptyset(&ign.sa_mask);
+    (void)::sigaction(SIGPIPE, &ign, nullptr);
+#endif
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    auto cli_res = jumpup::app::parse_cli_args(argc, argv);
+    if (!cli_res) {
+        std::cerr << "jumpup: " << cli_res.error().message << "\n";
+        return 1;
+    }
+    if (cli_res.value().exit_early) {
+        std::cout << cli_res.value().stdout_text;
+        return cli_res.value().exit_code;
+    }
+
+    std::vector<std::string> config_warnings;
+    auto cfg_res = jumpup::app::load_and_validate_daemon_config(
+        cli_res.value().options, &config_warnings);
+    if (!cfg_res) {
+        std::cerr << "jumpup: configuration error: "
+                  << cfg_res.error().message << "\n";
+        return 1;
+    }
+
+    install_signal_handlers();
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
+        rt_opts.executable_path = argv[0];
+    }
+
+    jumpup::app::DaemonRunner runner(std::move(rt_opts));
+    const auto start_res = runner.start(cfg_res.value(), config_warnings);
+    if (!start_res) {
+        std::cerr << "jumpup: startup failed: "
+                  << start_res.error().message << "\n";
+        return 1;
+    }
+
+    runner.run_loop(g_stop_requested);
+    runner.stop();
+    return 0;
+}
+#endif

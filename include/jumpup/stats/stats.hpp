@@ -135,6 +135,50 @@ struct TorrentTelemetrySnapshot {
     bool operator==(const TorrentTelemetrySnapshot&) const = default;
 };
 
+struct TorrentTrackerSnapshot {
+    std::string url{};
+    int32_t tier = 0;
+    std::string status{};
+    uint32_t peers = 0;
+    int64_t next_announce_sec = -1;
+    std::string message{};
+
+    bool operator==(const TorrentTrackerSnapshot&) const = default;
+};
+
+struct TorrentPeerSnapshot {
+    std::string remote_endpoint{};
+    std::string local_endpoint{};
+    std::string wan_ifname{};
+    std::string client{};
+    std::string proto{};  // "tcp" or "utp"
+    std::string flags{};
+    double dl_rate = 0.0;
+    double ul_rate = 0.0;
+    double progress = 0.0;
+
+    bool operator==(const TorrentPeerSnapshot&) const = default;
+};
+
+struct TorrentFileSnapshot {
+    int32_t index = 0;
+    std::string path{};
+    uint64_t size_bytes = 0;
+    double progress = 0.0;
+    int32_t priority = 1;  // 0=skip, 1=normal, 4=high, 7=max
+
+    bool operator==(const TorrentFileSnapshot&) const = default;
+};
+
+struct TorrentDetailsSnapshot {
+    TorrentTelemetrySnapshot summary{};
+    std::vector<TorrentTrackerSnapshot> trackers{};
+    std::vector<TorrentPeerSnapshot> peers{};
+    std::vector<TorrentFileSnapshot> files{};
+
+    bool operator==(const TorrentDetailsSnapshot&) const = default;
+};
+
 struct DiagnosticsTelemetrySnapshot {
     diag::DiagnosticSnapshot system{};
     std::string libtorrent_version = "disabled";
@@ -167,6 +211,12 @@ public:
     [[nodiscard]] virtual std::vector<diag::SocketDiagEntry>
     active_peer_sockets() const {
         return {};
+    }
+
+    [[nodiscard]] virtual std::optional<TorrentDetailsSnapshot>
+    torrent_details(std::string_view id_or_infohash) const {
+        (void)id_or_infohash;
+        return std::nullopt;
     }
 };
 
@@ -221,6 +271,8 @@ public:
         std::string_view ifname_or_native_id) const;
     [[nodiscard]] std::vector<TorrentTelemetrySnapshot> torrents_snapshot() const;
     [[nodiscard]] std::optional<TorrentTelemetrySnapshot> torrent_snapshot(
+        std::string_view id_or_infohash) const;
+    [[nodiscard]] std::optional<TorrentDetailsSnapshot> torrent_details(
         std::string_view id_or_infohash) const;
     [[nodiscard]] std::vector<diag::AlertEntry> alerts_snapshot(
         std::size_t limit = 0) const;

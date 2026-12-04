@@ -461,8 +461,7 @@ struct TelemetryStream::Impl {
         // Seed initial serialized snapshot.
         {
             const SystemSnapshot snap = aggregator.snapshot();
-            const std::string json =
-                dump_json(to_json(snap, options.preview_mode));
+            const std::string json = dump_json(to_json(snap));
             std::lock_guard<std::mutex> slock(snapshot_mutex);
             latest_json = json;
             latest_sequence = snap.sequence;
@@ -1375,7 +1374,7 @@ private:
             aggregator.tick();
         }
         const SystemSnapshot snap = aggregator.snapshot();
-        std::string payload = dump_json(to_json(snap, options.preview_mode));
+        std::string payload = dump_json(to_json(snap));
         {
             std::lock_guard<std::mutex> lock(snapshot_mutex);
             latest_json = payload;

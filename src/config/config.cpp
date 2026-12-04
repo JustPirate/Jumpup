@@ -446,6 +446,42 @@ common::Result<void> parse_general_section(
             const auto r = read_bool(v, "general.block_dns_leaks");
             if (!r) return common::Result<void>::err(r.error());
             out.block_dns_leaks = r.value();
+        } else if (key == "max_download_rate_bps") {
+            const auto r = read_i64(v, "general.max_download_rate_bps");
+            if (!r) return common::Result<void>::err(r.error());
+            out.max_download_rate_bps = r.value();
+        } else if (key == "max_upload_rate_bps") {
+            const auto r = read_i64(v, "general.max_upload_rate_bps");
+            if (!r) return common::Result<void>::err(r.error());
+            out.max_upload_rate_bps = r.value();
+        } else if (key == "max_connections") {
+            const auto r = read_i64(v, "general.max_connections");
+            if (!r) return common::Result<void>::err(r.error());
+            if (r.value() < std::numeric_limits<int32_t>::min() ||
+                r.value() > std::numeric_limits<int32_t>::max()) {
+                return common::Result<void>::err(
+                    EINVAL,
+                    "integer out of int32 range for 'general.max_connections'");
+            }
+            out.max_connections = static_cast<int32_t>(r.value());
+        } else if (key == "max_connections_per_torrent") {
+            const auto r = read_i64(v, "general.max_connections_per_torrent");
+            if (!r) return common::Result<void>::err(r.error());
+            if (r.value() < std::numeric_limits<int32_t>::min() ||
+                r.value() > std::numeric_limits<int32_t>::max()) {
+                return common::Result<void>::err(
+                    EINVAL,
+                    "integer out of int32 range for 'general.max_connections_per_torrent'");
+            }
+            out.max_connections_per_torrent = static_cast<int32_t>(r.value());
+        } else if (key == "enable_pex") {
+            const auto r = read_bool(v, "general.enable_pex");
+            if (!r) return common::Result<void>::err(r.error());
+            out.enable_pex = r.value();
+        } else if (key == "enable_lsd") {
+            const auto r = read_bool(v, "general.enable_lsd");
+            if (!r) return common::Result<void>::err(r.error());
+            out.enable_lsd = r.value();
         } else {
             add_warning(warnings,
                         "unknown key in [general]: " + std::string(key));
@@ -809,6 +845,22 @@ common::Result<void> validate_config(const JumpUpConfig& cfg) {
                 "general.dht_bootstrap_nodes entry is invalid: '" + node + "'");
         }
     }
+    if (cfg.general.max_download_rate_bps < 0) {
+        return common::Result<void>::err(
+            EINVAL, "general.max_download_rate_bps must be >= 0");
+    }
+    if (cfg.general.max_upload_rate_bps < 0) {
+        return common::Result<void>::err(
+            EINVAL, "general.max_upload_rate_bps must be >= 0");
+    }
+    if (cfg.general.max_connections < 0) {
+        return common::Result<void>::err(
+            EINVAL, "general.max_connections must be >= 0");
+    }
+    if (cfg.general.max_connections_per_torrent < 0) {
+        return common::Result<void>::err(
+            EINVAL, "general.max_connections_per_torrent must be >= 0");
+    }
     if (cfg.ui.bind.empty() || is_whitespace_only(cfg.ui.bind)) {
         return common::Result<void>::err(EINVAL,
                                          "ui.bind must not be empty");
@@ -1035,6 +1087,14 @@ common::Result<std::string> serialize_toml(const JumpUpConfig& cfg) {
     general.insert("dht_bootstrap_nodes", std::move(dht_nodes));
     general.insert("strict_unmarked", cfg.general.strict_unmarked);
     general.insert("block_dns_leaks", cfg.general.block_dns_leaks);
+    general.insert("max_download_rate_bps", cfg.general.max_download_rate_bps);
+    general.insert("max_upload_rate_bps", cfg.general.max_upload_rate_bps);
+    general.insert("max_connections",
+                   static_cast<int64_t>(cfg.general.max_connections));
+    general.insert("max_connections_per_torrent",
+                   static_cast<int64_t>(cfg.general.max_connections_per_torrent));
+    general.insert("enable_pex", cfg.general.enable_pex);
+    general.insert("enable_lsd", cfg.general.enable_lsd);
     root.insert("general", std::move(general));
 
     toml::table ui;

@@ -725,6 +725,82 @@ std::optional<TorrentTelemetrySnapshot> StatsAggregator::torrent_snapshot(
     return std::nullopt;
 }
 
+std::optional<TorrentDetailsSnapshot> StatsAggregator::torrent_details(
+    std::string_view id_or_infohash) const {
+    IEngineStatsProvider* engine_provider = nullptr;
+    verifier::Verifier* verifier = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(providers_mutex_);
+        engine_provider = deps_.engine_provider;
+        verifier = deps_.verifier;
+    }
+
+    if (engine_provider == nullptr) {
+        return std::nullopt;
+    }
+
+    auto details = engine_provider->torrent_details(id_or_infohash);
+    if (!details.has_value()) {
+        return std::nullopt;
+    }
+
+    auto& t = details->summary;
+    if (t.infohash.empty()) {
+        t.infohash = t.id;
+    }
+    if (t.id.empty()) {
+        t.id = t.infohash;
+    }
+
+    if (verifier != nullptr) {
+        std::optional<verifier::TorrentVerifyStatus> vst;
+        if (!t.id.empty()) {
+            vst = verifier->torrent_status(t.id);
+        }
+        if (!vst.has_value() && !t.infohash.empty() && t.infohash != t.id) {
+            vst = verifier->torrent_status(t.infohash);
+        }
+        if (vst.has_value()) {
+            t.verified_bytes = std::max(t.verified_bytes, vst->verified_bytes);
+            t.hash_fail_count =
+                std::max(t.hash_fail_count, vst->hash_fail_count);
+            if (t.total_bytes == 0u) {
+                t.total_bytes = vst->total_payload_bytes;
+            }
+            if (t.name.empty()) {
+                t.name = vst->name;
+            }
+        }
+    }
+
+    t.progress = sanitize_unit_interval(t.progress);
+    t.dl_rate = sanitize_non_negative(t.dl_rate);
+    t.ul_rate = sanitize_non_negative(t.ul_rate);
+    if (t.active_peers == 0u) {
+        if (!t.peers_by_wan.empty()) {
+            uint32_t sum_peers = 0;
+            for (const auto& [wan, cnt] : t.peers_by_wan) {
+                (void)wan;
+                sum_peers += cnt;
+            }
+            t.active_peers = sum_peers;
+        } else {
+            t.active_peers = static_cast<uint32_t>(details->peers.size());
+        }
+    }
+
+    for (auto& p : details->peers) {
+        p.dl_rate = sanitize_non_negative(p.dl_rate);
+        p.ul_rate = sanitize_non_negative(p.ul_rate);
+        p.progress = sanitize_unit_interval(p.progress);
+    }
+    for (auto& f : details->files) {
+        f.progress = sanitize_unit_interval(f.progress);
+    }
+
+    return details;
+}
+
 std::vector<diag::AlertEntry> StatsAggregator::alerts_snapshot(
     std::size_t limit) const {
     diag::AlertRingBuffer* alerts_ptr = nullptr;

@@ -3,6 +3,7 @@
 #include "win_common.hpp"
 #include "win_internal.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <deque>

@@ -153,6 +153,7 @@ struct WanRouteSpec {
     std::optional<uint32_t> priority{};
     std::optional<uint32_t> metric{};
     std::optional<uint32_t> uid{};
+    std::vector<uint32_t> preserve_fwmarks{};
 
     bool operator==(const WanRouteSpec&) const = default;
 };
@@ -190,6 +191,7 @@ struct AntileakPolicy {
     std::optional<uint32_t> uid{};      // Linux nftables / macOS pf uid scope
     bool strict_unmarked = false;
     bool block_dns_leaks = true;
+    std::vector<AllowedWanBinding> extra_bindings{};
 
     bool operator==(const AntileakPolicy&) const = default;
 };

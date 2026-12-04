@@ -15,7 +15,6 @@ namespace jumpup::stats {
 struct TelemetryStreamOptions {
     std::chrono::milliseconds push_interval{1000};
     bool tick_aggregator = true;
-    bool preview_mode = false;
 
     bool enable_ws_server = false;
     std::string ws_bind = "127.0.0.1";

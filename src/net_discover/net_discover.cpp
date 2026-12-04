@@ -3,8 +3,10 @@
 #include "jumpup/platform/platform.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -56,6 +58,231 @@ bool addresses_changed(const platform::PlatformInterfaceInfo& a,
 bool routes_changed(const platform::PlatformInterfaceInfo& a,
                     const platform::PlatformInterfaceInfo& b) {
     return a.gateway_v4 != b.gateway_v4 || a.gateway_v6 != b.gateway_v6;
+}
+
+std::optional<std::array<uint8_t, 4>> parse_ipv4_bytes(std::string_view sv) {
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+    std::array<uint8_t, 4> out{};
+    std::size_t octet_idx = 0;
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+        if (octet_idx >= 4u) {
+            return std::nullopt;
+        }
+        const std::size_t dot = sv.find('.', pos);
+        const std::string_view seg =
+            (dot == std::string_view::npos) ? sv.substr(pos)
+                                            : sv.substr(pos, dot - pos);
+        if (seg.empty() || seg.size() > 3u) {
+            return std::nullopt;
+        }
+        uint32_t val = 0;
+        for (const char ch : seg) {
+            if (ch < '0' || ch > '9') {
+                return std::nullopt;
+            }
+            val = val * 10u + static_cast<uint32_t>(ch - '0');
+        }
+        if (val > 255u) {
+            return std::nullopt;
+        }
+        out[octet_idx++] = static_cast<uint8_t>(val);
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        pos = dot + 1u;
+        if (pos == sv.size()) {
+            return std::nullopt;
+        }
+    }
+    if (octet_idx != 4u) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+bool parse_ipv6_hextet(std::string_view seg, uint16_t& out) {
+    if (seg.empty() || seg.size() > 4u) {
+        return false;
+    }
+    uint32_t val = 0;
+    for (const char ch : seg) {
+        uint32_t digit = 0;
+        if (ch >= '0' && ch <= '9') {
+            digit = static_cast<uint32_t>(ch - '0');
+        } else if (ch >= 'a' && ch <= 'f') {
+            digit = 10u + static_cast<uint32_t>(ch - 'a');
+        } else if (ch >= 'A' && ch <= 'F') {
+            digit = 10u + static_cast<uint32_t>(ch - 'A');
+        } else {
+            return false;
+        }
+        val = (val << 4u) | digit;
+    }
+    out = static_cast<uint16_t>(val);
+    return true;
+}
+
+bool parse_ipv6_side(std::string_view sv,
+                     bool allow_ipv4_tail,
+                     std::vector<uint16_t>& groups) {
+    groups.clear();
+    if (sv.empty()) {
+        return true;
+    }
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+        const std::size_t colon = sv.find(':', pos);
+        const std::string_view seg =
+            (colon == std::string_view::npos) ? sv.substr(pos)
+                                              : sv.substr(pos, colon - pos);
+        if (seg.empty()) {
+            return false;
+        }
+        if (seg.find('.') != std::string_view::npos) {
+            if (!allow_ipv4_tail || colon != std::string_view::npos) {
+                return false;
+            }
+            const auto v4 = parse_ipv4_bytes(seg);
+            if (!v4.has_value()) {
+                return false;
+            }
+            groups.push_back(static_cast<uint16_t>(
+                (static_cast<uint16_t>((*v4)[0]) << 8u) | (*v4)[1]));
+            groups.push_back(static_cast<uint16_t>(
+                (static_cast<uint16_t>((*v4)[2]) << 8u) | (*v4)[3]));
+            break;
+        }
+        uint16_t h = 0;
+        if (!parse_ipv6_hextet(seg, h)) {
+            return false;
+        }
+        groups.push_back(h);
+        if (colon == std::string_view::npos) {
+            break;
+        }
+        pos = colon + 1u;
+        if (pos == sv.size()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::array<uint8_t, 16>> parse_ipv6_bytes(std::string_view sv) {
+    if (const auto pct = sv.find('%'); pct != std::string_view::npos) {
+        if (pct + 1u >= sv.size()) {
+            return std::nullopt;
+        }
+        sv = sv.substr(0, pct);
+    }
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+
+    const std::size_t dbl = sv.find("::");
+    std::vector<uint16_t> left;
+    std::vector<uint16_t> right;
+
+    if (dbl == std::string_view::npos) {
+        if (sv.front() == ':' || sv.back() == ':') {
+            return std::nullopt;
+        }
+        if (!parse_ipv6_side(sv, true, left) || left.size() != 8u) {
+            return std::nullopt;
+        }
+    } else {
+        if (sv.find("::", dbl + 2u) != std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::string_view left_sv = sv.substr(0, dbl);
+        const std::string_view right_sv = sv.substr(dbl + 2u);
+        if ((!left_sv.empty() &&
+             (left_sv.front() == ':' || left_sv.back() == ':')) ||
+            (!right_sv.empty() &&
+             (right_sv.front() == ':' || right_sv.back() == ':'))) {
+            return std::nullopt;
+        }
+        const bool allow_v4_left = right_sv.empty();
+        if (!parse_ipv6_side(left_sv, allow_v4_left, left) ||
+            !parse_ipv6_side(right_sv, true, right)) {
+            return std::nullopt;
+        }
+        if (left.size() + right.size() >= 8u) {
+            return std::nullopt;
+        }
+    }
+
+    std::array<uint8_t, 16> out{};
+    const std::size_t zero_count = 8u - (left.size() + right.size());
+    std::size_t idx = 0;
+    for (const uint16_t h : left) {
+        out[idx++] = static_cast<uint8_t>((h >> 8u) & 0xFFu);
+        out[idx++] = static_cast<uint8_t>(h & 0xFFu);
+    }
+    idx += zero_count * 2u;
+    for (const uint16_t h : right) {
+        out[idx++] = static_cast<uint8_t>((h >> 8u) & 0xFFu);
+        out[idx++] = static_cast<uint8_t>(h & 0xFFu);
+    }
+    return out;
+}
+
+template <std::size_t N>
+bool same_subnet_bytes(const std::array<uint8_t, N>& a,
+                       const std::array<uint8_t, N>& b,
+                       uint8_t prefix_len) noexcept {
+    const std::size_t max_bits = N * 8u;
+    if (prefix_len > max_bits) {
+        return false;
+    }
+    const std::size_t full_bytes = prefix_len / 8u;
+    const std::size_t rem_bits = prefix_len % 8u;
+    for (std::size_t i = 0; i < full_bytes; ++i) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    if (rem_bits != 0u) {
+        const uint8_t mask = static_cast<uint8_t>(0xFFu << (8u - rem_bits));
+        if ((a[full_bytes] & mask) != (b[full_bytes] & mask)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_ipv6_unspecified(const std::array<uint8_t, 16>& b) noexcept {
+    for (const uint8_t byte : b) {
+        if (byte != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_ipv6_loopback(const std::array<uint8_t, 16>& b) noexcept {
+    for (std::size_t i = 0; i < 15u; ++i) {
+        if (b[i] != 0u) {
+            return false;
+        }
+    }
+    return b[15] == 1u;
+}
+
+bool is_ipv6_multicast(const std::array<uint8_t, 16>& b) noexcept {
+    return b[0] == 0xFFu;
+}
+
+bool is_ipv6_link_local(const std::array<uint8_t, 16>& b) noexcept {
+    return b[0] == 0xFEu && (b[1] & 0xC0u) == 0x80u;
+}
+
+bool is_ipv6_non_link_local_unicast(const std::array<uint8_t, 16>& b) noexcept {
+    return !is_ipv6_unspecified(b) && !is_ipv6_loopback(b) &&
+           !is_ipv6_multicast(b) && !is_ipv6_link_local(b);
 }
 
 #if defined(__linux__)
@@ -298,6 +525,10 @@ void NetDiscover::stop() {
     }
 
     running_ = false;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        cached_gateways_.clear();
+    }
     if (logger_) {
         logger_->info("net_discover", "Interface discovery stopped");
     }
@@ -438,13 +669,17 @@ void NetDiscover::handle_platform_event(
     } else if (ev.info.has_value()) {
         std::lock_guard<std::mutex> lock(state_mutex_);
         const auto now = std::chrono::steady_clock::now();
-        const platform::PlatformInterfaceInfo& info = *ev.info;
+        platform::PlatformInterfaceInfo info = *ev.info;
         if (!options_.include_loopback &&
             info.type == platform::PlatformInterfaceType::Loopback) {
             return;
         }
         const std::string key =
             !info.native_id.empty() ? info.native_id : info.name;
+        if (key.empty()) {
+            return;
+        }
+        apply_gateway_cache_locked(key, info);
         const std::string pkey = policy_lookup_key(info);
         config::InterfacePolicyConfig policy{};
         if (const auto pit = cached_config_.interfaces.find(pkey);
@@ -746,6 +981,251 @@ InterfaceManagerInfo NetDiscover::inspect_interface_manager(
     return mgr_info;
 }
 
+void NetDiscover::apply_gateway_cache_locked(
+    const std::string& key,
+    platform::PlatformInterfaceInfo& info) {
+    if (key.empty()) {
+        return;
+    }
+
+    auto cache_it = cached_gateways_.find(key);
+    CachedInterfaceGateways cache_entry =
+        (cache_it != cached_gateways_.end()) ? cache_it->second
+                                             : CachedInterfaceGateways{};
+
+    // --- IPv4 gateway cache ---
+    if (info.gateway_v4.has_value() && !info.gateway_v4->empty()) {
+        const auto gw_bytes = parse_ipv4_bytes(*info.gateway_v4);
+        std::optional<CachedV4Gateway> matched_v4;
+        if (gw_bytes.has_value()) {
+            // Prefer < /32 subnet match first, then fall back to /32 (gw, addr).
+            for (const auto& p : info.ipv4_addrs) {
+                if (p.prefix_len == 0u || p.prefix_len >= 32u) {
+                    continue;
+                }
+                const auto addr_bytes = parse_ipv4_bytes(p.address);
+                if (addr_bytes.has_value() &&
+                    same_subnet_bytes(*addr_bytes, *gw_bytes, p.prefix_len)) {
+                    matched_v4 =
+                        CachedV4Gateway{*info.gateway_v4, p.address, p.prefix_len};
+                    break;
+                }
+            }
+            if (!matched_v4.has_value()) {
+                for (const auto& p : info.ipv4_addrs) {
+                    if (p.prefix_len != 32u) {
+                        continue;
+                    }
+                    const auto addr_bytes = parse_ipv4_bytes(p.address);
+                    if (addr_bytes.has_value()) {
+                        matched_v4 = CachedV4Gateway{*info.gateway_v4, p.address,
+                                                     p.prefix_len};
+                        break;
+                    }
+                }
+            }
+        }
+        if (matched_v4.has_value()) {
+            cache_entry.v4 = std::move(matched_v4);
+        } else if (!info.ipv4_addrs.empty() || !gw_bytes.has_value() ||
+                   (cache_entry.v4.has_value() &&
+                    cache_entry.v4->gateway != *info.gateway_v4)) {
+            cache_entry.v4.reset();
+        }
+    } else if (!info.ipv4_addrs.empty() && cache_entry.v4.has_value()) {
+        const auto cached_gw = parse_ipv4_bytes(cache_entry.v4->gateway);
+        const auto cached_addr = parse_ipv4_bytes(cache_entry.v4->addr);
+        bool restored = false;
+        if (cached_gw.has_value() && cached_addr.has_value()) {
+            for (const auto& p : info.ipv4_addrs) {
+                const auto cur_addr = parse_ipv4_bytes(p.address);
+                if (!cur_addr.has_value() || p.prefix_len == 0u ||
+                    p.prefix_len > 32u) {
+                    continue;
+                }
+                if (cache_entry.v4->prefix_len == 32u) {
+                    if (p.prefix_len == 32u && *cur_addr == *cached_addr) {
+                        restored = true;
+                        break;
+                    }
+                } else if (p.prefix_len < 32u &&
+                           same_subnet_bytes(*cur_addr, *cached_gw,
+                                             p.prefix_len) &&
+                           same_subnet_bytes(*cur_addr, *cached_addr,
+                                             cache_entry.v4->prefix_len)) {
+                    restored = true;
+                    break;
+                }
+            }
+        }
+        if (restored) {
+            info.gateway_v4 = cache_entry.v4->gateway;
+        } else {
+            cache_entry.v4.reset();
+        }
+    }
+
+    // --- IPv6 gateway cache ---
+    struct ParsedV6Prefix {
+        std::array<uint8_t, 16> bytes{};
+        std::string addr{};
+        uint8_t prefix_len = 0;
+    };
+    std::vector<ParsedV6Prefix> non_ll_prefixes;
+    bool has_ll_addr = false;
+    for (const auto& p : info.ipv6_addrs) {
+        const auto addr_bytes = parse_ipv6_bytes(p.address);
+        if (!addr_bytes.has_value() || p.prefix_len == 0u ||
+            p.prefix_len > 128u) {
+            continue;
+        }
+        if (is_ipv6_link_local(*addr_bytes)) {
+            has_ll_addr = true;
+        } else if (is_ipv6_non_link_local_unicast(*addr_bytes)) {
+            non_ll_prefixes.push_back(
+                ParsedV6Prefix{*addr_bytes, p.address, p.prefix_len});
+        }
+    }
+
+    if (info.gateway_v6.has_value() && !info.gateway_v6->empty()) {
+        const auto gw_bytes = parse_ipv6_bytes(*info.gateway_v6);
+        if (!gw_bytes.has_value()) {
+            cache_entry.v6.reset();
+        } else if (is_ipv6_link_local(*gw_bytes)) {
+            CachedV6Gateway next_v6{};
+            next_v6.gateway = *info.gateway_v6;
+            next_v6.is_link_local = true;
+            for (const auto& np : non_ll_prefixes) {
+                next_v6.associated_prefixes.push_back(
+                    CachedV6Prefix{np.addr, np.prefix_len});
+            }
+            cache_entry.v6 = std::move(next_v6);
+        } else if (is_ipv6_non_link_local_unicast(*gw_bytes)) {
+            CachedV6Gateway next_v6{};
+            next_v6.gateway = *info.gateway_v6;
+            next_v6.is_link_local = false;
+            for (const auto& np : non_ll_prefixes) {
+                if (np.prefix_len < 128u &&
+                    same_subnet_bytes(np.bytes, *gw_bytes, np.prefix_len)) {
+                    next_v6.associated_prefixes.push_back(
+                        CachedV6Prefix{np.addr, np.prefix_len});
+                }
+            }
+            if (next_v6.associated_prefixes.empty()) {
+                for (const auto& np : non_ll_prefixes) {
+                    if (np.prefix_len == 128u) {
+                        next_v6.associated_prefixes.push_back(
+                            CachedV6Prefix{np.addr, np.prefix_len});
+                    }
+                }
+            }
+            if (!next_v6.associated_prefixes.empty()) {
+                cache_entry.v6 = std::move(next_v6);
+            } else if (!non_ll_prefixes.empty() ||
+                       (cache_entry.v6.has_value() &&
+                        cache_entry.v6->gateway != *info.gateway_v6)) {
+                cache_entry.v6.reset();
+            }
+        } else {
+            cache_entry.v6.reset();
+        }
+    } else if (!info.ipv6_addrs.empty() && cache_entry.v6.has_value()) {
+        if (cache_entry.v6->is_link_local) {
+            if (!cache_entry.v6->associated_prefixes.empty()) {
+                if (!non_ll_prefixes.empty()) {
+                    bool matched = false;
+                    for (const auto& cur : non_ll_prefixes) {
+                        for (const auto& cached_p :
+                             cache_entry.v6->associated_prefixes) {
+                            const auto cached_bytes =
+                                parse_ipv6_bytes(cached_p.addr);
+                            if (!cached_bytes.has_value()) {
+                                continue;
+                            }
+                            if (cached_p.prefix_len == 128u) {
+                                if (cur.prefix_len == 128u &&
+                                    cur.bytes == *cached_bytes) {
+                                    matched = true;
+                                    break;
+                                }
+                            } else if (cur.prefix_len < 128u &&
+                                       same_subnet_bytes(cur.bytes,
+                                                         *cached_bytes,
+                                                         cur.prefix_len) &&
+                                       same_subnet_bytes(cur.bytes,
+                                                         *cached_bytes,
+                                                         cached_p.prefix_len)) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (matched) {
+                            break;
+                        }
+                    }
+                    if (matched) {
+                        info.gateway_v6 = cache_entry.v6->gateway;
+                    } else {
+                        cache_entry.v6.reset();
+                    }
+                }
+            } else {
+                if (non_ll_prefixes.empty() && has_ll_addr) {
+                    info.gateway_v6 = cache_entry.v6->gateway;
+                } else if (!non_ll_prefixes.empty()) {
+                    cache_entry.v6.reset();
+                }
+            }
+        } else {
+            const auto cached_gw = parse_ipv6_bytes(cache_entry.v6->gateway);
+            if (!non_ll_prefixes.empty()) {
+                bool matched = false;
+                if (cached_gw.has_value()) {
+                    for (const auto& cur : non_ll_prefixes) {
+                        for (const auto& cached_p :
+                             cache_entry.v6->associated_prefixes) {
+                            const auto cached_bytes =
+                                parse_ipv6_bytes(cached_p.addr);
+                            if (!cached_bytes.has_value()) {
+                                continue;
+                            }
+                            if (cached_p.prefix_len == 128u) {
+                                if (cur.prefix_len == 128u &&
+                                    cur.bytes == *cached_bytes) {
+                                    matched = true;
+                                    break;
+                                }
+                            } else if (cur.prefix_len < 128u &&
+                                       same_subnet_bytes(cur.bytes, *cached_gw,
+                                                         cur.prefix_len) &&
+                                       same_subnet_bytes(cur.bytes,
+                                                         *cached_bytes,
+                                                         cached_p.prefix_len)) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (matched) {
+                            break;
+                        }
+                    }
+                }
+                if (matched) {
+                    info.gateway_v6 = cache_entry.v6->gateway;
+                } else {
+                    cache_entry.v6.reset();
+                }
+            }
+        }
+    }
+
+    if (cache_entry.v4.has_value() || cache_entry.v6.has_value()) {
+        cached_gateways_[key] = std::move(cache_entry);
+    } else if (cache_it != cached_gateways_.end()) {
+        cached_gateways_.erase(cache_it);
+    }
+}
+
 std::vector<NetDiscover::PendingNotification>
 NetDiscover::reconcile_snapshot_locked(
     const std::vector<platform::PlatformInterfaceInfo>& raw_interfaces,
@@ -759,16 +1239,19 @@ NetDiscover::reconcile_snapshot_locked(
     std::map<std::string, DiscoveredInterface> next_map;
     std::vector<std::pair<DiscoveryEventKind, std::string>> changes;
 
-    for (const auto& info : raw_interfaces) {
+    for (const auto& raw_info : raw_interfaces) {
         if (!options_.include_loopback &&
-            info.type == platform::PlatformInterfaceType::Loopback) {
+            raw_info.type == platform::PlatformInterfaceType::Loopback) {
             continue;
         }
         const std::string key =
-            !info.native_id.empty() ? info.native_id : info.name;
+            !raw_info.native_id.empty() ? raw_info.native_id : raw_info.name;
         if (key.empty()) {
             continue;
         }
+
+        platform::PlatformInterfaceInfo info = raw_info;
+        apply_gateway_cache_locked(key, info);
 
         const std::string pkey = policy_lookup_key(info);
         config::InterfacePolicyConfig policy{};

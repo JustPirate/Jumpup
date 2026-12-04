@@ -24,6 +24,7 @@
 #include <cmath>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -151,6 +152,44 @@ std::string normalize_ip_or_keep(std::string_view ip) {
         return addr.to_string();
     }
     return std::string(ip);
+}
+
+bool is_self_listen_endpoint(std::string_view listen_csv,
+                             std::string_view addr_str,
+                             uint16_t port) {
+    if (listen_csv.empty() || addr_str.empty() || port == 0u) {
+        return false;
+    }
+    std::string norm_req;
+    std::size_t pos = 0;
+    while (pos < listen_csv.size()) {
+        const std::size_t comma = listen_csv.find(',', pos);
+        const std::string_view token =
+            (comma == std::string_view::npos)
+                ? listen_csv.substr(pos)
+                : listen_csv.substr(pos, comma - pos);
+        pos = (comma == std::string_view::npos) ? listen_csv.size()
+                                                : (comma + 1u);
+
+        std::string host;
+        uint16_t listen_port = 0;
+        if (!parse_host_port_pair(token, host, listen_port, 0)) {
+            continue;
+        }
+        if (listen_port != port) {
+            continue;
+        }
+        if (host == addr_str) {
+            return true;
+        }
+        if (norm_req.empty()) {
+            norm_req = normalize_ip_or_keep(addr_str);
+        }
+        if (normalize_ip_or_keep(host) == norm_req) {
+            return true;
+        }
+    }
+    return false;
 }
 
 common::Result<std::vector<char>> decode_base64_strict(std::string_view input) {
@@ -351,6 +390,211 @@ config::InterfacePolicyConfig resolve_effective_policy(
         }
     }
     return discovered_policy;
+}
+
+int clamp_rate_limit(int64_t bps) noexcept {
+    if (bps <= 0) {
+        return 0;
+    }
+    const int64_t max_int = static_cast<int64_t>(std::numeric_limits<int>::max());
+    return static_cast<int>(std::min(bps, max_int));
+}
+
+int normalize_max_connections(int32_t v) noexcept {
+    if (v <= 0) {
+        return 65535;
+    }
+    return std::max<int>(2, v);
+}
+
+int normalize_max_torrent_connections(int32_t v) noexcept {
+    if (v <= 0) {
+        return -1;
+    }
+    return std::max<int>(2, v);
+}
+
+std::string format_peer_flags(const lt::peer_info& p) {
+    std::string out;
+    if (p.flags & lt::peer_info::interesting) {
+        out.push_back('D');
+    }
+    if (p.flags & lt::peer_info::remote_interested) {
+        out.push_back('U');
+    }
+    if (p.flags & lt::peer_info::choked) {
+        out.push_back('c');
+    }
+    if (p.flags & lt::peer_info::remote_choked) {
+        out.push_back('C');
+    }
+    if (p.flags & lt::peer_info::seed) {
+        out.push_back('S');
+    }
+    if (p.flags & lt::peer_info::optimistic_unchoke) {
+        out.push_back('O');
+    }
+    if (p.flags & lt::peer_info::snubbed) {
+        out.push_back('s');
+    }
+    if ((p.flags & lt::peer_info::rc4_encrypted) ||
+        (p.flags & lt::peer_info::plaintext_encrypted)) {
+        out.push_back('E');
+    }
+    if (!(p.flags & lt::peer_info::outgoing_connection)) {
+        out.push_back('I');
+    }
+    if (p.flags & lt::peer_info::connecting) {
+        out.push_back('?');
+    }
+    return out;
+}
+
+struct RouteAntileakWanSpec {
+    std::string ifname{};
+    std::string native_id{};
+    uint32_t ifindex = 0;
+    uint32_t fwmark = 0;
+    common::RouteTableId table_id = 0;
+    platform::PlatformInterfaceInfo platform_info{};
+    config::InterfacePolicyConfig policy{};
+    bool is_eligible_wan = false;
+    bool metered_cap_reached = false;
+    bool active = false;
+};
+
+void sync_routes_and_antileak_impl(
+    const EngineDependencies& deps,
+    const config::GeneralConfig& general_cfg,
+    const std::vector<RouteAntileakWanSpec>& wans,
+    std::mutex& policy_mutex,
+    std::map<std::string, uint32_t>& applied_routes) {
+    std::optional<uint32_t> mptcp_mark;
+    if (deps.active_mptcp_fwmark_provider) {
+        const auto m = deps.active_mptcp_fwmark_provider();
+        if (m.has_value() && *m != 0u) {
+            mptcp_mark = *m;
+        }
+    }
+
+    auto is_route_ready = [](const RouteAntileakWanSpec& w) noexcept {
+        return w.policy.enabled && w.is_eligible_wan &&
+               w.platform_info.admin_up && w.platform_info.carrier_up &&
+               (!w.platform_info.ipv4_addrs.empty() ||
+                !w.platform_info.ipv6_addrs.empty()) &&
+               !(w.policy.is_metered && w.metered_cap_reached);
+    };
+
+    if (deps.route_ctrl != nullptr) {
+        std::map<std::string, uint32_t> prev_routes;
+        {
+            std::lock_guard<std::mutex> plk(policy_mutex);
+            prev_routes = applied_routes;
+        }
+
+        std::map<std::string, uint32_t> next_routes;
+        for (const auto& w : wans) {
+            if (!is_route_ready(w) || w.native_id.empty()) {
+                continue;
+            }
+            platform::WanRouteSpec spec{};
+            spec.native_id = w.native_id;
+            spec.display_name = w.ifname;
+            spec.ifindex = w.ifindex;
+            if (!w.platform_info.ipv4_addrs.empty()) {
+                spec.ipv4_cidr = w.platform_info.ipv4_addrs.front();
+            }
+            spec.gateway_v4 = w.platform_info.gateway_v4;
+            for (const auto& v6 : w.platform_info.ipv6_addrs) {
+                std::string norm;
+                if (is_usable_ipv6(v6.address, norm)) {
+                    spec.ipv6_cidr = platform::IpPrefix{norm, v6.prefix_len};
+                    break;
+                }
+            }
+            spec.gateway_v6 = w.platform_info.gateway_v6;
+            if (w.fwmark != 0u) {
+                spec.fwmark = w.fwmark;
+            }
+            if (w.table_id != 0u) {
+                spec.table_id = w.table_id;
+            }
+            if (mptcp_mark.has_value()) {
+                spec.preserve_fwmarks.push_back(*mptcp_mark);
+            }
+
+            std::vector<std::string> warnings;
+            const auto res = deps.route_ctrl->apply_wan_route(spec, &warnings);
+            if (!res && deps.logger != nullptr) {
+                deps.logger->warn(
+                    "engine",
+                    "apply_wan_route failed for " + w.ifname + ": " +
+                        res.error().message);
+            }
+            next_routes[w.native_id] = w.ifindex;
+        }
+
+        for (const auto& [old_id, old_idx] : prev_routes) {
+            if (next_routes.find(old_id) == next_routes.end()) {
+                const auto res =
+                    deps.route_ctrl->remove_wan_route(old_id, old_idx);
+                if (!res && deps.logger != nullptr) {
+                    deps.logger->warn(
+                        "engine",
+                        "remove_wan_route failed for " + old_id + ": " +
+                            res.error().message);
+                }
+            }
+        }
+
+        std::lock_guard<std::mutex> plk(policy_mutex);
+        applied_routes = std::move(next_routes);
+    }
+
+    if (deps.antileak_ctrl != nullptr) {
+        platform::AntileakPolicy anti{};
+        anti.strict_unmarked = general_cfg.strict_unmarked;
+        anti.block_dns_leaks = general_cfg.block_dns_leaks;
+        for (const auto& w : wans) {
+            if (w.native_id.empty()) {
+                continue;
+            }
+            const bool route_ready = is_route_ready(w);
+            if (w.active) {
+                anti.allowed_wans.push_back(platform::AllowedWanBinding{
+                    w.native_id,
+                    w.ifname,
+                    w.ifindex,
+                    w.fwmark,
+                });
+                if (mptcp_mark.has_value()) {
+                    anti.extra_bindings.push_back(platform::AllowedWanBinding{
+                        w.native_id,
+                        w.ifname,
+                        w.ifindex,
+                        *mptcp_mark,
+                    });
+                }
+            } else if (route_ready) {
+                if (w.fwmark != 0u) {
+                    anti.extra_bindings.push_back(platform::AllowedWanBinding{
+                        w.native_id,
+                        w.ifname,
+                        w.ifindex,
+                        w.fwmark,
+                    });
+                }
+            } else {
+                anti.denied_native_ids.push_back(w.native_id);
+            }
+        }
+        const auto res = deps.antileak_ctrl->sync_antileak(anti);
+        if (!res && deps.logger != nullptr) {
+            deps.logger->warn(
+                "engine",
+                "sync_antileak failed: " + res.error().message);
+        }
+    }
 }
 
 }  // namespace
@@ -567,9 +811,38 @@ common::Result<void> TorrentEngine::start() {
 
     const ComputedPolicy init_pol = compute_network_policy();
 
+    {
+        std::vector<RouteAntileakWanSpec> ra_wans;
+        ra_wans.reserve(init_pol.wans.size());
+        for (const auto& w : init_pol.wans) {
+            ra_wans.push_back(RouteAntileakWanSpec{
+                w.ifname,
+                w.native_id,
+                w.ifindex,
+                w.fwmark,
+                w.table_id,
+                w.platform_info,
+                w.policy,
+                w.is_eligible_wan,
+                w.metered_cap_reached,
+                w.active,
+            });
+        }
+        sync_routes_and_antileak_impl(deps_, init_pol.config.general, ra_wans,
+                                      policy_mutex_, applied_routes_);
+    }
+
     tracker_endpoints_.replace_bootstrap_nodes(
-        init_pol.dht_bootstrap_nodes,
-        options_.resolve_tracker_hostnames ? io_ctx_.get() : nullptr);
+        init_pol.enable_dht ? init_pol.dht_bootstrap_nodes
+                            : std::vector<std::string>{},
+        (init_pol.enable_dht && options_.resolve_tracker_hostnames)
+            ? io_ctx_.get()
+            : nullptr);
+
+    const bool eff_lsd =
+        (deps_.config_mgr != nullptr)
+            ? init_pol.config.general.enable_lsd
+            : (options_.enable_lsd || init_pol.config.general.enable_lsd);
 
     {
         std::lock_guard<std::mutex> plk(policy_mutex_);
@@ -580,7 +853,16 @@ common::Result<void> TorrentEngine::start() {
         applied_outgoing_tcp_ = init_pol.enable_outgoing_tcp;
         applied_outgoing_utp_ = init_pol.enable_outgoing_utp;
         applied_dht_ = init_pol.enable_dht;
-        applied_dht_bootstrap_nodes_ = init_pol.dht_bootstrap_nodes;
+        applied_dht_bootstrap_nodes_ =
+            init_pol.enable_dht ? init_pol.dht_bootstrap_nodes
+                                : std::vector<std::string>{};
+        applied_max_dl_bps_ = init_pol.config.general.max_download_rate_bps;
+        applied_max_ul_bps_ = init_pol.config.general.max_upload_rate_bps;
+        applied_max_conns_ = init_pol.config.general.max_connections;
+        applied_max_conns_per_torrent_ =
+            init_pol.config.general.max_connections_per_torrent;
+        applied_enable_pex_ = init_pol.config.general.enable_pex;
+        applied_enable_lsd_ = eff_lsd;
         ip_to_wan_ = init_pol.ip_to_wan;
         wan_to_fwmark_ = init_pol.wan_to_fwmark;
     }
@@ -590,7 +872,14 @@ common::Result<void> TorrentEngine::start() {
     sp.set_str(lt::settings_pack::peer_fingerprint, options_.peer_fingerprint);
     sp.set_bool(lt::settings_pack::enable_upnp, options_.enable_upnp);
     sp.set_bool(lt::settings_pack::enable_natpmp, options_.enable_natpmp);
-    sp.set_bool(lt::settings_pack::enable_lsd, options_.enable_lsd);
+    sp.set_bool(lt::settings_pack::enable_lsd, eff_lsd);
+    sp.set_int(lt::settings_pack::download_rate_limit,
+               clamp_rate_limit(init_pol.config.general.max_download_rate_bps));
+    sp.set_int(lt::settings_pack::upload_rate_limit,
+               clamp_rate_limit(init_pol.config.general.max_upload_rate_bps));
+    sp.set_int(lt::settings_pack::connections_limit,
+               normalize_max_connections(init_pol.config.general.max_connections));
+    sp.set_int(lt::settings_pack::min_reconnect_time, 1);
     sp.set_bool(lt::settings_pack::allow_multiple_connections_per_ip,
                 options_.allow_multiple_connections_per_ip);
     sp.set_bool(lt::settings_pack::enable_dht, init_pol.enable_dht);
@@ -805,6 +1094,8 @@ void TorrentEngine::stop() {
     {
         std::lock_guard<std::mutex> plk(policy_mutex_);
         applied_routes_.clear();
+        current_listen_interfaces_.clear();
+        current_outgoing_interfaces_.clear();
     }
     tracker_endpoints_.clear();
     all_wans_down_paused_.store(false, std::memory_order_release);
@@ -904,8 +1195,19 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
         trackers = atp.trackers;
         dht_nodes = atp.dht_nodes;
 
+        const config::GeneralConfig gcfg =
+            (deps_.config_mgr != nullptr)
+                ? deps_.config_mgr->snapshot().general
+                : config::GeneralConfig{};
         atp.save_path = effective_save_dir;
+        atp.max_connections = normalize_max_torrent_connections(
+            gcfg.max_connections_per_torrent);
         atp.flags &= ~lt::torrent_flags::auto_managed;
+        if (!gcfg.enable_pex) {
+            atp.flags |= lt::torrent_flags::disable_pex;
+        } else {
+            atp.flags &= ~lt::torrent_flags::disable_pex;
+        }
         const bool global_paused =
             all_wans_down_paused_.load(std::memory_order_acquire);
         if (global_paused) {
@@ -1052,8 +1354,19 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
         trackers = atp.trackers;
         dht_nodes = atp.dht_nodes;
 
+        const config::GeneralConfig gcfg =
+            (deps_.config_mgr != nullptr)
+                ? deps_.config_mgr->snapshot().general
+                : config::GeneralConfig{};
         atp.save_path = effective_save_dir;
+        atp.max_connections = normalize_max_torrent_connections(
+            gcfg.max_connections_per_torrent);
         atp.flags &= ~lt::torrent_flags::auto_managed;
+        if (!gcfg.enable_pex) {
+            atp.flags |= lt::torrent_flags::disable_pex;
+        } else {
+            atp.flags &= ~lt::torrent_flags::disable_pex;
+        }
         const bool global_paused =
             all_wans_down_paused_.load(std::memory_order_acquire);
         if (global_paused) {
@@ -1198,6 +1511,16 @@ common::Result<void> TorrentEngine::resume_torrent(
             th.unset_flags(lt::torrent_flags::auto_managed);
             if (!global_paused) {
                 th.resume();
+                th.force_reannounce(
+                    0, -1, lt::torrent_handle::ignore_min_interval);
+                bool dht_enabled = false;
+                {
+                    std::lock_guard<std::mutex> plk(policy_mutex_);
+                    dht_enabled = applied_dht_;
+                }
+                if (dht_enabled) {
+                    th.force_dht_announce();
+                }
             }
         } catch (const lt::system_error&) {
         }
@@ -1246,6 +1569,62 @@ common::Result<void> TorrentEngine::remove_torrent(
     }
     if (deps_.verifier != nullptr) {
         deps_.verifier->remove_torrent(canonical_id);
+    }
+    return common::Result<void>::ok();
+}
+
+common::Result<void> TorrentEngine::set_file_priority(
+    std::string_view id_or_infohash,
+    int32_t file_index,
+    int32_t priority) {
+    if (file_index < 0) {
+        return common::Result<void>::err(
+            EINVAL, "file_index must be >= 0");
+    }
+    if (priority < 0 || priority > 7) {
+        return common::Result<void>::err(
+            EINVAL, "file priority must be in [0, 7]");
+    }
+
+    std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
+    if (!is_running() || !ses_) {
+        return common::Result<void>::err(
+            std::errc::operation_not_permitted,
+            "TorrentEngine is not running");
+    }
+
+    std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
+    lt::torrent_handle th;
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        const std::string key = find_torrent_key_locked(id_or_infohash);
+        if (key.empty()) {
+            return common::Result<void>::err(ENOENT, "Torrent not found");
+        }
+        th = torrents_.at(key).handle;
+    }
+
+    if (!th.is_valid()) {
+        return common::Result<void>::err(
+            ENOENT, "Torrent handle is no longer valid");
+    }
+
+    try {
+        const auto ti = th.torrent_file();
+        if (!ti || !ti->is_valid()) {
+            return common::Result<void>::err(
+                EINVAL, "Torrent metadata is not yet available");
+        }
+        if (file_index >= ti->num_files()) {
+            return common::Result<void>::err(
+                EINVAL, "file_index out of range");
+        }
+        th.file_priority(
+            lt::file_index_t{file_index},
+            lt::download_priority_t{static_cast<std::uint8_t>(priority)});
+    } catch (const lt::system_error& ex) {
+        return common::Result<void>::err(
+            EIO, std::string("set_file_priority failed: ") + ex.what());
     }
     return common::Result<void>::ok();
 }
@@ -1389,8 +1768,9 @@ void TorrentEngine::sync_wan_network_policy() {
     const ComputedPolicy pol = compute_network_policy();
 
     tracker_endpoints_.replace_bootstrap_nodes(
-        pol.dht_bootstrap_nodes,
-        options_.resolve_tracker_hostnames ? io_ctx_.get() : nullptr);
+        pol.enable_dht ? pol.dht_bootstrap_nodes : std::vector<std::string>{},
+        (pol.enable_dht && options_.resolve_tracker_hostnames) ? io_ctx_.get()
+                                                               : nullptr);
 
 #if defined(__linux__)
     if (deps_.steer_bridge != nullptr) {
@@ -1422,91 +1802,25 @@ void TorrentEngine::sync_wan_network_policy() {
     }
 #endif
 
-    if (deps_.route_ctrl != nullptr) {
-        std::map<std::string, uint32_t> prev_routes;
-        {
-            std::lock_guard<std::mutex> plk(policy_mutex_);
-            prev_routes = applied_routes_;
-        }
-
-        std::map<std::string, uint32_t> next_routes;
+    {
+        std::vector<RouteAntileakWanSpec> ra_wans;
+        ra_wans.reserve(pol.wans.size());
         for (const auto& w : pol.wans) {
-            if (!w.active) {
-                continue;
-            }
-            platform::WanRouteSpec spec{};
-            spec.native_id = w.native_id;
-            spec.display_name = w.ifname;
-            spec.ifindex = w.ifindex;
-            if (!w.platform_info.ipv4_addrs.empty()) {
-                spec.ipv4_cidr = w.platform_info.ipv4_addrs.front();
-            }
-            spec.gateway_v4 = w.platform_info.gateway_v4;
-            for (const auto& v6 : w.platform_info.ipv6_addrs) {
-                std::string norm;
-                if (is_usable_ipv6(v6.address, norm)) {
-                    spec.ipv6_cidr = platform::IpPrefix{norm, v6.prefix_len};
-                    break;
-                }
-            }
-            spec.gateway_v6 = w.platform_info.gateway_v6;
-            if (w.fwmark != 0u) {
-                spec.fwmark = w.fwmark;
-            }
-            if (w.table_id != 0u) {
-                spec.table_id = w.table_id;
-            }
-
-            std::vector<std::string> warnings;
-            const auto res = deps_.route_ctrl->apply_wan_route(spec, &warnings);
-            if (!res && deps_.logger != nullptr) {
-                deps_.logger->warn(
-                    "engine",
-                    "apply_wan_route failed for " + w.ifname + ": " +
-                        res.error().message);
-            }
-            next_routes[w.native_id] = w.ifindex;
+            ra_wans.push_back(RouteAntileakWanSpec{
+                w.ifname,
+                w.native_id,
+                w.ifindex,
+                w.fwmark,
+                w.table_id,
+                w.platform_info,
+                w.policy,
+                w.is_eligible_wan,
+                w.metered_cap_reached,
+                w.active,
+            });
         }
-
-        for (const auto& [old_id, old_idx] : prev_routes) {
-            if (next_routes.find(old_id) == next_routes.end()) {
-                const auto res =
-                    deps_.route_ctrl->remove_wan_route(old_id, old_idx);
-                if (!res && deps_.logger != nullptr) {
-                    deps_.logger->warn(
-                        "engine",
-                        "remove_wan_route failed for " + old_id + ": " +
-                            res.error().message);
-                }
-            }
-        }
-
-        std::lock_guard<std::mutex> plk(policy_mutex_);
-        applied_routes_ = std::move(next_routes);
-    }
-
-    if (deps_.antileak_ctrl != nullptr) {
-        platform::AntileakPolicy anti{};
-        anti.strict_unmarked = pol.config.general.strict_unmarked;
-        anti.block_dns_leaks = pol.config.general.block_dns_leaks;
-        for (const auto& w : pol.wans) {
-            if (w.active) {
-                anti.allowed_wans.push_back(platform::AllowedWanBinding{
-                    w.native_id,
-                    w.ifname,
-                    w.ifindex,
-                    w.fwmark,
-                });
-            } else if (!w.native_id.empty()) {
-                anti.denied_native_ids.push_back(w.native_id);
-            }
-        }
-        const auto res = deps_.antileak_ctrl->sync_antileak(anti);
-        if (!res && deps_.logger != nullptr) {
-            deps_.logger->warn(
-                "engine",
-                "sync_antileak failed: " + res.error().message);
-        }
+        sync_routes_and_antileak_impl(deps_, pol.config.general, ra_wans,
+                                      policy_mutex_, applied_routes_);
     }
 
     if (deps_.piece_sched != nullptr) {
@@ -1519,7 +1833,20 @@ void TorrentEngine::sync_wan_network_policy() {
 
     bool need_apply = false;
     bool need_reopen = false;
+    bool need_per_torrent_update = false;
     std::vector<std::string> added_dht_nodes;
+    const bool eff_lsd =
+        (deps_.config_mgr != nullptr)
+            ? pol.config.general.enable_lsd
+            : (options_.enable_lsd || pol.config.general.enable_lsd);
+    const int64_t next_max_dl = pol.config.general.max_download_rate_bps;
+    const int64_t next_max_ul = pol.config.general.max_upload_rate_bps;
+    const int32_t next_max_conns = pol.config.general.max_connections;
+    const int32_t next_max_conns_per_t =
+        pol.config.general.max_connections_per_torrent;
+    const bool next_enable_pex = pol.config.general.enable_pex;
+    const std::vector<std::string> eff_dht_nodes =
+        pol.enable_dht ? pol.dht_bootstrap_nodes : std::vector<std::string>{};
     {
         std::lock_guard<std::mutex> plk(policy_mutex_);
         ip_to_wan_ = pol.ip_to_wan;
@@ -1535,12 +1862,20 @@ void TorrentEngine::sync_wan_network_policy() {
             pol.enable_outgoing_tcp != applied_outgoing_tcp_ ||
             pol.enable_outgoing_utp != applied_outgoing_utp_ ||
             pol.enable_dht != applied_dht_ ||
-            pol.dht_bootstrap_nodes != applied_dht_bootstrap_nodes_) {
+            eff_dht_nodes != applied_dht_bootstrap_nodes_ ||
+            next_max_dl != applied_max_dl_bps_ ||
+            next_max_ul != applied_max_ul_bps_ ||
+            next_max_conns != applied_max_conns_ ||
+            eff_lsd != applied_enable_lsd_) {
             need_apply = true;
+        }
+        if (next_max_conns_per_t != applied_max_conns_per_torrent_ ||
+            next_enable_pex != applied_enable_pex_) {
+            need_per_torrent_update = true;
         }
 
         if (pol.enable_dht) {
-            for (const auto& node : pol.dht_bootstrap_nodes) {
+            for (const auto& node : eff_dht_nodes) {
                 if (std::find(applied_dht_bootstrap_nodes_.begin(),
                               applied_dht_bootstrap_nodes_.end(),
                               node) == applied_dht_bootstrap_nodes_.end()) {
@@ -1556,7 +1891,13 @@ void TorrentEngine::sync_wan_network_policy() {
         applied_outgoing_tcp_ = pol.enable_outgoing_tcp;
         applied_outgoing_utp_ = pol.enable_outgoing_utp;
         applied_dht_ = pol.enable_dht;
-        applied_dht_bootstrap_nodes_ = pol.dht_bootstrap_nodes;
+        applied_dht_bootstrap_nodes_ = eff_dht_nodes;
+        applied_max_dl_bps_ = next_max_dl;
+        applied_max_ul_bps_ = next_max_ul;
+        applied_max_conns_ = next_max_conns;
+        applied_max_conns_per_torrent_ = next_max_conns_per_t;
+        applied_enable_pex_ = next_enable_pex;
+        applied_enable_lsd_ = eff_lsd;
     }
 
     if (need_apply) {
@@ -1573,6 +1914,13 @@ void TorrentEngine::sync_wan_network_policy() {
         sp.set_bool(lt::settings_pack::enable_outgoing_utp,
                     pol.enable_outgoing_utp);
         sp.set_bool(lt::settings_pack::enable_dht, pol.enable_dht);
+        sp.set_bool(lt::settings_pack::enable_lsd, eff_lsd);
+        sp.set_int(lt::settings_pack::download_rate_limit,
+                   clamp_rate_limit(next_max_dl));
+        sp.set_int(lt::settings_pack::upload_rate_limit,
+                   clamp_rate_limit(next_max_ul));
+        sp.set_int(lt::settings_pack::connections_limit,
+                   normalize_max_connections(next_max_conns));
         if (pol.enable_dht && !pol.dht_bootstrap_nodes.empty()) {
             sp.set_str(lt::settings_pack::dht_bootstrap_nodes,
                        join_csv(pol.dht_bootstrap_nodes));
@@ -1582,8 +1930,57 @@ void TorrentEngine::sync_wan_network_policy() {
         ses_->apply_settings(std::move(sp));
     }
 
+    if (need_per_torrent_update) {
+        std::vector<lt::torrent_handle> handles;
+        {
+            std::lock_guard<std::mutex> tlk(torrents_mutex_);
+            handles.reserve(torrents_.size());
+            for (const auto& [id, rec] : torrents_) {
+                (void)id;
+                if (rec.handle.is_valid()) {
+                    handles.push_back(rec.handle);
+                }
+            }
+        }
+        const int max_per_t =
+            normalize_max_torrent_connections(next_max_conns_per_t);
+        for (const auto& th : handles) {
+            try {
+                th.set_max_connections(max_per_t);
+                if (!next_enable_pex) {
+                    th.set_flags(lt::torrent_flags::disable_pex);
+                } else {
+                    th.unset_flags(lt::torrent_flags::disable_pex);
+                }
+            } catch (const lt::system_error&) {
+            }
+        }
+    }
+
     if (need_reopen) {
         ses_->reopen_network_sockets();
+        if (!all_wans_down_paused_.load(std::memory_order_acquire) &&
+            (pol.enable_outgoing_tcp || pol.enable_outgoing_utp)) {
+            std::vector<lt::torrent_handle> handles;
+            {
+                std::lock_guard<std::mutex> tlk(torrents_mutex_);
+                handles.reserve(torrents_.size());
+                for (const auto& [id, rec] : torrents_) {
+                    (void)id;
+                    if (!rec.user_paused && rec.handle.is_valid()) {
+                        handles.push_back(rec.handle);
+                    }
+                }
+            }
+            for (const auto& th : handles) {
+                try {
+                    th.force_reannounce(
+                        0, -1, lt::torrent_handle::ignore_min_interval);
+                    th.force_dht_announce();
+                } catch (const lt::system_error&) {
+                }
+            }
+        }
     }
 
     if (pol.enable_dht && !added_dht_nodes.empty()) {
@@ -1632,7 +2029,8 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
     }
 
     std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
-    all_wans_down_paused_.store(paused, std::memory_order_release);
+    const bool was_paused =
+        all_wans_down_paused_.exchange(paused, std::memory_order_release);
 
     struct Target {
         std::string id;
@@ -1657,6 +2055,11 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
                     t.handle.pause();
                 } else if (!t.user_paused) {
                     t.handle.resume();
+                    if (was_paused) {
+                        t.handle.force_reannounce(
+                            0, -1, lt::torrent_handle::ignore_min_interval);
+                        t.handle.force_dht_announce();
+                    }
                 }
             } catch (const lt::system_error&) {
             }
@@ -1665,6 +2068,81 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
             deps_.verifier->set_torrent_paused(t.id, paused || t.user_paused);
         }
     }
+}
+
+stats::TorrentTelemetrySnapshot TorrentEngine::build_torrent_summary(
+    const TorrentRecord& rec,
+    const lt::torrent_status& st,
+    const std::vector<lt::peer_info>& peers,
+    bool global_paused) const {
+    stats::TorrentTelemetrySnapshot snap{};
+    snap.id = rec.id;
+    snap.infohash = rec.id;
+    snap.name = !st.name.empty() ? st.name : rec.name;
+    snap.save_dir = !st.save_path.empty() ? st.save_path : rec.save_dir;
+    snap.progress = static_cast<double>(st.progress);
+
+    if (const auto ti = st.torrent_file.lock(); ti && ti->is_valid()) {
+        snap.total_bytes = static_cast<uint64_t>(
+            std::max<std::int64_t>(0, ti->size_on_disk()));
+    } else if (st.total_wanted > 0) {
+        snap.total_bytes = static_cast<uint64_t>(st.total_wanted);
+    }
+
+    if (deps_.verifier != nullptr) {
+        if (const auto vst = deps_.verifier->torrent_status(rec.id)) {
+            snap.verified_bytes = vst->verified_bytes;
+            snap.hash_fail_count = vst->hash_fail_count;
+            if (snap.total_bytes == 0u) {
+                snap.total_bytes = vst->total_payload_bytes;
+            }
+        } else {
+            snap.verified_bytes = static_cast<uint64_t>(
+                std::max<std::int64_t>(0, st.total_done));
+        }
+    } else {
+        snap.verified_bytes = static_cast<uint64_t>(
+            std::max<std::int64_t>(0, st.total_done));
+    }
+
+    snap.dl_rate = static_cast<double>(std::max(0, st.download_rate));
+    snap.ul_rate = static_cast<double>(std::max(0, st.upload_rate));
+
+    if (st.is_finished || st.is_seeding) {
+        snap.eta_sec = 0;
+    } else if (st.download_payload_rate > 0 &&
+               st.total_wanted >= st.total_wanted_done) {
+        snap.eta_sec =
+            (st.total_wanted - st.total_wanted_done) /
+            st.download_payload_rate;
+    } else {
+        snap.eta_sec = -1;
+    }
+
+    snap.paused = rec.user_paused || global_paused ||
+                  static_cast<bool>(st.flags & lt::torrent_flags::paused);
+    snap.state = torrent_state_string(st, snap.paused);
+
+    uint32_t non_connecting_count = 0;
+    uint32_t mapped_sum = 0;
+    for (const auto& p : peers) {
+        if (p.flags & lt::peer_info::connecting) {
+            continue;
+        }
+        ++non_connecting_count;
+        const std::string wan = resolve_wan_for_endpoints(
+            p.local_endpoint(), p.remote_endpoint());
+        if (!wan.empty()) {
+            ++snap.peers_by_wan[wan];
+            ++mapped_sum;
+        }
+    }
+    snap.active_peers = std::max(mapped_sum, non_connecting_count);
+    if (snap.paused && non_connecting_count == 0u) {
+        snap.dl_rate = 0.0;
+        snap.ul_rate = 0.0;
+    }
+    return snap;
 }
 
 std::vector<stats::TorrentTelemetrySnapshot>
@@ -1706,73 +2184,180 @@ TorrentEngine::torrents_snapshot() const {
             continue;
         }
 
-        stats::TorrentTelemetrySnapshot snap{};
-        snap.id = rec.id;
-        snap.infohash = rec.id;
-        snap.name = !st.name.empty() ? st.name : rec.name;
-        snap.save_dir = !st.save_path.empty() ? st.save_path : rec.save_dir;
-        snap.progress = static_cast<double>(st.progress);
-
-        if (const auto ti = st.torrent_file.lock(); ti && ti->is_valid()) {
-            snap.total_bytes = static_cast<uint64_t>(
-                std::max<std::int64_t>(0, ti->size_on_disk()));
-        } else if (st.total_wanted > 0) {
-            snap.total_bytes = static_cast<uint64_t>(st.total_wanted);
-        }
-
-        if (deps_.verifier != nullptr) {
-            if (const auto vst = deps_.verifier->torrent_status(rec.id)) {
-                snap.verified_bytes = vst->verified_bytes;
-                snap.hash_fail_count = vst->hash_fail_count;
-                if (snap.total_bytes == 0u) {
-                    snap.total_bytes = vst->total_payload_bytes;
-                }
-            } else {
-                snap.verified_bytes = static_cast<uint64_t>(
-                    std::max<std::int64_t>(0, st.total_done));
-            }
-        } else {
-            snap.verified_bytes = static_cast<uint64_t>(
-                std::max<std::int64_t>(0, st.total_done));
-        }
-
-        snap.dl_rate = static_cast<double>(std::max(0, st.download_rate));
-        snap.ul_rate = static_cast<double>(std::max(0, st.upload_rate));
-
-        if (st.is_finished || st.is_seeding) {
-            snap.eta_sec = 0;
-        } else if (st.download_payload_rate > 0 &&
-                   st.total_wanted >= st.total_wanted_done) {
-            snap.eta_sec =
-                (st.total_wanted - st.total_wanted_done) /
-                st.download_payload_rate;
-        } else {
-            snap.eta_sec = -1;
-        }
-
-        snap.paused = rec.user_paused || global_paused ||
-                      static_cast<bool>(st.flags & lt::torrent_flags::paused);
-        snap.state = torrent_state_string(st, snap.paused);
-
-        uint32_t non_connecting_count = 0;
-        uint32_t mapped_sum = 0;
-        for (const auto& p : peers) {
-            if (p.flags & lt::peer_info::connecting) {
-                continue;
-            }
-            ++non_connecting_count;
-            const std::string wan = resolve_wan_for_endpoints(
-                p.local_endpoint(), p.remote_endpoint());
-            if (!wan.empty()) {
-                ++snap.peers_by_wan[wan];
-                ++mapped_sum;
-            }
-        }
-        snap.active_peers = std::max(mapped_sum, non_connecting_count);
-        out.push_back(std::move(snap));
+        out.push_back(build_torrent_summary(rec, st, peers, global_paused));
     }
 
     return out;
+}
+
+std::optional<stats::TorrentDetailsSnapshot>
+TorrentEngine::torrent_details(std::string_view id_or_infohash) const {
+    std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
+    if (!is_running() || !ses_) {
+        return std::nullopt;
+    }
+
+    TorrentRecord rec{};
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        const std::string key = find_torrent_key_locked(id_or_infohash);
+        if (key.empty()) {
+            return std::nullopt;
+        }
+        rec = torrents_.at(key);
+    }
+
+    if (!rec.handle.is_valid()) {
+        return std::nullopt;
+    }
+
+    lt::torrent_status st;
+    std::vector<lt::peer_info> peers;
+    std::vector<lt::announce_entry> trackers;
+    std::vector<std::int64_t> file_prog;
+    std::vector<lt::download_priority_t> file_prios;
+    try {
+        st = rec.handle.status(
+            lt::torrent_handle::query_name |
+            lt::torrent_handle::query_save_path |
+            lt::torrent_handle::query_torrent_file);
+        rec.handle.get_peer_info(peers);
+        trackers = rec.handle.trackers();
+        file_prog = rec.handle.file_progress(
+            lt::torrent_handle::piece_granularity);
+        file_prios = rec.handle.get_file_priorities();
+    } catch (const lt::system_error&) {
+        return std::nullopt;
+    }
+
+    const bool global_paused =
+        all_wans_down_paused_.load(std::memory_order_acquire);
+
+    stats::TorrentDetailsSnapshot details{};
+    details.summary = build_torrent_summary(rec, st, peers, global_paused);
+
+    const auto now_lt = lt::clock_type::now();
+    details.trackers.reserve(trackers.size());
+    for (const auto& tr : trackers) {
+        stats::TorrentTrackerSnapshot ts{};
+        ts.url = tr.url;
+        ts.tier = static_cast<int32_t>(tr.tier);
+        ts.status = tr.verified ? "working" : "idle";
+
+        bool any_updating = false;
+        bool any_working = false;
+        bool any_error = false;
+        int64_t earliest_next_sec = -1;
+        int32_t best_peers = -1;
+        std::string first_msg;
+        std::string err_msg;
+
+        for (const auto& ep : tr.endpoints) {
+            if (!ep.enabled) {
+                continue;
+            }
+            for (const auto& ih_st : ep.info_hashes) {
+                if (ih_st.updating) {
+                    any_updating = true;
+                }
+                if (ih_st.last_error) {
+                    any_error = true;
+                    if (err_msg.empty()) {
+                        err_msg = !ih_st.message.empty()
+                                      ? ih_st.message
+                                      : ih_st.last_error.message();
+                    }
+                } else if (ih_st.start_sent || ih_st.fails == 0) {
+                    if (ih_st.start_sent || tr.verified) {
+                        any_working = true;
+                    }
+                    if (first_msg.empty() && !ih_st.message.empty()) {
+                        first_msg = ih_st.message;
+                    }
+                }
+                if (ih_st.scrape_complete >= 0 || ih_st.scrape_incomplete >= 0) {
+                    const int32_t cnt =
+                        std::max(0, ih_st.scrape_complete) +
+                        std::max(0, ih_st.scrape_incomplete);
+                    best_peers = std::max(best_peers, cnt);
+                }
+                if (ih_st.next_announce != lt::time_point32::min() &&
+                    ih_st.next_announce != lt::time_point32::max()) {
+                    const auto diff = std::chrono::duration_cast<
+                        std::chrono::seconds>(ih_st.next_announce - now_lt);
+                    const int64_t sec = std::max<int64_t>(0, diff.count());
+                    if (earliest_next_sec < 0 || sec < earliest_next_sec) {
+                        earliest_next_sec = sec;
+                    }
+                }
+            }
+        }
+
+        if (any_updating) {
+            ts.status = "updating";
+        } else if (any_working) {
+            ts.status = "working";
+        } else if (any_error) {
+            ts.status = "error";
+        }
+        ts.peers = best_peers >= 0 ? static_cast<uint32_t>(best_peers) : 0u;
+        ts.next_announce_sec = earliest_next_sec;
+        ts.message = !err_msg.empty() ? err_msg : first_msg;
+        details.trackers.push_back(std::move(ts));
+    }
+
+    details.peers.reserve(peers.size());
+    for (const auto& p : peers) {
+        stats::TorrentPeerSnapshot ps{};
+        const lt::tcp::endpoint loc = p.local_endpoint();
+        const lt::tcp::endpoint rem = p.remote_endpoint();
+        ps.remote_endpoint = piece_sched::format_lt_endpoint(rem);
+        ps.local_endpoint = piece_sched::format_lt_endpoint(loc);
+        ps.wan_ifname = resolve_wan_for_endpoints(loc, rem);
+        ps.client = p.client;
+        ps.proto = (p.flags & lt::peer_info::utp_socket) ? "utp" : "tcp";
+        ps.flags = format_peer_flags(p);
+        ps.dl_rate = static_cast<double>(std::max(0, p.payload_down_speed));
+        ps.ul_rate = static_cast<double>(std::max(0, p.payload_up_speed));
+        ps.progress = std::clamp(static_cast<double>(p.progress), 0.0, 1.0);
+        details.peers.push_back(std::move(ps));
+    }
+
+    if (const auto ti = st.torrent_file.lock(); ti && ti->is_valid()) {
+        const lt::file_storage& fs = ti->layout();
+        const int num_files = fs.num_files();
+        details.files.reserve(static_cast<std::size_t>(std::max(0, num_files)));
+        for (int i = 0; i < num_files; ++i) {
+            const lt::file_index_t fi{i};
+            stats::TorrentFileSnapshot f{};
+            f.index = static_cast<int32_t>(i);
+            f.path = fs.file_path(fi);
+            f.size_bytes = static_cast<uint64_t>(
+                std::max<std::int64_t>(0, fs.file_size(fi)));
+            const std::int64_t done_bytes =
+                (static_cast<std::size_t>(i) < file_prog.size())
+                    ? std::max<std::int64_t>(0, file_prog[static_cast<std::size_t>(i)])
+                    : 0;
+            if (f.size_bytes == 0u) {
+                f.progress = 1.0;
+            } else {
+                f.progress = std::clamp(
+                    static_cast<double>(done_bytes) /
+                        static_cast<double>(f.size_bytes),
+                    0.0,
+                    1.0);
+            }
+            if (static_cast<std::size_t>(i) < file_prios.size()) {
+                f.priority = static_cast<int32_t>(
+                    static_cast<std::uint8_t>(file_prios[static_cast<std::size_t>(i)]));
+            } else {
+                f.priority = 1;
+            }
+            details.files.push_back(std::move(f));
+        }
+    }
+
+    return details;
 }
 
 std::string TorrentEngine::libtorrent_version() const {
@@ -1823,7 +2408,15 @@ TorrentEngine::active_peer_sockets() const {
             entry.remote_addr = piece_sched::format_lt_endpoint(rem);
             const std::string wan = resolve_wan_for_endpoints(loc, rem);
             if (!wan.empty()) {
-                if (const auto fit = fwmarks.find(wan); fit != fwmarks.end()) {
+                if (wan == "mptcp") {
+                    if (deps_.active_mptcp_fwmark_provider) {
+                        if (const auto fm = deps_.active_mptcp_fwmark_provider();
+                            fm.has_value()) {
+                            entry.fwmark = *fm;
+                        }
+                    }
+                } else if (const auto fit = fwmarks.find(wan);
+                           fit != fwmarks.end()) {
                     entry.fwmark = fit->second;
                 }
             }
@@ -1885,6 +2478,23 @@ TorrentEngine::make_steer_resolver() {
     return [this, peer_sched_resolver = std::move(peer_sched_resolver)](
                const steer::SteerRequest& req)
                -> std::optional<steer::BridgeDecision> {
+        if (req.hook == steer::HookKind::RedirectRegister) {
+            if (deps_.on_mptcp_redirect_register &&
+                req.local_bound_port != 0u &&
+                !req.addr_str.empty() &&
+                req.port != 0u) {
+                deps_.on_mptcp_redirect_register(
+                    req.sockfd_key,
+                    req.local_bound_port,
+                    req.addr_str,
+                    req.port);
+            }
+            return steer::BridgeDecision{
+                .allow = true,
+                .bypass = true,
+            };
+        }
+
         if (req.hook == steer::HookKind::Close) {
             if (req.sockfd_key != 0u) {
                 std::lock_guard<std::mutex> slk(steered_mutex_);
@@ -1895,6 +2505,9 @@ TorrentEngine::make_steer_resolver() {
                     } else {
                         ++it;
                     }
+                }
+                if (deps_.on_mptcp_redirect_close) {
+                    deps_.on_mptcp_redirect_close(req.sockfd_key);
                 }
             }
             if (peer_sched_resolver) {
@@ -1907,8 +2520,20 @@ TorrentEngine::make_steer_resolver() {
             return std::nullopt;
         }
 
-        if (deps_.peer_sched == nullptr) {
-            return std::nullopt;
+        if (req.protocol == steer::SteerProtocol::Tcp && req.port != 0u &&
+            !req.addr_str.empty()) {
+            std::string listen_ifaces;
+            {
+                std::lock_guard<std::mutex> plk(policy_mutex_);
+                listen_ifaces = current_listen_interfaces_;
+            }
+            if (is_self_listen_endpoint(listen_ifaces, req.addr_str, req.port)) {
+                return steer::BridgeDecision{
+                    .allow = false,
+                    .bypass = false,
+                    .deny_errno = ECONNREFUSED,
+                };
+            }
         }
 
         platform::AddressFamily fam = platform::AddressFamily::Any;
@@ -1918,7 +2543,11 @@ TorrentEngine::make_steer_resolver() {
             fam = platform::AddressFamily::IPv6;
         }
 
+        // Trackers and DHT MUST always use a direct single-WAN path (never MPTCP relay).
         if (tracker_endpoints_.contains(req.addr_str, req.port)) {
+            if (deps_.peer_sched == nullptr) {
+                return std::nullopt;
+            }
             const auto sel =
                 deps_.peer_sched->select_interface_for_tracker_or_dht(fam);
             if (!sel.has_value()) {
@@ -1933,7 +2562,43 @@ TorrentEngine::make_steer_resolver() {
             };
         }
 
-        if (!peer_sched_resolver) {
+        // Outgoing TCP IPv4 peer connects use local MPTCP relay when tunnel is active.
+        if (req.protocol == steer::SteerProtocol::Tcp &&
+            req.family == steer::AddressFamily::IPv4 &&
+            deps_.active_mptcp_relay_port_provider) {
+            if (const auto relay_port = deps_.active_mptcp_relay_port_provider();
+                relay_port.has_value() && *relay_port != 0u) {
+                if (!req.addr_str.empty() && req.port != 0u) {
+                    const std::string remote_ep =
+                        req.addr_str + ":" + std::to_string(req.port);
+                    cache_peer_wan(remote_ep, "mptcp");
+                    if (req.sockfd_key != 0u) {
+                        constexpr std::size_t kMaxPendingSteeredConnects = 8192;
+                        std::lock_guard<std::mutex> slk(steered_mutex_);
+                        while (pending_steered_connects_.size() >=
+                               kMaxPendingSteeredConnects) {
+                            pending_steered_connects_.pop_front();
+                        }
+                        pending_steered_connects_.push_back(SteeredConnEntry{
+                            req.sockfd_key,
+                            remote_ep,
+                            "mptcp",
+                        });
+                    }
+                }
+                return steer::BridgeDecision{
+                    .allow = true,
+                    .bypass = false,
+                    .mark = 0,
+                    .bind_ip = {},
+                    .ifname = "mptcp",
+                    .redirect = true,
+                    .redirect_port = *relay_port,
+                };
+            }
+        }
+
+        if (deps_.peer_sched == nullptr || !peer_sched_resolver) {
             return std::nullopt;
         }
 
@@ -1969,7 +2634,8 @@ TorrentEngine::ComputedPolicy TorrentEngine::compute_network_policy() const {
     const bool has_cfg = deps_.config_mgr != nullptr;
     out.config = has_cfg ? deps_.config_mgr->snapshot() : config::JumpUpConfig{};
     out.enable_outgoing_tcp = out.config.general.enable_tcp;
-    out.enable_outgoing_utp = out.config.general.enable_utp;
+    out.enable_outgoing_utp =
+        (!out.config.general.enable_tcp && out.config.general.enable_utp);
     out.enable_incoming_tcp = out.config.general.enable_tcp;
     out.enable_incoming_utp = out.config.general.enable_utp;
     out.enable_dht = out.config.general.enable_dht;
@@ -2149,7 +2815,17 @@ TorrentEngine::ComputedPolicy TorrentEngine::compute_network_policy() const {
         non_metered_incoming.empty() &&
         metered_incoming.empty();
 
-    if (options_.listen_interfaces_override.has_value()) {
+    if (active_wans.empty()) {
+        out.listen_interfaces =
+            options_.listen_interfaces_override.has_value()
+                ? *options_.listen_interfaces_override
+                : std::string("127.0.0.1:0");
+        out.enable_incoming_tcp = false;
+        out.enable_incoming_utp = false;
+        out.enable_outgoing_tcp = false;
+        out.enable_outgoing_utp = false;
+        out.enable_dht = false;
+    } else if (options_.listen_interfaces_override.has_value()) {
         out.listen_interfaces = *options_.listen_interfaces_override;
         if (all_outbound_only) {
             out.enable_incoming_tcp = false;
@@ -2179,7 +2855,7 @@ TorrentEngine::ComputedPolicy TorrentEngine::compute_network_policy() const {
         out.listen_interfaces = join_csv(eps);
         out.enable_incoming_tcp = out.config.general.enable_tcp;
         out.enable_incoming_utp = out.config.general.enable_utp;
-    } else if (!active_wans.empty()) {
+    } else {
         const auto& chosen = !non_metered_outbound.empty()
                                  ? non_metered_outbound
                                  : metered_outbound;
@@ -2193,8 +2869,6 @@ TorrentEngine::ComputedPolicy TorrentEngine::compute_network_policy() const {
         out.listen_interfaces = join_csv(eps);
         out.enable_incoming_tcp = false;
         out.enable_incoming_utp = false;
-    } else {
-        out.listen_interfaces.clear();
     }
 
     if (options_.outgoing_interfaces_override.has_value()) {

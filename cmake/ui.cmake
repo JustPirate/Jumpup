@@ -10,7 +10,7 @@ add_library(jumpup_ui STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/ui_server.cpp"
 )
 
-# Strictly isolate GPL-2.0 libnftables, Boost, and libtorrent from jumpup_ui.
+# Strictly isolate jumpup_ui from firewall, Boost, and torrent engine dependencies.
 target_link_libraries(jumpup_ui
     PUBLIC
         jumpup_common
@@ -32,25 +32,4 @@ if(MSVC)
     target_compile_options(jumpup_ui PRIVATE /W4 /permissive-)
 else()
     target_compile_options(jumpup_ui PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-add_executable(jumpup_ui_preview
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/jumpup_ui_preview.cpp"
-)
-
-# Strictly link ONLY jumpup_ui (zero libtorrent, zero Boost, zero libnftables).
-target_link_libraries(jumpup_ui_preview
-    PRIVATE
-        jumpup_ui
-)
-
-target_compile_features(jumpup_ui_preview PRIVATE cxx_std_20)
-set_target_properties(jumpup_ui_preview PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-
-if(MSVC)
-    target_compile_options(jumpup_ui_preview PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(jumpup_ui_preview PRIVATE -Wall -Wextra -Wpedantic)
 endif()

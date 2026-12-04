@@ -39,6 +39,27 @@ struct MptcpPolicyPatch {
     bool operator==(const MptcpPolicyPatch&) const = default;
 };
 
+struct GeneralPolicyPatch {
+    std::optional<std::string> save_dir{};
+    std::optional<std::string> log_level{};
+    std::optional<std::string> log_dir{};
+    std::optional<uint16_t> listen_port{};
+    std::optional<bool> enable_tcp{};
+    std::optional<bool> enable_utp{};
+    std::optional<bool> enable_dht{};
+    std::optional<std::vector<std::string>> dht_bootstrap_nodes{};
+    std::optional<bool> strict_unmarked{};
+    std::optional<bool> block_dns_leaks{};
+    std::optional<int64_t> max_download_rate_bps{};
+    std::optional<int64_t> max_upload_rate_bps{};
+    std::optional<int32_t> max_connections{};
+    std::optional<int32_t> max_connections_per_torrent{};
+    std::optional<bool> enable_pex{};
+    std::optional<bool> enable_lsd{};
+
+    bool operator==(const GeneralPolicyPatch&) const = default;
+};
+
 struct ConfigChangeEvent {
     uint64_t generation = 0;
     JumpUpConfig config{};
@@ -72,6 +93,9 @@ public:
 
     common::Result<MptcpConfig> update_mptcp_config(
         const MptcpPolicyPatch& patch);
+
+    common::Result<GeneralConfig> update_general_config(
+        const GeneralPolicyPatch& patch);
 
     common::Result<void> replace_config(JumpUpConfig next);
 

@@ -16,11 +16,12 @@
 extern "C" {
 
 struct JumpUpSteerCRequest {
-    uint8_t hook;       // 0 = Connect, 1 = Bind, 2 = Close
+    uint8_t hook;       // 0 = Connect, 1 = Bind, 2 = Close, 3 = RedirectRegister
     uint8_t family;     // 1 = IPv4, 2 = IPv6
     uint8_t protocol;   // 0 = Unknown, 1 = Tcp, 2 = Udp, 3 = Mptcp
     uint8_t reserved;
     uint16_t port;
+    uint16_t local_bound_port;
     uint8_t addr_bytes[16];
     uint64_t sockfd_key;
 };
@@ -34,6 +35,8 @@ struct JumpUpSteerCDecision {
     int32_t deny_errno;
     char iface[16];
     char bind_ip[64];
+    uint8_t redirect;
+    uint16_t redirect_port;
 };
 
 using JumpUpSteerCallbackFn = void (*)(void* user_data,
@@ -63,6 +66,7 @@ struct SteerRequest {
     std::string addr_str{};
     uint16_t port = 0;
     uint64_t sockfd_key = 0;
+    uint16_t local_bound_port = 0;
 
     bool operator==(const SteerRequest&) const = default;
 };
@@ -74,6 +78,8 @@ struct BridgeDecision {
     std::string bind_ip{};
     std::string ifname{};
     int deny_errno = ENETUNREACH;
+    bool redirect = false;
+    uint16_t redirect_port = 0;
 
     bool operator==(const BridgeDecision&) const = default;
 };

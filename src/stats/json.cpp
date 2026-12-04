@@ -901,13 +901,10 @@ JsonValue to_json(const MptcpStatusSnapshot& s) {
     return JsonValue(std::move(obj));
 }
 
-JsonValue to_json(const GlobalStatusSnapshot& s,
-                  uint64_t sequence,
-                  bool preview_mode) {
+JsonValue to_json(const GlobalStatusSnapshot& s, uint64_t sequence) {
     JsonObject obj;
     obj.emplace("sequence", sequence);
     obj.emplace("platform", s.platform);
-    obj.emplace("preview_mode", preview_mode);
     obj.emplace("capabilities", to_json_capabilities(s.capabilities));
     obj.emplace("active_torrents", s.active_torrents);
     obj.emplace("total_torrents", s.total_torrents);
@@ -1002,6 +999,69 @@ JsonValue to_json(const TorrentTelemetrySnapshot& s) {
     return JsonValue(std::move(obj));
 }
 
+JsonValue to_json(const TorrentTrackerSnapshot& t) {
+    JsonObject obj;
+    obj.emplace("url", t.url);
+    obj.emplace("tier", t.tier);
+    obj.emplace("status", t.status);
+    obj.emplace("peers", t.peers);
+    obj.emplace("next_announce_sec", t.next_announce_sec);
+    obj.emplace("message", t.message);
+    return JsonValue(std::move(obj));
+}
+
+JsonValue to_json(const TorrentPeerSnapshot& p) {
+    JsonObject obj;
+    obj.emplace("remote_endpoint", p.remote_endpoint);
+    obj.emplace("local_endpoint", p.local_endpoint);
+    obj.emplace("wan_ifname", p.wan_ifname);
+    obj.emplace("client", p.client);
+    obj.emplace("proto", p.proto);
+    obj.emplace("flags", p.flags);
+    obj.emplace("dl_rate", p.dl_rate);
+    obj.emplace("ul_rate", p.ul_rate);
+    obj.emplace("progress", p.progress);
+    return JsonValue(std::move(obj));
+}
+
+JsonValue to_json(const TorrentFileSnapshot& f) {
+    JsonObject obj;
+    obj.emplace("index", f.index);
+    obj.emplace("path", f.path);
+    obj.emplace("size_bytes", f.size_bytes);
+    obj.emplace("progress", f.progress);
+    obj.emplace("priority", f.priority);
+    return JsonValue(std::move(obj));
+}
+
+JsonValue to_json(const TorrentDetailsSnapshot& d) {
+    JsonObject obj;
+    obj.emplace("summary", to_json(d.summary));
+
+    JsonArray trackers;
+    trackers.reserve(d.trackers.size());
+    for (const auto& t : d.trackers) {
+        trackers.push_back(to_json(t));
+    }
+    obj.emplace("trackers", std::move(trackers));
+
+    JsonArray peers;
+    peers.reserve(d.peers.size());
+    for (const auto& p : d.peers) {
+        peers.push_back(to_json(p));
+    }
+    obj.emplace("peers", std::move(peers));
+
+    JsonArray files;
+    files.reserve(d.files.size());
+    for (const auto& f : d.files) {
+        files.push_back(to_json(f));
+    }
+    obj.emplace("files", std::move(files));
+
+    return JsonValue(std::move(obj));
+}
+
 JsonValue to_json(const diag::AlertEntry& a) {
     JsonObject obj;
     obj.emplace("id", a.id);
@@ -1015,12 +1075,12 @@ JsonValue to_json(const diag::AlertEntry& a) {
     return JsonValue(std::move(obj));
 }
 
-JsonValue to_json(const SystemSnapshot& s, bool preview_mode) {
+JsonValue to_json(const SystemSnapshot& s) {
     JsonObject obj;
     obj.emplace("sequence", s.sequence);
     obj.emplace("timestamp_ms", to_unix_ms(s.timestamp));
     obj.emplace("timestamp", format_iso8601_utc(s.timestamp));
-    obj.emplace("status", to_json(s.status, s.sequence, preview_mode));
+    obj.emplace("status", to_json(s.status, s.sequence));
 
     JsonArray ifaces;
     ifaces.reserve(s.interfaces.size());
@@ -1142,19 +1202,31 @@ JsonValue to_json(const config::InterfacePolicyConfig& p) {
     return JsonValue(std::move(obj));
 }
 
-JsonValue to_json(const config::JumpUpConfig& c) {
+JsonValue to_json(const config::GeneralConfig& g) {
     JsonObject general;
-    general.emplace("save_dir", c.general.save_dir);
-    general.emplace("log_level", c.general.log_level);
-    general.emplace("log_dir", c.general.log_dir);
-    general.emplace("listen_port", c.general.listen_port);
-    general.emplace("enable_tcp", c.general.enable_tcp);
-    general.emplace("enable_utp", c.general.enable_utp);
-    general.emplace("enable_dht", c.general.enable_dht);
+    general.emplace("save_dir", g.save_dir);
+    general.emplace("log_level", g.log_level);
+    general.emplace("log_dir", g.log_dir);
+    general.emplace("listen_port", g.listen_port);
+    general.emplace("enable_tcp", g.enable_tcp);
+    general.emplace("enable_utp", g.enable_utp);
+    general.emplace("enable_dht", g.enable_dht);
     general.emplace("dht_bootstrap_nodes",
-                    to_string_array(c.general.dht_bootstrap_nodes));
-    general.emplace("strict_unmarked", c.general.strict_unmarked);
-    general.emplace("block_dns_leaks", c.general.block_dns_leaks);
+                    to_string_array(g.dht_bootstrap_nodes));
+    general.emplace("strict_unmarked", g.strict_unmarked);
+    general.emplace("block_dns_leaks", g.block_dns_leaks);
+    general.emplace("max_download_rate_bps", g.max_download_rate_bps);
+    general.emplace("max_upload_rate_bps", g.max_upload_rate_bps);
+    general.emplace("max_connections", g.max_connections);
+    general.emplace("max_connections_per_torrent",
+                    g.max_connections_per_torrent);
+    general.emplace("enable_pex", g.enable_pex);
+    general.emplace("enable_lsd", g.enable_lsd);
+    return JsonValue(std::move(general));
+}
+
+JsonValue to_json(const config::JumpUpConfig& c) {
+    JsonValue general = to_json(c.general);
 
     JsonObject ui;
     ui.emplace("bind", c.ui.bind);

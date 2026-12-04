@@ -23,6 +23,12 @@ struct GeneralConfig {
     std::vector<std::string> dht_bootstrap_nodes{};
     bool strict_unmarked = false;
     bool block_dns_leaks = true;
+    int64_t max_download_rate_bps = 0;
+    int64_t max_upload_rate_bps = 0;
+    int32_t max_connections = 200;
+    int32_t max_connections_per_torrent = 50;
+    bool enable_pex = true;
+    bool enable_lsd = false;
 
     bool operator==(const GeneralConfig&) const = default;
 };

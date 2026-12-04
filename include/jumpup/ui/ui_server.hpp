@@ -6,6 +6,7 @@
 #include "jumpup/stats/stats.hpp"
 #include "jumpup/stats/telemetry_stream.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,17 @@ public:
     [[nodiscard]] virtual common::Result<void> remove_torrent(
         std::string_view id_or_infohash,
         bool delete_files = false) = 0;
+
+    [[nodiscard]] virtual common::Result<void> set_file_priority(
+        std::string_view id_or_infohash,
+        int32_t file_index,
+        int32_t priority) {
+        (void)id_or_infohash;
+        (void)file_index;
+        (void)priority;
+        return common::Result<void>::err(
+            ENOTSUP, "file priority control not supported");
+    }
 };
 
 struct UiDependencies {
@@ -68,7 +80,6 @@ struct UiServerOptions {
     std::size_t max_body_bytes = 16u * 1024u * 1024u;
     std::size_t max_ws_clients = 64;
     std::size_t worker_threads = 4;
-    bool preview_mode = false;
 };
 
 class UiServer {

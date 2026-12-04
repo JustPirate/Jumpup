@@ -264,21 +264,34 @@ bool apply_steering_options(int sockfd,
     }
 
     if (do_bind) {
-        const socklen_t len = static_cast<socklen_t>(decision.iface.size() + 1);
-        if (g_real_setsockopt(sockfd, SOL_SOCKET, SO_BINDTODEVICE, decision.iface.c_str(), len) != 0) {
-            const int saved_errno = errno;
-            char msg[256]{};
-            std::snprintf(msg,
-                          sizeof(msg),
-                          "jumpup_steer: %s(%s) setsockopt(SO_BINDTODEVICE=%s) failed (errno=%d: %s)\n",
-                          hook_name,
-                          format_sockaddr(addr, addrlen).c_str(),
-                          decision.iface.c_str(),
-                          saved_errno,
-                          std::strerror(saved_errno));
-            append_log(cfg.log_path, msg, true);
-            errno = saved_errno;
-            return false;
+        char existing_dev[IFNAMSIZ]{};
+        socklen_t existing_len = static_cast<socklen_t>(sizeof(existing_dev));
+        bool already_bound_same = false;
+        if (::getsockopt(sockfd, SOL_SOCKET, SO_BINDTODEVICE, existing_dev, &existing_len) == 0 &&
+            existing_len > 0) {
+            const std::size_t actual_len =
+                ::strnlen(existing_dev, static_cast<std::size_t>(existing_len));
+            if (std::string_view(existing_dev, actual_len) == decision.iface) {
+                already_bound_same = true;
+            }
+        }
+        if (!already_bound_same) {
+            const socklen_t len = static_cast<socklen_t>(decision.iface.size() + 1);
+            if (g_real_setsockopt(sockfd, SOL_SOCKET, SO_BINDTODEVICE, decision.iface.c_str(), len) != 0) {
+                const int saved_errno = errno;
+                char msg[256]{};
+                std::snprintf(msg,
+                              sizeof(msg),
+                              "jumpup_steer: %s(%s) setsockopt(SO_BINDTODEVICE=%s) failed (errno=%d: %s)\n",
+                              hook_name,
+                              format_sockaddr(addr, addrlen).c_str(),
+                              decision.iface.c_str(),
+                              saved_errno,
+                              std::strerror(saved_errno));
+                append_log(cfg.log_path, msg, true);
+                errno = saved_errno;
+                return false;
+            }
         }
     }
 
@@ -305,6 +318,20 @@ bool is_v4_mapped(const uint8_t bytes[16]) noexcept {
         }
     }
     return bytes[10] == 0xFFu && bytes[11] == 0xFFu;
+}
+
+bool is_mptcp_socket(int sockfd) noexcept {
+#if defined(__linux__) && defined(SO_PROTOCOL)
+    int proto = 0;
+    socklen_t len = static_cast<socklen_t>(sizeof(proto));
+    if (::getsockopt(sockfd, SOL_SOCKET, SO_PROTOCOL, &proto, &len) == 0 &&
+        proto == 262) {  // IPPROTO_MPTCP
+        return true;
+    }
+#else
+    (void)sockfd;
+#endif
+    return false;
 }
 
 uint8_t detect_socket_protocol(int sockfd) noexcept {
@@ -412,11 +439,15 @@ bool build_c_request(int sockfd,
     return false;
 }
 
-bool socket_is_pre_marked_or_bound(int sockfd) noexcept {
+bool socket_is_pre_marked(int sockfd) noexcept {
     uint32_t existing_mark = 0;
     socklen_t mark_len = static_cast<socklen_t>(sizeof(existing_mark));
-    if (::getsockopt(sockfd, SOL_SOCKET, SO_MARK, &existing_mark, &mark_len) == 0 &&
-        existing_mark != 0u) {
+    return ::getsockopt(sockfd, SOL_SOCKET, SO_MARK, &existing_mark, &mark_len) == 0 &&
+           existing_mark != 0u;
+}
+
+bool socket_is_pre_marked_or_bound(int sockfd) noexcept {
+    if (socket_is_pre_marked(sockfd)) {
         return true;
     }
 
@@ -553,8 +584,14 @@ int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
 
     const int entry_errno = errno;
 
+    if (is_mptcp_socket(sockfd)) {
+        errno = entry_errno;
+        return g_real_connect(sockfd, addr, addrlen);
+    }
+
     if (g_bridge_fn.load(std::memory_order_acquire) != nullptr) {
         bool handled_by_bridge = false;
+        JumpUpSteerCRequest creq{};
         JumpUpSteerCDecision cdec{};
         {
             std::shared_lock<std::shared_mutex> lk(g_bridge_mu);
@@ -562,7 +599,6 @@ int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
             void* ud = g_bridge_user_data;
             if (fn != nullptr) {
                 handled_by_bridge = true;
-                JumpUpSteerCRequest creq{};
                 bool is_special_bypass = false;
                 if (!build_c_request(sockfd, addr, addrlen, 0u, creq, is_special_bypass) ||
                     is_special_bypass || socket_is_pre_marked_or_bound(sockfd)) {
@@ -586,6 +622,80 @@ int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
                 return -1;
             }
             if (cdec.bypass != 0u) {
+                errno = entry_errno;
+                return g_real_connect(sockfd, addr, addrlen);
+            }
+
+            if (cdec.redirect != 0u && cdec.redirect_port != 0u &&
+                addr != nullptr && addr->sa_family == AF_INET &&
+                creq.protocol == 1u && creq.family == 1u) {
+                struct sockaddr_in lo_bound {};
+                socklen_t lo_len = static_cast<socklen_t>(sizeof(lo_bound));
+                uint16_t client_port = 0;
+                if (::getsockname(sockfd,
+                                  reinterpret_cast<struct sockaddr*>(&lo_bound),
+                                  &lo_len) == 0 &&
+                    lo_len >= static_cast<socklen_t>(sizeof(lo_bound)) &&
+                    lo_bound.sin_family == AF_INET &&
+                    lo_bound.sin_port != 0u) {
+                    const uint32_t bound_ip = ntohl(lo_bound.sin_addr.s_addr);
+                    if (bound_ip != INADDR_ANY && bound_ip != INADDR_LOOPBACK) {
+                        errno = EINVAL;
+                        return -1;
+                    }
+                    client_port = ntohs(lo_bound.sin_port);
+                } else {
+                    struct sockaddr_in lo_bind {};
+                    lo_bind.sin_family = AF_INET;
+                    lo_bind.sin_port = 0;
+                    lo_bind.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    if (g_real_bind == nullptr) {
+                        errno = ENOSYS;
+                        return -1;
+                    }
+                    if (g_real_bind(
+                            sockfd,
+                            reinterpret_cast<const struct sockaddr*>(&lo_bind),
+                            static_cast<socklen_t>(sizeof(lo_bind))) != 0) {
+                        return -1;
+                    }
+                    lo_len = static_cast<socklen_t>(sizeof(lo_bound));
+                    if (::getsockname(
+                            sockfd,
+                            reinterpret_cast<struct sockaddr*>(&lo_bound),
+                            &lo_len) != 0) {
+                        return -1;
+                    }
+                    client_port = ntohs(lo_bound.sin_port);
+                }
+                if (client_port == 0u) {
+                    errno = EADDRNOTAVAIL;
+                    return -1;
+                }
+                mark_fd_steered(sockfd);
+                {
+                    std::shared_lock<std::shared_mutex> lk(g_bridge_mu);
+                    const auto fn = g_bridge_fn.load(std::memory_order_acquire);
+                    void* ud = g_bridge_user_data;
+                    if (fn != nullptr) {
+                        JumpUpSteerCRequest reg_req = creq;
+                        reg_req.hook = 3u;  // HookKind::RedirectRegister
+                        reg_req.local_bound_port = client_port;
+                        JumpUpSteerCDecision reg_dec{};
+                        fn(ud, &reg_req, &reg_dec);
+                    }
+                }
+                struct sockaddr_in lo_dst {};
+                lo_dst.sin_family = AF_INET;
+                lo_dst.sin_port = htons(cdec.redirect_port);
+                lo_dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                errno = entry_errno;
+                return g_real_connect(
+                    sockfd,
+                    reinterpret_cast<const struct sockaddr*>(&lo_dst),
+                    static_cast<socklen_t>(sizeof(lo_dst)));
+            }
+            if (cdec.redirect != 0u) {
                 errno = entry_errno;
                 return g_real_connect(sockfd, addr, addrlen);
             }
@@ -668,6 +778,11 @@ int bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen) noexcept {
 
     const int entry_errno = errno;
 
+    if (is_mptcp_socket(sockfd)) {
+        errno = entry_errno;
+        return g_real_bind(sockfd, addr, addrlen);
+    }
+
     if (g_bridge_fn.load(std::memory_order_acquire) != nullptr) {
         bool handled_by_bridge = false;
         JumpUpSteerCDecision cdec{};
@@ -680,7 +795,7 @@ int bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen) noexcept {
                 JumpUpSteerCRequest creq{};
                 bool is_special_bypass = false;
                 if (!build_c_request(sockfd, addr, addrlen, 1u, creq, is_special_bypass) ||
-                    is_special_bypass || socket_is_pre_marked_or_bound(sockfd)) {
+                    is_special_bypass || socket_is_pre_marked(sockfd)) {
                     lk.unlock();
                     errno = entry_errno;
                     return g_real_bind(sockfd, addr, addrlen);
@@ -715,6 +830,11 @@ int bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen) noexcept {
 
     const auto cfg = jumpup::steer::load_steer_config_from_env();
     if (cfg.disabled) {
+        errno = entry_errno;
+        return g_real_bind(sockfd, addr, addrlen);
+    }
+
+    if (socket_is_pre_marked(sockfd)) {
         errno = entry_errno;
         return g_real_bind(sockfd, addr, addrlen);
     }
