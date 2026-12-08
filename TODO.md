@@ -102,7 +102,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
   - [x] Structured logging implementation with file rotation and journald integration (`src/diag/logger.cpp`)
   - [x] Diagnostic snapshots (`src/diag/diagnostics.cpp`, `src/diag/alerts.cpp`)
   - [x] Unit test suite (`tests/unit/test_diag.cpp`)
-- [x] **User Interface (`ui`)** *(Verified M3.3 & Section 8: `10/10` `jumpup_ui_tests`, `spa_e2e_check.mjs`, `gw_services.py ws-client`; temporary `jumpup_ui_preview` & `preview_mode` removed)*
+- [x] **User Interface (`ui`)** *(Verified M3.3 & Section 8: `10/10` `jumpup_ui_tests`, `verify_dashboard_browser.mjs --run-spa-check`, `spa_e2e_check.mjs`, `gw_services.py ws-client`; modular assets `src/ui/assets/` synced via `tools/sync_dashboard_assets.py`; temporary `jumpup_ui_preview` & `preview_mode` removed)*
   - [x] Local Web Dashboard (HTTP / WebSocket)
   - [x] Real-time interface bandwidth graphs, health indicators, and toggle switches
   - [x] Torrent management table and peer WAN breakdown views
@@ -146,7 +146,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 ---
 
 ### 8. Next UI & Cleanup Backlog (qBittorrent-Style UX & Mock Removal) (Finished)
-- [x] **qBittorrent-Style Web UI Improvements (`src/ui/dashboard_assets.hpp`, `src/ui/ui_server.cpp`)** *(Verified via `10/10` `jumpup_ui_tests` and `spa_e2e_check.mjs`)*
+- [x] **qBittorrent-Style Web UI Improvements (`src/ui/assets/`, `src/ui/dashboard_assets.hpp`, `src/ui/ui_server.cpp`)** *(Verified via `10/10` `jumpup_ui_tests`, `jumpup_ui_browser_harness` + `tests/ui/verify_dashboard_browser.mjs --run-spa-check`, and `tools/sync_dashboard_assets.py --check`)*
   - [x] Separate cluttered `Overview` tab into dedicated views/panels (Torrents front-and-center, WAN Interfaces, MPTCP/Settings, Alerts, Diagnostics)
   - [x] Add Torrent status filter sidebar (`All`, `Downloading`, `Seeding`, `Paused`, `Completed`, `Errored`), search box, and sortable columns
   - [x] Add bottom Torrent Detail Inspector pane (`General`, `Trackers`, `Peers` with per-WAN interface column, `Content` file list & priorities)

@@ -1,9 +1,9 @@
 # JumpUp Test & Verification Results
 
 **Project:** JumpUp — Multi-WAN BitTorrent Client  
-**Last Updated:** 2026-12-04T11:28:30Z  
+**Last Updated:** 2026-12-08  
 **Target OS:** Arch Linux (`x86_64`, Kernel `7.3.6-arch1-1` observed on `2026-12-04`; initial baseline `7.2.11-arch1-1` on `2026-11-30`)  
-**Current Gate Status:** **Phases 0–4 + Section 8 qBittorrent Web UI & Mock Removal VERIFIED (`ctest` `7/7` / `224` GTest cases across GCC, Clang, ASan+UBSan, `5/5` `Engine=OFF`, `65/65` `Makefile` GCC/Clang, `0` warnings; `tests/integration/` `3/3`; `tests/e2e/` `164/164`; `tests/e2e_full/` `198/198` + `5/5` self-tests)**; Windows/macOS builds & runtime (**`NOT TESTED`**), `systemd-networkd` & `mptcpd` (**`NOT TESTED`**), absent diagnostic tools (`pidstat`/`tshark`/`iperf3`), and Physical Real-World Hardware Experiments (`E1`–`E10`) (**`NOT TESTED`**)
+**Current Gate Status:** **Phases 0–4 + Section 8 Modular Web UI & Browser Verification VERIFIED (`ctest` `7/7` / `224` GTest cases across GCC, Clang, ASan+UBSan, `5/5` `Engine=OFF`, `65/65` `Makefile` GCC/Clang, `0` warnings; `2026-12-08` `sync_dashboard_assets.py --check`, `ctest` `7/7`, `jumpup_ui_tests` `10/10`, & `verify_dashboard_browser.mjs --run-spa-check` PASSED; `tests/integration/` `3/3`; `tests/e2e/` `164/164`; `tests/e2e_full/` `198/198` + `5/5` self-tests)**; Windows/macOS builds & runtime (**`NOT TESTED`**), `systemd-networkd` & `mptcpd` (**`NOT TESTED`**), absent diagnostic tools (`pidstat`/`tshark`/`iperf3`), and Physical Real-World Hardware Experiments (`E1`–`E10`) (**`NOT TESTED`**)
 
 > **Verification Scope & Evidence Integrity (`RULES.md` §1 & §3.10):**  
 > All host hardware, package, service, and network interface records below were directly measured on this host (`2026-11-30` baseline, re-verified on `2026-12-04` under kernel `7.3.6-arch1-1`). All Phase 0–4 unit, adapter, daemon (`jumpup`), `mptcp_mod`, `ui`/`stats` REST/WebSocket/IPC, routing, socket-steering, anti-leak firewall, discovery, health-monitoring, and bandwidth-metering checks—including `tests/integration/` (`3/3`), `tests/e2e/` (`164/164`), and `tests/e2e_full/` (`198/198`)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback/unit harnesses, which verify full software & kernel integration in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. Live Windows/macOS compilation & runtime, physical multi-WAN interfaces (`enp63s0` `NO-CARRIER`, `wwan0`/`usb0` absent, single active `wlan0`), remote MPTCP VPS infrastructure (`E8`), inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
@@ -309,6 +309,14 @@ All checks below were executed on `2026-12-04` (`2026-12-04T11:28:30Z`, kernel `
 - **Daemon CLI Smoke (`build/jumpup`):**
   - `./build/jumpup --version` -> `jumpup 0.1.0` (exit `0`)
   - `./build/jumpup --help` -> prints `--config`, `--ui-bind`, `--ui-port`, `-v/--version`, `-h/--help` (exit `0`)
+
+### 2F.4 Modular Dashboard Assets & Headless Browser Verification (`2026-12-08`)
+
+Executed on `2026-12-08` after refactoring the embedded dashboard into `src/ui/assets/{index.html,dashboard.css,dashboard.js}` synced via `tools/sync_dashboard_assets.py` into `src/ui/dashboard_assets.hpp`, with `jumpup_ui_browser_harness` (`tests/ui/ui_browser_harness.cpp`) and headless Brave CDP + SPA checks (`tests/ui/verify_dashboard_browser.mjs`):
+
+- **Asset Synchronization (`python3 tools/sync_dashboard_assets.py --check`):** `OK` (`16` chunks, `215223` total UTF-8 bytes, exit `0`).
+- **Build & CTest (`cmake --build build && cmake --build build --target jumpup_ui_browser_harness && ctest --test-dir build --output-on-failure`):** `7/7` suites passed (`24.19s` CTest wall time: `jumpup_unit_tests` `1.12s`, `jumpup_steer_bridge_hook_tests` `0.02s`, `jumpup_mptcp_tests` `0.06s`, `jumpup_ui_tests` `2.56s` [`10/10` GTest cases in `2492 ms`], `jumpup_m2_lt_tests` `3.30s`, `jumpup_engine_tests` `12.44s`, `jumpup_daemon_tests` `4.66s`).
+- **Headless Brave CDP & SPA E2E (`node tests/ui/verify_dashboard_browser.mjs --harness build/tests/unit/jumpup_ui_browser_harness --run-spa-check --verbose`):** `PASSED` (`ok: true`, `console_errors: 0`, `page_errors: 0`, `1440x900` & `1024x768` dark/light layout checks, daemon + simulated/demo modes, live WS telemetry, inspector tabs, WAN drawer, settings/MPTCP, logs, diagnostics; `spa_e2e_check`: `{"ok":true,"scripts_compiled":1,"api_calls":9,"ws_opened":["ws://127.0.0.1:44597/api/v1/ws"],"ws_frames":3,"controls_tested":true}`).
 
 ### 2F.3 `RULES.md` §2.7 Header Hygiene, `nm -u`, & `ldd` Isolation
 

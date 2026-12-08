@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `mptcp` — optional Linux `IPPROTO_MPTCP` endpoint management and SOCKS5/VPS tunnel fallback (`E8` physical VPS benchmark `NOT TESTED`)
   - `engine` — unified `libtorrent::session` lifecycle wrapper (`JumpUpSessionPlugin`)
   - `stats` — central telemetry aggregator, RFC 6455 WebSocket stream, and `AF_UNIX` / Named Pipe IPC
-  - `ui` — embedded HTTP/REST/WebSocket server and qBittorrent-style SPA dashboard (with torrent status filters, inspector pane, bulk controls, add/settings modals, and destructive confirmation dialogs)
+  - `ui` — embedded HTTP/REST/WebSocket server and modular qBittorrent-style SPA dashboard (`src/ui/assets/{index.html,dashboard.css,dashboard.js}` synced into `src/ui/dashboard_assets.hpp` via `tools/sync_dashboard_assets.py`, with torrent status filters, inspector pane, bulk controls, add/settings modals, destructive confirmation dialogs, and headless browser harness `tests/ui/verify_dashboard_browser.mjs`)
   - `config` — TOML configuration management and `dht_bootstrap_nodes` validation
   - `diag` — structured logging, alerts, and packet-mark diagnostics
   - `platform` — 6-interface OS abstraction layer (Linux verified; Windows & macOS PAL backends, `CMakePresets.json`, and CI workflows added, live Windows/macOS builds & runtime `NOT TESTED`)
