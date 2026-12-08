@@ -4,6 +4,7 @@
 #include "jumpup/config/config.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -112,6 +113,42 @@ private:
     mutable std::mutex sub_mutex_{};
     SubscriptionId next_sub_id_ = 1;
     std::map<SubscriptionId, ConfigChangeCallback> subscribers_{};
+};
+
+class ConfigAutoSaver {
+public:
+    using ErrorCallback = std::function<void(const common::Error&)>;
+    using BeforeSaveTransform = std::function<JumpUpConfig(JumpUpConfig)>;
+
+    ConfigAutoSaver(std::shared_ptr<ConfigManager> mgr,
+                    std::filesystem::path target_path,
+                    ErrorCallback on_error = {},
+                    BeforeSaveTransform before_save = {});
+    ~ConfigAutoSaver();
+
+    ConfigAutoSaver(const ConfigAutoSaver&) = delete;
+    ConfigAutoSaver& operator=(const ConfigAutoSaver&) = delete;
+
+    void detach() noexcept;
+    [[nodiscard]] const std::filesystem::path& path() const noexcept;
+    [[nodiscard]] uint64_t last_saved_generation() const noexcept;
+
+private:
+    struct State {
+        std::filesystem::path target_path{};
+        ErrorCallback on_error{};
+        BeforeSaveTransform before_save{};
+        mutable std::mutex save_mutex{};
+        uint64_t last_saved_generation = 0;
+        bool detached = false;
+    };
+
+    static void on_change(const std::shared_ptr<State>& st,
+                          const ConfigChangeEvent& ev);
+
+    std::shared_ptr<ConfigManager> mgr_;
+    std::shared_ptr<State> state_;
+    ConfigManager::SubscriptionId sub_id_ = 0;
 };
 
 }  // namespace jumpup::config

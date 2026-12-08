@@ -297,4 +297,77 @@ void ConfigManager::notify_subscribers(const ConfigChangeEvent& event) {
     }
 }
 
+ConfigAutoSaver::ConfigAutoSaver(std::shared_ptr<ConfigManager> mgr,
+                                 std::filesystem::path target_path,
+                                 ErrorCallback on_error,
+                                 BeforeSaveTransform before_save)
+    : mgr_(std::move(mgr)),
+      state_(std::make_shared<State>()) {
+    state_->target_path = std::move(target_path);
+    state_->on_error = std::move(on_error);
+    state_->before_save = std::move(before_save);
+
+    if (mgr_ && !state_->target_path.empty()) {
+        std::weak_ptr<State> weak_state(state_);
+        sub_id_ = mgr_->subscribe([weak_state](const ConfigChangeEvent& ev) {
+            if (auto st = weak_state.lock()) {
+                ConfigAutoSaver::on_change(st, ev);
+            }
+        });
+    }
+}
+
+ConfigAutoSaver::~ConfigAutoSaver() {
+    detach();
+}
+
+void ConfigAutoSaver::detach() noexcept {
+    if (state_) {
+        std::lock_guard<std::mutex> lock(state_->save_mutex);
+        state_->detached = true;
+    }
+    if (mgr_ && sub_id_ != 0u) {
+        try {
+            mgr_->unsubscribe(sub_id_);
+        } catch (...) {
+        }
+        sub_id_ = 0;
+    }
+}
+
+const std::filesystem::path& ConfigAutoSaver::path() const noexcept {
+    return state_->target_path;
+}
+
+uint64_t ConfigAutoSaver::last_saved_generation() const noexcept {
+    if (!state_) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(state_->save_mutex);
+    return state_->last_saved_generation;
+}
+
+void ConfigAutoSaver::on_change(const std::shared_ptr<State>& st,
+                                const ConfigChangeEvent& ev) {
+    if (!st || st->target_path.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(st->save_mutex);
+    if (st->detached || ev.generation <= st->last_saved_generation) {
+        return;
+    }
+    JumpUpConfig cfg_to_write = ev.config;
+    if (st->before_save) {
+        cfg_to_write = st->before_save(std::move(cfg_to_write));
+    }
+    const auto res = save_config(st->target_path, cfg_to_write);
+    if (!res) {
+        if (st->on_error) {
+            st->on_error(res.error());
+        }
+        return;
+    }
+    st->last_saved_generation = ev.generation;
+}
+
 }  // namespace jumpup::config

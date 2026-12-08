@@ -19,6 +19,12 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace jumpup::config {
 
 namespace {
@@ -50,6 +56,167 @@ bool is_whitespace_only(std::string_view sv) noexcept {
     }
     return true;
 }
+
+bool has_control_chars(std::string_view sv) noexcept {
+    for (const char raw_ch : sv) {
+        if (static_cast<unsigned char>(raw_ch) < 0x20u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string trim_ascii_ws(std::string_view sv) {
+    std::size_t start = 0;
+    while (start < sv.size() &&
+           std::isspace(static_cast<unsigned char>(sv[start])) != 0) {
+        ++start;
+    }
+    std::size_t end = sv.size();
+    while (end > start &&
+           std::isspace(static_cast<unsigned char>(sv[end - 1])) != 0) {
+        --end;
+    }
+    return std::string(sv.substr(start, end - start));
+}
+
+std::filesystem::path normalize_dir_path(const std::filesystem::path& p) {
+    std::filesystem::path norm = p.lexically_normal();
+    while (norm.has_relative_path() && norm.filename().empty()) {
+        const auto parent = norm.parent_path();
+        if (parent == norm || parent.empty()) {
+            break;
+        }
+        norm = parent;
+    }
+    if (norm.empty()) {
+        return std::filesystem::path(".");
+    }
+    return norm;
+}
+
+std::filesystem::path join_home_subpath(std::string_view home,
+                                        std::string_view rest) {
+    while (!rest.empty() && (rest.front() == '/'
+#if defined(_WIN32)
+                             || rest.front() == '\\'
+#endif
+                             )) {
+        rest.remove_prefix(1);
+    }
+    std::filesystem::path base(home);
+    if (rest.empty()) {
+        return normalize_dir_path(base);
+    }
+    return normalize_dir_path(base / std::filesystem::path(rest));
+}
+
+#if !defined(_WIN32)
+std::optional<std::filesystem::path> parse_xdg_user_dirs_download(
+    const std::filesystem::path& user_dirs_path,
+    const std::optional<std::string>& home) {
+    std::error_code ec;
+    if (!std::filesystem::exists(user_dirs_path, ec) || ec ||
+        !std::filesystem::is_regular_file(user_dirs_path, ec) || ec) {
+        return std::nullopt;
+    }
+    std::ifstream ifs(user_dirs_path);
+    if (!ifs.is_open()) {
+        return std::nullopt;
+    }
+
+    std::optional<std::filesystem::path> resolved;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        const std::string trimmed = trim_ascii_ws(line);
+        if (trimmed.empty() || trimmed.front() == '#') {
+            continue;
+        }
+        constexpr std::string_view kKey = "XDG_DOWNLOAD_DIR";
+        if (trimmed.rfind(kKey, 0) != 0) {
+            continue;
+        }
+        std::string_view rest(trimmed);
+        rest.remove_prefix(kKey.size());
+        std::size_t eq_pos = 0;
+        while (eq_pos < rest.size() &&
+               std::isspace(static_cast<unsigned char>(rest[eq_pos])) != 0) {
+            ++eq_pos;
+        }
+        if (eq_pos >= rest.size() || rest[eq_pos] != '=') {
+            continue;
+        }
+        rest.remove_prefix(eq_pos + 1);
+        std::string rhs = trim_ascii_ws(rest);
+        if (rhs.empty()) {
+            continue;
+        }
+
+        std::string raw_val;
+        if (rhs.front() == '"' || rhs.front() == '\'') {
+            const char quote = rhs.front();
+            bool closed = false;
+            std::size_t i = 1;
+            for (; i < rhs.size(); ++i) {
+                const char ch = rhs[i];
+                if (quote == '"' && ch == '\\' && i + 1 < rhs.size()) {
+                    raw_val.push_back(rhs[i + 1]);
+                    ++i;
+                    continue;
+                }
+                if (ch == quote) {
+                    closed = true;
+                    ++i;
+                    break;
+                }
+                raw_val.push_back(ch);
+            }
+            if (!closed) {
+                continue;
+            }
+            const std::string trailing = trim_ascii_ws(std::string_view(rhs).substr(i));
+            if (!trailing.empty() && trailing.front() != '#') {
+                continue;
+            }
+        } else {
+            const std::size_t hash_pos = rhs.find('#');
+            if (hash_pos != std::string::npos) {
+                rhs.resize(hash_pos);
+            }
+            raw_val = trim_ascii_ws(rhs);
+        }
+
+        if (raw_val.empty() || has_control_chars(raw_val)) {
+            continue;
+        }
+
+        std::filesystem::path candidate;
+        if (raw_val == "$HOME" || raw_val == "${HOME}") {
+            if (!home.has_value() || home->empty()) {
+                continue;
+            }
+            candidate = normalize_dir_path(std::filesystem::path(*home));
+        } else if (raw_val.rfind("$HOME/", 0) == 0) {
+            if (!home.has_value() || home->empty()) {
+                continue;
+            }
+            candidate = join_home_subpath(*home, std::string_view(raw_val).substr(6));
+        } else if (raw_val.rfind("${HOME}/", 0) == 0) {
+            if (!home.has_value() || home->empty()) {
+                continue;
+            }
+            candidate = join_home_subpath(*home, std::string_view(raw_val).substr(8));
+        } else {
+            candidate = normalize_dir_path(std::filesystem::path(raw_val));
+        }
+
+        if (!candidate.empty() && candidate.is_absolute()) {
+            resolved = std::move(candidate);
+        }
+    }
+    return resolved;
+}
+#endif
 
 bool is_ascii_digit(char ch) noexcept {
     return ch >= '0' && ch <= '9';
@@ -740,6 +907,252 @@ common::Result<void> validate_mptcp_config(const MptcpConfig& mptcp) {
 
 }  // namespace
 
+std::filesystem::path resolve_default_download_dir() {
+    DownloadPathEnv env{};
+    env.home = get_env_nonempty("HOME");
+    env.xdg_config_home = get_env_nonempty("XDG_CONFIG_HOME");
+    env.xdg_download_dir = get_env_nonempty("XDG_DOWNLOAD_DIR");
+    env.user_profile = get_env_nonempty("USERPROFILE");
+    return resolve_default_download_dir(env);
+}
+
+std::filesystem::path resolve_default_download_dir(const DownloadPathEnv& env) {
+#if defined(_WIN32)
+    if (env.user_profile.has_value() && !env.user_profile->empty()) {
+        return normalize_dir_path(std::filesystem::path(*env.user_profile) /
+                                  "Downloads");
+    }
+    if (env.home.has_value() && !env.home->empty()) {
+        return normalize_dir_path(std::filesystem::path(*env.home) /
+                                  "Downloads");
+    }
+    return std::filesystem::path("./downloads");
+#else
+    if (env.xdg_download_dir.has_value() && !env.xdg_download_dir->empty() &&
+        !has_control_chars(*env.xdg_download_dir)) {
+        const std::filesystem::path env_path(*env.xdg_download_dir);
+        if (env_path.is_absolute()) {
+            return normalize_dir_path(env_path);
+        }
+    }
+
+    std::filesystem::path user_dirs_path;
+    if (env.xdg_config_home.has_value() && !env.xdg_config_home->empty()) {
+        user_dirs_path =
+            std::filesystem::path(*env.xdg_config_home) / "user-dirs.dirs";
+    } else if (env.home.has_value() && !env.home->empty()) {
+        user_dirs_path =
+            std::filesystem::path(*env.home) / ".config" / "user-dirs.dirs";
+    }
+    if (!user_dirs_path.empty()) {
+        if (const auto parsed =
+                parse_xdg_user_dirs_download(user_dirs_path, env.home);
+            parsed.has_value()) {
+            return *parsed;
+        }
+    }
+
+    if (env.home.has_value() && !env.home->empty()) {
+        return normalize_dir_path(std::filesystem::path(*env.home) /
+                                  "Downloads");
+    }
+    return std::filesystem::path("./downloads");
+#endif
+}
+
+std::string default_save_dir() {
+    return resolve_default_download_dir().string();
+}
+
+common::Result<std::filesystem::path> validate_download_dir_path(
+    std::string_view raw_path,
+    bool create_if_missing) {
+    DownloadPathEnv env{};
+    env.home = get_env_nonempty("HOME");
+    env.xdg_config_home = get_env_nonempty("XDG_CONFIG_HOME");
+    env.xdg_download_dir = get_env_nonempty("XDG_DOWNLOAD_DIR");
+    env.user_profile = get_env_nonempty("USERPROFILE");
+    return validate_download_dir_path(raw_path, env, create_if_missing);
+}
+
+common::Result<std::filesystem::path> validate_download_dir_path(
+    std::string_view raw_path,
+    const DownloadPathEnv& env,
+    bool create_if_missing) {
+    if (raw_path.empty() || is_whitespace_only(raw_path)) {
+        return common::Result<std::filesystem::path>::err(
+            EINVAL, "download directory path must not be empty");
+    }
+    if (has_control_chars(raw_path)) {
+        return common::Result<std::filesystem::path>::err(
+            EINVAL, "download directory path must not contain control characters");
+    }
+
+    std::filesystem::path expanded;
+    if (raw_path == "~") {
+        if (!env.home.has_value() || env.home->empty()) {
+            return common::Result<std::filesystem::path>::err(
+                EINVAL, "cannot expand '~' because HOME is not set");
+        }
+        expanded = std::filesystem::path(*env.home);
+    } else if (raw_path.rfind("~/", 0) == 0
+#if defined(_WIN32)
+               || raw_path.rfind("~\\", 0) == 0
+#endif
+    ) {
+        if (!env.home.has_value() || env.home->empty()) {
+            return common::Result<std::filesystem::path>::err(
+                EINVAL, "cannot expand '~/' because HOME is not set");
+        }
+        expanded = join_home_subpath(*env.home, raw_path.substr(2));
+    } else if (raw_path.front() == '~') {
+        return common::Result<std::filesystem::path>::err(
+            EINVAL,
+            "unsupported '~user' path syntax; use an explicit path or '~/...'");
+    } else {
+        expanded = std::filesystem::path(raw_path);
+    }
+
+    const std::filesystem::path normalized = normalize_dir_path(expanded);
+
+    auto check_dir_writable = [](const std::filesystem::path& dir,
+                                 std::string_view role) -> common::Result<void> {
+#if defined(_WIN32)
+        std::error_code pec;
+        const auto st = std::filesystem::status(dir, pec);
+        if (pec) {
+            const int err = pec.value() != 0 ? pec.value() : EIO;
+            return common::Result<void>::err(
+                common::Error::from_errno(
+                    err, std::string(role) + " '" + dir.string() + "'"));
+        }
+        if ((st.permissions() & std::filesystem::perms::owner_write) ==
+                std::filesystem::perms::none ||
+            ::_waccess(dir.c_str(), 2) != 0) {
+            const int err = errno != 0 ? errno : EACCES;
+            return common::Result<void>::err(
+                common::Error::from_errno(
+                    err,
+                    std::string(role) + " is not writable '" + dir.string() +
+                        "'"));
+        }
+        return common::Result<void>::ok();
+#else
+        if (::access(dir.c_str(), W_OK | X_OK) != 0) {
+            const int err = errno != 0 ? errno : EACCES;
+            return common::Result<void>::err(
+                common::Error::from_errno(
+                    err,
+                    std::string(role) + " is not writable '" + dir.string() +
+                        "'"));
+        }
+        return common::Result<void>::ok();
+#endif
+    };
+
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(normalized, ec);
+    if (ec) {
+        const int err = ec.value() != 0 ? ec.value() : EIO;
+        return common::Result<std::filesystem::path>::err(
+            common::Error::from_errno(
+                err, "inspect download directory '" + normalized.string() + "'"));
+    }
+
+    if (exists) {
+        const bool is_dir = std::filesystem::is_directory(normalized, ec);
+        if (ec) {
+            const int err = ec.value() != 0 ? ec.value() : EIO;
+            return common::Result<std::filesystem::path>::err(
+                common::Error::from_errno(
+                    err,
+                    "inspect download directory '" + normalized.string() + "'"));
+        }
+        if (!is_dir) {
+            return common::Result<std::filesystem::path>::err(
+                ENOTDIR,
+                "download path exists and is not a directory: '" +
+                    normalized.string() + "'");
+        }
+        const auto wres = check_dir_writable(normalized, "download directory");
+        if (!wres) {
+            return common::Result<std::filesystem::path>::err(wres.error());
+        }
+        return common::Result<std::filesystem::path>::ok(normalized);
+    }
+
+    std::filesystem::path ancestor =
+        normalized.parent_path().empty() ? std::filesystem::path(".")
+                                         : normalized.parent_path();
+    while (!ancestor.empty()) {
+        std::error_code aec;
+        const bool anc_exists = std::filesystem::exists(ancestor, aec);
+        if (aec) {
+            const int err = aec.value() != 0 ? aec.value() : EIO;
+            return common::Result<std::filesystem::path>::err(
+                common::Error::from_errno(
+                    err,
+                    "inspect parent directory '" + ancestor.string() + "'"));
+        }
+        if (anc_exists) {
+            break;
+        }
+        const auto next = ancestor.parent_path();
+        if (next == ancestor) {
+            ancestor.clear();
+            break;
+        }
+        ancestor = next;
+    }
+    if (ancestor.empty()) {
+        ancestor = std::filesystem::path(".");
+    }
+
+    const bool anc_is_dir = std::filesystem::is_directory(ancestor, ec);
+    if (ec) {
+        const int err = ec.value() != 0 ? ec.value() : EIO;
+        return common::Result<std::filesystem::path>::err(
+            common::Error::from_errno(
+                err, "inspect parent directory '" + ancestor.string() + "'"));
+    }
+    if (!anc_is_dir) {
+        return common::Result<std::filesystem::path>::err(
+            ENOTDIR,
+            "parent path is not a directory: '" + ancestor.string() + "'");
+    }
+
+    const auto anc_wres = check_dir_writable(ancestor, "parent directory");
+    if (!anc_wres) {
+        return common::Result<std::filesystem::path>::err(anc_wres.error());
+    }
+
+    if (create_if_missing) {
+        std::filesystem::create_directories(normalized, ec);
+        if (ec) {
+            const int err = ec.value() != 0 ? ec.value() : EIO;
+            return common::Result<std::filesystem::path>::err(
+                common::Error::from_errno(
+                    err,
+                    "create download directory '" + normalized.string() + "'"));
+        }
+        const bool created_is_dir = std::filesystem::is_directory(normalized, ec);
+        if (ec || !created_is_dir) {
+            return common::Result<std::filesystem::path>::err(
+                ENOTDIR,
+                "created path is not a directory: '" + normalized.string() +
+                    "'");
+        }
+        const auto created_wres =
+            check_dir_writable(normalized, "download directory");
+        if (!created_wres) {
+            return common::Result<std::filesystem::path>::err(
+                created_wres.error());
+        }
+    }
+
+    return common::Result<std::filesystem::path>::ok(normalized);
+}
+
 std::vector<std::filesystem::path> resolve_default_config_paths() {
     ConfigPathEnv env{};
     env.home = get_env_nonempty("HOME");
@@ -800,6 +1213,130 @@ std::optional<std::filesystem::path> find_existing_config_path(
     return std::nullopt;
 }
 
+std::optional<std::filesystem::path> resolve_user_config_path() {
+    ConfigPathEnv env{};
+    env.home = get_env_nonempty("HOME");
+    env.xdg_config_home = get_env_nonempty("XDG_CONFIG_HOME");
+    env.app_data = get_env_nonempty("APPDATA");
+    env.program_data = get_env_nonempty("ProgramData");
+    return resolve_user_config_path(env);
+}
+
+std::optional<std::filesystem::path> resolve_user_config_path(
+    const ConfigPathEnv& env) {
+#if defined(_WIN32)
+    if (env.app_data.has_value() && !env.app_data->empty()) {
+        return std::filesystem::path(*env.app_data) / "jumpup" /
+               "config.toml";
+    }
+    if (env.home.has_value() && !env.home->empty()) {
+        return std::filesystem::path(*env.home) / "AppData" / "Roaming" /
+               "jumpup" / "config.toml";
+    }
+    return std::nullopt;
+#else
+    if (env.xdg_config_home.has_value() && !env.xdg_config_home->empty()) {
+        return std::filesystem::path(*env.xdg_config_home) / "jumpup" /
+               "config.toml";
+    }
+    if (env.home.has_value() && !env.home->empty()) {
+        return std::filesystem::path(*env.home) / ".config" / "jumpup" /
+               "config.toml";
+    }
+    return std::nullopt;
+#endif
+}
+
+bool is_config_path_writable(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return false;
+    }
+
+    const std::filesystem::path parent =
+        path.parent_path().empty() ? std::filesystem::path(".")
+                                   : path.parent_path();
+    std::error_code ec;
+    const bool target_exists = std::filesystem::exists(path, ec);
+    if (ec) {
+        return false;
+    }
+
+#if defined(_WIN32)
+    if (target_exists) {
+        if (std::filesystem::is_directory(path, ec) || ec) {
+            return false;
+        }
+        const auto st = std::filesystem::status(path, ec);
+        if (ec ||
+            (st.permissions() & std::filesystem::perms::owner_write) ==
+                std::filesystem::perms::none) {
+            return false;
+        }
+        if (::_waccess(path.c_str(), 2) != 0) {
+            return false;
+        }
+        return std::filesystem::is_directory(parent, ec) && !ec &&
+               ::_waccess(parent.c_str(), 2) == 0;
+    }
+
+    std::filesystem::path ancestor = parent;
+    while (!ancestor.empty()) {
+        std::error_code aec;
+        if (std::filesystem::exists(ancestor, aec)) {
+            if (aec) {
+                return false;
+            }
+            break;
+        }
+        if (aec) {
+            return false;
+        }
+        const auto next = ancestor.parent_path();
+        if (next == ancestor) {
+            break;
+        }
+        ancestor = next;
+    }
+    if (ancestor.empty()) {
+        ancestor = std::filesystem::path(".");
+    }
+    return std::filesystem::is_directory(ancestor, ec) && !ec &&
+           ::_waccess(ancestor.c_str(), 2) == 0;
+#else
+    if (target_exists) {
+        if (std::filesystem::is_directory(path, ec) || ec) {
+            return false;
+        }
+        return ::access(path.c_str(), W_OK) == 0 &&
+               ::access(parent.c_str(), W_OK | X_OK) == 0;
+    }
+
+    std::filesystem::path ancestor = parent;
+    while (!ancestor.empty()) {
+        std::error_code aec;
+        if (std::filesystem::exists(ancestor, aec)) {
+            if (aec) {
+                return false;
+            }
+            break;
+        }
+        if (aec) {
+            return false;
+        }
+        const auto next = ancestor.parent_path();
+        if (next == ancestor) {
+            break;
+        }
+        ancestor = next;
+    }
+    if (ancestor.empty()) {
+        ancestor = std::filesystem::path(".");
+    }
+    return std::filesystem::is_directory(ancestor, ec) && !ec &&
+           ::access(ancestor.c_str(), W_OK | X_OK) == 0;
+#endif
+}
+
 common::Result<void> validate_interface_policy(
     std::string_view ifname,
     const InterfacePolicyConfig& policy) {
@@ -833,6 +1370,10 @@ common::Result<void> validate_config(const JumpUpConfig& cfg) {
     if (cfg.general.save_dir.empty() || is_whitespace_only(cfg.general.save_dir)) {
         return common::Result<void>::err(EINVAL,
                                          "general.save_dir must not be empty");
+    }
+    if (has_control_chars(cfg.general.save_dir)) {
+        return common::Result<void>::err(
+            EINVAL, "general.save_dir must not contain control characters");
     }
     if (!is_valid_log_level(cfg.general.log_level)) {
         return common::Result<void>::err(
@@ -1236,3 +1777,4 @@ common::Result<void> save_config(const std::filesystem::path& path,
 }
 
 }  // namespace jumpup::config
+

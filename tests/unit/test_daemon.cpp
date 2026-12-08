@@ -1,15 +1,32 @@
 #define JUMPUP_DAEMON_UNIT_TEST 1
 #include "../../src/app/main.cpp"
 
+#include "jumpup/stats/json.hpp"
+
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -20,6 +37,204 @@ std::filesystem::path make_temp_dir(const std::string& name) {
     std::filesystem::remove_all(base, ec);
     std::filesystem::create_directories(base, ec);
     return base;
+}
+
+struct ScopedTempDir {
+    std::filesystem::path path;
+    explicit ScopedTempDir(const std::string& name)
+        : path(make_temp_dir(name)) {}
+    ~ScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+    ScopedTempDir(const ScopedTempDir&) = delete;
+    ScopedTempDir& operator=(const ScopedTempDir&) = delete;
+};
+
+uint16_t allocate_free_ui_port() {
+    auto cfg_mgr = std::make_shared<jumpup::config::ConfigManager>();
+    jumpup::stats::StatsAggregator stats;
+    jumpup::ui::UiDependencies udeps{};
+    udeps.config_mgr = cfg_mgr;
+    udeps.stats = &stats;
+
+    jumpup::ui::UiServer probe(
+        std::move(udeps),
+        jumpup::ui::UiServerOptions{.bind = "127.0.0.1", .port = 0});
+    if (!probe.start().has_value()) {
+        return 0;
+    }
+    const uint16_t port = probe.actual_port();
+    probe.stop();
+    return port;
+}
+
+struct SimpleHttpResponse {
+    bool ok = false;
+    int status_code = 0;
+    std::string body{};
+};
+
+#if defined(_WIN32)
+using TestSock = SOCKET;
+constexpr TestSock kBadSock = INVALID_SOCKET;
+void close_test_sock(TestSock s) noexcept {
+    if (s != kBadSock) {
+        ::closesocket(s);
+    }
+}
+int poll_test_sock(TestSock s, int timeout_ms) noexcept {
+    WSAPOLLFD pfd{s, POLLRDNORM, 0};
+    return ::WSAPoll(&pfd, 1, timeout_ms);
+}
+int send_test_sock(TestSock s, const char* data, std::size_t len) noexcept {
+    return ::send(s, data, static_cast<int>(len), 0);
+}
+int recv_test_sock(TestSock s, char* data, std::size_t len) noexcept {
+    return ::recv(s, data, static_cast<int>(len), 0);
+}
+int last_test_sock_err() noexcept {
+    const int w = ::WSAGetLastError();
+    if (w == WSAEINTR) return EINTR;
+    if (w == WSAEWOULDBLOCK) return EWOULDBLOCK;
+    return EIO;
+}
+#else
+using TestSock = int;
+constexpr TestSock kBadSock = -1;
+void close_test_sock(TestSock fd) noexcept {
+    if (fd >= 0) {
+        ::close(fd);
+    }
+}
+int poll_test_sock(TestSock fd, int timeout_ms) noexcept {
+    pollfd pfd{fd, POLLIN, 0};
+    while (true) {
+        const int rc = ::poll(&pfd, 1, timeout_ms);
+        if (rc < 0 && errno == EINTR) {
+            continue;
+        }
+        return rc;
+    }
+}
+ssize_t send_test_sock(TestSock fd, const char* data, std::size_t len) noexcept {
+#if defined(MSG_NOSIGNAL)
+    return ::send(fd, data, len, MSG_NOSIGNAL);
+#else
+    return ::send(fd, data, len, 0);
+#endif
+}
+ssize_t recv_test_sock(TestSock fd, char* data, std::size_t len) noexcept {
+    return ::recv(fd, data, len, 0);
+}
+int last_test_sock_err() noexcept {
+    return errno;
+}
+#endif
+
+SimpleHttpResponse http_request_127(
+    uint16_t port,
+    std::string_view method,
+    std::string_view target,
+    std::string_view body = {}) {
+    SimpleHttpResponse out{};
+    const TestSock sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == kBadSock) {
+        return out;
+    }
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) != 1 ||
+        ::connect(sock, reinterpret_cast<const sockaddr*>(&addr),
+                  sizeof(addr)) != 0) {
+        close_test_sock(sock);
+        return out;
+    }
+
+    std::string req;
+    req.append(method);
+    req.push_back(' ');
+    req.append(target);
+    req.append(" HTTP/1.1\r\nHost: 127.0.0.1:");
+    req.append(std::to_string(port));
+    req.append("\r\nConnection: close\r\n");
+    if (!body.empty() || method == "POST") {
+        req.append("Content-Type: application/json\r\nContent-Length: ");
+        req.append(std::to_string(body.size()));
+        req.append("\r\n");
+    }
+    req.append("\r\n");
+    req.append(body);
+
+    std::size_t sent = 0;
+    while (sent < req.size()) {
+        const auto n = send_test_sock(sock, req.data() + sent, req.size() - sent);
+        if (n > 0) {
+            sent += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n < 0 && last_test_sock_err() == EINTR) {
+            continue;
+        }
+        close_test_sock(sock);
+        return out;
+    }
+
+    std::string raw;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    char buf[8192]{};
+    while (true) {
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (rem.count() <= 0) {
+            close_test_sock(sock);
+            return out;
+        }
+        const int prc = poll_test_sock(
+            sock, static_cast<int>(std::min<long long>(rem.count(), 250)));
+        if (prc < 0) {
+            close_test_sock(sock);
+            return out;
+        }
+        if (prc == 0) {
+            continue;
+        }
+        const auto n = recv_test_sock(sock, buf, sizeof(buf));
+        if (n > 0) {
+            raw.append(buf, static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n == 0) {
+            break;
+        }
+        const int err = last_test_sock_err();
+        if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK) {
+            continue;
+        }
+        break;
+    }
+    close_test_sock(sock);
+
+    const std::size_t hdr_end = raw.find("\r\n\r\n");
+    if (hdr_end == std::string::npos) {
+        return out;
+    }
+    const std::size_t first_crlf = raw.find("\r\n");
+    const std::string_view sline =
+        (first_crlf == std::string::npos || first_crlf > hdr_end)
+            ? std::string_view(raw.data(), hdr_end)
+            : std::string_view(raw.data(), first_crlf);
+    const std::size_t sp1 = sline.find(' ');
+    if (sp1 == std::string_view::npos || sp1 + 4u > sline.size()) {
+        return out;
+    }
+    out.status_code = std::stoi(std::string(sline.substr(sp1 + 1u, 3u)));
+    out.body = raw.substr(hdr_end + 4u);
+    out.ok = true;
+    return out;
 }
 
 TEST(DaemonCliTest, VersionAndHelp) {
@@ -43,6 +258,8 @@ TEST(DaemonCliTest, VersionAndHelp) {
     EXPECT_NE(help_res.value().stdout_text.find("--config"), std::string::npos);
     EXPECT_NE(help_res.value().stdout_text.find("--ui-bind"), std::string::npos);
     EXPECT_NE(help_res.value().stdout_text.find("--ui-port"), std::string::npos);
+    EXPECT_NE(help_res.value().stdout_text.find("--non-interactive"),
+              std::string::npos);
 }
 
 TEST(DaemonCliTest, ParsesValidOptionsAndOverrides) {
@@ -57,12 +274,19 @@ TEST(DaemonCliTest, ParsesValidOptionsAndOverrides) {
     const auto res = jumpup::app::parse_cli_args(6, argv);
     ASSERT_TRUE(res.has_value()) << res.error().message;
     EXPECT_FALSE(res.value().exit_early);
+    EXPECT_FALSE(res.value().options.non_interactive);
     ASSERT_TRUE(res.value().options.config_path.has_value());
     EXPECT_EQ(res.value().options.config_path->string(), "/tmp/custom.toml");
     ASSERT_TRUE(res.value().options.ui_bind.has_value());
     EXPECT_EQ(*res.value().options.ui_bind, "::1");
     ASSERT_TRUE(res.value().options.ui_port.has_value());
     EXPECT_EQ(*res.value().options.ui_port, 9091u);
+
+    const char* ni_argv[] = {"jumpup", "--non-interactive"};
+    const auto ni_res = jumpup::app::parse_cli_args(2, ni_argv);
+    ASSERT_TRUE(ni_res.has_value()) << ni_res.error().message;
+    EXPECT_FALSE(ni_res.value().exit_early);
+    EXPECT_TRUE(ni_res.value().options.non_interactive);
 }
 
 TEST(DaemonCliTest, RejectsInvalidFlagsBindAndPorts) {
@@ -150,6 +374,46 @@ TEST(DaemonConfigTest, RejectsMissingConfigAndInvalidUiBindInToml) {
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+TEST(DaemonConfigTest, FirstLaunchCreatesDefaultConfigFile) {
+    ScopedTempDir tmp("first_launch");
+    const auto xdg = tmp.path / "xdg_cfg";
+    const auto home = tmp.path / "home";
+    const auto expected_cfg = xdg / "jumpup" / "config.toml";
+
+    ASSERT_FALSE(std::filesystem::exists(expected_cfg));
+
+    jumpup::config::ConfigPathEnv env{};
+    env.xdg_config_home = xdg.string();
+    env.home = home.string();
+
+    jumpup::app::CliOptions opts{};
+    std::vector<std::string> warnings;
+    const auto res = jumpup::app::load_or_create_daemon_config(
+        opts, &warnings, env, /*persist_missing=*/true);
+    ASSERT_TRUE(res.has_value()) << res.error().message;
+    EXPECT_TRUE(res.value().created_default_config);
+    EXPECT_FALSE(res.value().needs_initial_save);
+    ASSERT_TRUE(res.value().active_config_path.has_value());
+    EXPECT_EQ(*res.value().active_config_path, expected_cfg);
+    EXPECT_TRUE(std::filesystem::exists(expected_cfg.parent_path()));
+    EXPECT_TRUE(std::filesystem::exists(expected_cfg));
+
+    // Reloading directly via load_config succeeds and matches defaults
+    const auto reloaded = jumpup::config::load_config(expected_cfg);
+    ASSERT_TRUE(reloaded.has_value()) << reloaded.error().message;
+    EXPECT_EQ(reloaded.value(), res.value().config);
+
+    // Second launch finds existing config and does not recreate it
+    const auto second = jumpup::app::load_or_create_daemon_config(
+        opts, &warnings, env, /*persist_missing=*/true);
+    ASSERT_TRUE(second.has_value()) << second.error().message;
+    EXPECT_FALSE(second.value().created_default_config);
+    EXPECT_FALSE(second.value().needs_initial_save);
+    ASSERT_TRUE(second.value().active_config_path.has_value());
+    EXPECT_EQ(*second.value().active_config_path, expected_cfg);
+    EXPECT_EQ(second.value().config, res.value().config);
 }
 
 TEST(DaemonTorrentControlTest, EngineDisabledReturnsEnotSup) {
@@ -255,6 +519,385 @@ TEST(DaemonRunnerTest, StartTickAndCleanStop) {
 
     std::error_code ec;
     std::filesystem::remove_all(tmp, ec);
+}
+
+TEST(DaemonRunnerTest, CliUiOverridesDoNotClobberSavedConfig) {
+    ScopedTempDir tmp("cli_override");
+    const auto cfg_path = tmp.path / "config.toml";
+
+    const uint16_t override_port = allocate_free_ui_port();
+    ASSERT_NE(override_port, 0u);
+    constexpr uint16_t kPersistedPort = 18080;
+    ASSERT_NE(override_port, kPersistedPort);
+
+    jumpup::config::JumpUpConfig initial{};
+    initial.general.save_dir = (tmp.path / "dl").string();
+    initial.general.log_dir = (tmp.path / "logs").string();
+    initial.general.listen_port = 0;
+    initial.general.enable_dht = false;
+    initial.ui.bind = "127.0.0.1";
+    initial.ui.port = kPersistedPort;
+    ASSERT_TRUE(jumpup::config::save_config(cfg_path, initial).has_value());
+
+    jumpup::app::CliOptions cli{};
+    cli.config_path = cfg_path;
+    cli.ui_port = override_port;
+    std::vector<std::string> warnings;
+    const auto resolved = jumpup::app::load_or_create_daemon_config(
+        cli, &warnings, jumpup::app::default_config_path_env(),
+        /*persist_missing=*/true);
+    ASSERT_TRUE(resolved.has_value()) << resolved.error().message;
+    EXPECT_EQ(resolved.value().config.ui.port, override_port);
+    EXPECT_EQ(resolved.value().persisted_ui_port,
+              std::optional<uint16_t>(kPersistedPort));
+    ASSERT_EQ(resolved.value().active_config_path,
+              std::optional<std::filesystem::path>(cfg_path));
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = false;
+    rt_opts.config_save_path = resolved.value().active_config_path;
+    rt_opts.persisted_ui_bind_override = resolved.value().persisted_ui_bind;
+    rt_opts.persisted_ui_port_override = resolved.value().persisted_ui_port;
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    ASSERT_TRUE(runner.start(resolved.value().config, warnings).has_value());
+    ASSERT_EQ(runner.actual_ui_port(), override_port);
+
+    const auto resp = http_request_127(
+        runner.actual_ui_port(), "POST", "/api/v1/settings",
+        R"({"max_download_rate_bps": 2097152, "max_upload_rate_bps": 524288})");
+    ASSERT_TRUE(resp.ok);
+    EXPECT_EQ(resp.status_code, 200) << resp.body;
+
+    runner.stop();
+
+    const auto reloaded = jumpup::config::load_config(cfg_path);
+    ASSERT_TRUE(reloaded.has_value()) << reloaded.error().message;
+    EXPECT_EQ(reloaded.value().general.max_download_rate_bps, 2097152);
+    EXPECT_EQ(reloaded.value().general.max_upload_rate_bps, 524288);
+    EXPECT_EQ(reloaded.value().ui.port, kPersistedPort);
+    EXPECT_EQ(reloaded.value().ui.bind, "127.0.0.1");
+}
+
+TEST(DaemonRunnerTest, WebUiMutationsPersistAcrossDaemonRestart) {
+    ScopedTempDir tmp("webui_persist");
+    const auto cfg_path = tmp.path / "jumpup" / "config.toml";
+
+    const uint16_t port1 = allocate_free_ui_port();
+    ASSERT_NE(port1, 0u);
+
+    jumpup::config::JumpUpConfig seeded{};
+    seeded.general.save_dir = (tmp.path / "dl").string();
+    seeded.general.log_dir = (tmp.path / "logs").string();
+    seeded.general.listen_port = 0;
+    seeded.general.enable_dht = false;
+    seeded.ui.bind = "127.0.0.1";
+    seeded.ui.port = port1;
+
+    jumpup::config::InterfacePolicyConfig wan0{};
+    wan0.enabled = true;
+    wan0.is_metered = false;
+    wan0.metered_limit_bytes = 0;
+    seeded.interfaces["wan0"] = wan0;
+
+    ASSERT_TRUE(jumpup::config::save_config(cfg_path, seeded).has_value());
+
+    {
+        jumpup::app::DaemonRuntimeOptions rt1{};
+        rt1.enable_platform_route_antileak = false;
+        rt1.config_save_path = cfg_path;
+        jumpup::app::DaemonRunner runner1(rt1);
+        const auto s1 = runner1.start(seeded);
+        ASSERT_TRUE(s1.has_value()) << s1.error().message;
+        const uint16_t actual1 = runner1.actual_ui_port();
+        ASSERT_EQ(actual1, port1);
+
+        const auto r_disable = http_request_127(
+            actual1, "POST", "/api/v1/interfaces/wan0/disable", "{}");
+        ASSERT_TRUE(r_disable.ok);
+        EXPECT_EQ(r_disable.status_code, 200) << r_disable.body;
+
+        const auto r_iface_cfg = http_request_127(
+            actual1, "POST", "/api/v1/interfaces/wan0/config",
+            R"({"is_metered": true, "metered_cap_mb": 250})");
+        ASSERT_TRUE(r_iface_cfg.ok);
+        EXPECT_EQ(r_iface_cfg.status_code, 200) << r_iface_cfg.body;
+
+        const auto r_settings = http_request_127(
+            actual1, "POST", "/api/v1/settings",
+            R"({"max_download_rate_bps": 5242880, "max_upload_rate_bps": 1048576})");
+        ASSERT_TRUE(r_settings.ok);
+        EXPECT_EQ(r_settings.status_code, 200) << r_settings.body;
+
+        const auto r_mptcp = http_request_127(
+            actual1, "POST", "/api/v1/mptcp",
+            R"({"enabled": true, "vps_host": "198.51.100.42", "vps_port": 19045, "path_manager": "userspace"})");
+        ASSERT_TRUE(r_mptcp.ok);
+        EXPECT_EQ(r_mptcp.status_code, 200) << r_mptcp.body;
+
+        runner1.stop();
+    }
+
+    // Ensure no temp leftovers on disk
+    for (const auto& entry :
+         std::filesystem::directory_iterator(cfg_path.parent_path())) {
+        EXPECT_EQ(entry.path().filename().string().find(".tmp."),
+                  std::string::npos)
+            << "Leftover temp file: " << entry.path();
+    }
+
+    // Reload config.toml into a second DaemonRunner and verify via GET /api/v1/config
+    const uint16_t port2 = allocate_free_ui_port();
+    ASSERT_NE(port2, 0u);
+
+    jumpup::app::CliOptions cli2{};
+    cli2.config_path = cfg_path;
+    cli2.ui_port = port2;
+    std::vector<std::string> warnings2;
+    const auto resolved2 = jumpup::app::load_or_create_daemon_config(
+        cli2, &warnings2, jumpup::app::default_config_path_env(),
+        /*persist_missing=*/true);
+    ASSERT_TRUE(resolved2.has_value()) << resolved2.error().message;
+
+    jumpup::app::DaemonRuntimeOptions rt2{};
+    rt2.enable_platform_route_antileak = false;
+    rt2.config_save_path = resolved2.value().active_config_path;
+    rt2.persisted_ui_bind_override = resolved2.value().persisted_ui_bind;
+    rt2.persisted_ui_port_override = resolved2.value().persisted_ui_port;
+
+    jumpup::app::DaemonRunner runner2(rt2);
+    const auto s2 = runner2.start(resolved2.value().config, warnings2);
+    ASSERT_TRUE(s2.has_value()) << s2.error().message;
+    ASSERT_EQ(runner2.actual_ui_port(), port2);
+
+    const auto r_cfg =
+        http_request_127(runner2.actual_ui_port(), "GET", "/api/v1/config");
+    ASSERT_TRUE(r_cfg.ok);
+    EXPECT_EQ(r_cfg.status_code, 200) << r_cfg.body;
+
+    const auto parsed = jumpup::stats::parse_json(r_cfg.body);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    ASSERT_TRUE(parsed.value().is_object());
+
+    const auto* root = parsed.value().as_object();
+    ASSERT_NE(root, nullptr);
+
+    const auto* general = parsed.value().find("general");
+    ASSERT_NE(general, nullptr);
+    ASSERT_NE(general->find("max_download_rate_bps"), nullptr);
+    EXPECT_EQ(general->find("max_download_rate_bps")->as_int64(),
+              std::optional<int64_t>(5242880));
+    ASSERT_NE(general->find("max_upload_rate_bps"), nullptr);
+    EXPECT_EQ(general->find("max_upload_rate_bps")->as_int64(),
+              std::optional<int64_t>(1048576));
+
+    const auto* ifaces = parsed.value().find("interfaces");
+    ASSERT_NE(ifaces, nullptr);
+    const auto* wan0_json = ifaces->find("wan0");
+    ASSERT_NE(wan0_json, nullptr);
+    EXPECT_EQ(wan0_json->find("enabled")->as_bool(),
+              std::optional<bool>(false));
+    EXPECT_EQ(wan0_json->find("is_metered")->as_bool(),
+              std::optional<bool>(true));
+    EXPECT_EQ(wan0_json->find("metered_limit_bytes")->as_uint64(),
+              std::optional<uint64_t>(250ULL * 1024ULL * 1024ULL));
+    EXPECT_EQ(wan0_json->find("metered_cap_mb")->as_uint64(),
+              std::optional<uint64_t>(250ULL));
+
+    const auto* mptcp = parsed.value().find("mptcp");
+    ASSERT_NE(mptcp, nullptr);
+    EXPECT_EQ(mptcp->find("enabled")->as_bool(), std::optional<bool>(true));
+    ASSERT_NE(mptcp->find("vps_host")->as_string(), nullptr);
+    EXPECT_EQ(*mptcp->find("vps_host")->as_string(), "198.51.100.42");
+    EXPECT_EQ(mptcp->find("vps_port")->as_uint64(),
+              std::optional<uint64_t>(19045));
+    ASSERT_NE(mptcp->find("path_manager")->as_string(), nullptr);
+    EXPECT_EQ(*mptcp->find("path_manager")->as_string(), "userspace");
+
+    runner2.stop();
+}
+
+TEST(FirstRunOnboardingTest,
+     InteractiveEmptyInputAcceptsXdgDefaultAndCreatesDirectory) {
+    ScopedTempDir tmp("onboarding_empty_default");
+    const auto home = tmp.path / "home";
+    const auto xdg_dl = tmp.path / "xdg_downloads";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+
+    jumpup::config::DownloadPathEnv dl_env{};
+    dl_env.home = home.string();
+    dl_env.xdg_download_dir = xdg_dl.string();
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir =
+        jumpup::config::resolve_default_download_dir(dl_env).string();
+    ASSERT_FALSE(std::filesystem::exists(xdg_dl));
+
+    std::istringstream in("\n");
+    std::ostringstream out;
+    const auto res = jumpup::app::run_first_run_onboarding(
+        cfg, in, out, /*interactive=*/true, dl_env);
+    ASSERT_TRUE(res.has_value()) << res.error().message;
+    EXPECT_EQ(cfg.general.save_dir, xdg_dl.string());
+    EXPECT_TRUE(std::filesystem::is_directory(xdg_dl));
+    EXPECT_NE(out.str().find("Download directory ["), std::string::npos);
+}
+
+TEST(FirstRunOnboardingTest,
+     InteractiveRepromptsOnInvalidInputUntilValidPathEntered) {
+    ScopedTempDir tmp("onboarding_reprompt");
+    const auto home = tmp.path / "home";
+    const auto xdg_dl = tmp.path / "xdg_downloads";
+    const auto regular_file = tmp.path / "existing_file.txt";
+    const auto valid_custom = tmp.path / "chosen_downloads";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+    {
+        std::ofstream ofs(regular_file);
+        ofs << "not a directory\n";
+    }
+
+    jumpup::config::DownloadPathEnv dl_env{};
+    dl_env.home = home.string();
+    dl_env.xdg_download_dir = xdg_dl.string();
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir =
+        jumpup::config::resolve_default_download_dir(dl_env).string();
+
+    std::istringstream in(regular_file.string() + "\n" +
+                          valid_custom.string() + "\n");
+    std::ostringstream out;
+    const auto res = jumpup::app::run_first_run_onboarding(
+        cfg, in, out, /*interactive=*/true, dl_env);
+    ASSERT_TRUE(res.has_value()) << res.error().message;
+    EXPECT_NE(out.str().find("Invalid download directory:"), std::string::npos);
+    EXPECT_EQ(cfg.general.save_dir, valid_custom.string());
+    EXPECT_TRUE(std::filesystem::is_directory(valid_custom));
+}
+
+TEST(FirstRunOnboardingTest,
+     InteractiveEofReturnsEinvalAndDoesNotPersistUnconfirmedConfig) {
+    ScopedTempDir tmp("onboarding_eof");
+    const auto xdg_cfg = tmp.path / "xdg_cfg";
+    const auto home = tmp.path / "home";
+    const auto regular_file = tmp.path / "existing_file.txt";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+    {
+        std::ofstream ofs(regular_file);
+        ofs << "not a directory\n";
+    }
+
+    jumpup::config::ConfigPathEnv cfg_env{};
+    cfg_env.xdg_config_home = xdg_cfg.string();
+    cfg_env.home = home.string();
+
+    jumpup::app::CliOptions cli{};
+    std::vector<std::string> warnings;
+    auto resolved = jumpup::app::load_or_create_daemon_config(
+        cli, &warnings, cfg_env, /*persist_missing=*/false);
+    ASSERT_TRUE(resolved.has_value()) << resolved.error().message;
+    ASSERT_TRUE(resolved.value().needs_initial_save);
+    const auto expected_cfg_path = xdg_cfg / "jumpup" / "config.toml";
+    ASSERT_FALSE(std::filesystem::exists(expected_cfg_path));
+
+    jumpup::config::DownloadPathEnv dl_env{};
+    dl_env.home = home.string();
+    dl_env.xdg_download_dir = (tmp.path / "xdg_dl").string();
+
+    // Provide one invalid line followed immediately by EOF (no trailing valid line).
+    std::istringstream in(regular_file.string() + "\n");
+    std::ostringstream out;
+    const auto onb_res = jumpup::app::run_first_run_onboarding(
+        resolved.value().config, in, out, /*interactive=*/true, dl_env);
+    ASSERT_FALSE(onb_res.has_value());
+    EXPECT_EQ(onb_res.error().err_no, EINVAL);
+    EXPECT_NE(out.str().find("Invalid download directory:"), std::string::npos);
+
+    // Since onboarding failed, caller skips persist_initial_daemon_config:
+    // needs_initial_save remains true and config.toml is not written.
+    EXPECT_TRUE(resolved.value().needs_initial_save);
+    EXPECT_FALSE(std::filesystem::exists(expected_cfg_path));
+}
+
+TEST(FirstRunOnboardingTest,
+     NonInteractiveModeUsesXdgDefaultWithoutBlockingAndCreatesDirectory) {
+    ScopedTempDir tmp("onboarding_non_interactive");
+    const auto home = tmp.path / "home";
+    const auto xdg_dl = tmp.path / "non_interactive_dl";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+
+    jumpup::config::DownloadPathEnv dl_env{};
+    dl_env.home = home.string();
+    dl_env.xdg_download_dir = xdg_dl.string();
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir =
+        jumpup::config::resolve_default_download_dir(dl_env).string();
+    ASSERT_FALSE(std::filesystem::exists(xdg_dl));
+
+    // Empty stream (EOF immediately) would fail in interactive mode, but
+    // non-interactive mode must not read from `in` at all.
+    std::istringstream in;
+    std::ostringstream out;
+    const auto res = jumpup::app::run_first_run_onboarding(
+        cfg, in, out, /*interactive=*/false, dl_env);
+    ASSERT_TRUE(res.has_value()) << res.error().message;
+    EXPECT_EQ(cfg.general.save_dir, xdg_dl.string());
+    EXPECT_TRUE(std::filesystem::is_directory(xdg_dl));
+}
+
+TEST(FirstRunOnboardingTest,
+     FullRoundTripPersistsSelectedDirAndSkipsOnboardingOnSubsequentLaunch) {
+    ScopedTempDir tmp("onboarding_round_trip");
+    const auto xdg_cfg = tmp.path / "xdg_cfg";
+    const auto home = tmp.path / "home";
+    const auto custom_dl = tmp.path / "my_custom_downloads";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+
+    jumpup::config::ConfigPathEnv cfg_env{};
+    cfg_env.xdg_config_home = xdg_cfg.string();
+    cfg_env.home = home.string();
+
+    jumpup::config::DownloadPathEnv dl_env{};
+    dl_env.home = home.string();
+    dl_env.xdg_download_dir = (tmp.path / "default_xdg_dl").string();
+
+    // First launch: missing config -> deferred save
+    jumpup::app::CliOptions cli{};
+    std::vector<std::string> warnings;
+    auto first = jumpup::app::load_or_create_daemon_config(
+        cli, &warnings, cfg_env, /*persist_missing=*/false);
+    ASSERT_TRUE(first.has_value()) << first.error().message;
+    EXPECT_TRUE(first.value().needs_initial_save);
+    EXPECT_FALSE(first.value().created_default_config);
+
+    // Onboarding chooses custom_dl
+    first.value().config.general.save_dir =
+        jumpup::config::resolve_default_download_dir(dl_env).string();
+    std::istringstream in(custom_dl.string() + "\n");
+    std::ostringstream out;
+    const auto onb_res = jumpup::app::run_first_run_onboarding(
+        first.value().config, in, out, /*interactive=*/true, dl_env);
+    ASSERT_TRUE(onb_res.has_value()) << onb_res.error().message;
+    EXPECT_EQ(first.value().config.general.save_dir, custom_dl.string());
+    EXPECT_TRUE(std::filesystem::is_directory(custom_dl));
+
+    // Persist initial config after successful onboarding
+    jumpup::app::persist_initial_daemon_config(first.value(), &warnings);
+    EXPECT_TRUE(first.value().created_default_config);
+    EXPECT_FALSE(first.value().needs_initial_save);
+    const auto cfg_path = xdg_cfg / "jumpup" / "config.toml";
+    ASSERT_TRUE(std::filesystem::exists(cfg_path));
+
+    // Subsequent launch loads the persisted custom save_dir with no re-onboarding
+    auto second = jumpup::app::load_or_create_daemon_config(
+        cli, &warnings, cfg_env, /*persist_missing=*/false);
+    ASSERT_TRUE(second.has_value()) << second.error().message;
+    EXPECT_FALSE(second.value().needs_initial_save);
+    EXPECT_FALSE(second.value().created_default_config);
+    EXPECT_EQ(second.value().config.general.save_dir, custom_dl.string());
+    ASSERT_TRUE(second.value().active_config_path.has_value());
+    EXPECT_EQ(*second.value().active_config_path, cfg_path);
 }
 
 #if defined(JUMPUP_DAEMON_BIN) && !defined(_WIN32)

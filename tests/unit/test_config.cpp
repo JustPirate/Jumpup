@@ -7,13 +7,20 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -366,6 +373,327 @@ TEST(ConfigPathResolutionTest, ResolvesUserAndSystemPathsAndFindsExisting) {
     EXPECT_EQ(*found, user_cfg);
 }
 
+TEST(ConfigPathResolutionTest,
+     ResolvesUserConfigPathAndDetectsWritability) {
+    TempDirGuard tmp("jumpup_user_cfg_paths");
+    const auto xdg = tmp.dir / "xdg";
+    const auto home = tmp.dir / "home";
+
+    // XDG_CONFIG_HOME takes precedence over HOME/.config
+    ConfigPathEnv env_both{};
+    env_both.xdg_config_home = xdg.string();
+    env_both.home = home.string();
+    const auto both_res = resolve_user_config_path(env_both);
+    ASSERT_TRUE(both_res.has_value());
+    EXPECT_EQ(*both_res, xdg / "jumpup" / "config.toml");
+
+    // Empty XDG_CONFIG_HOME falls back to HOME/.config
+    ConfigPathEnv env_home_only{};
+    env_home_only.xdg_config_home = "";
+    env_home_only.home = home.string();
+    const auto home_res = resolve_user_config_path(env_home_only);
+    ASSERT_TRUE(home_res.has_value());
+    EXPECT_EQ(*home_res, home / ".config" / "jumpup" / "config.toml");
+
+    // Unset / empty XDG_CONFIG_HOME and HOME returns std::nullopt
+    ConfigPathEnv env_empty{};
+    EXPECT_FALSE(resolve_user_config_path(env_empty).has_value());
+    env_empty.xdg_config_home = "";
+    env_empty.home = "";
+    EXPECT_FALSE(resolve_user_config_path(env_empty).has_value());
+
+    // Writability checks
+    EXPECT_FALSE(is_config_path_writable(std::filesystem::path{}));
+
+    // Existing directory is not a writable config file path
+    EXPECT_FALSE(is_config_path_writable(tmp.dir));
+
+    // Non-existent nested file under a writable ancestor is writable
+    const auto new_nested = tmp.dir / "sub1" / "sub2" / "config.toml";
+    EXPECT_TRUE(is_config_path_writable(new_nested));
+
+    // Existing writable file is writable
+    const auto writable_file = tmp.dir / "writable.toml";
+    ASSERT_TRUE(save_config(writable_file, JumpUpConfig{}).has_value());
+    EXPECT_TRUE(is_config_path_writable(writable_file));
+
+    // Path whose ancestor is a regular file is not writable (even for uid 0)
+    EXPECT_FALSE(is_config_path_writable(writable_file / "config.toml"));
+
+#if !defined(_WIN32)
+    if (::geteuid() != 0) {
+        const auto ro_file = tmp.dir / "readonly.toml";
+        ASSERT_TRUE(save_config(ro_file, JumpUpConfig{}).has_value());
+        ASSERT_EQ(::chmod(ro_file.c_str(), 0444), 0);
+        EXPECT_FALSE(is_config_path_writable(ro_file));
+        (void)::chmod(ro_file.c_str(), 0644);
+
+        const auto ro_dir = tmp.dir / "ro_dir";
+        ASSERT_TRUE(std::filesystem::create_directories(ro_dir));
+        const auto inside_ro_dir = ro_dir / "nested" / "config.toml";
+        ASSERT_EQ(::chmod(ro_dir.c_str(), 0555), 0);
+        EXPECT_FALSE(is_config_path_writable(inside_ro_dir));
+        (void)::chmod(ro_dir.c_str(), 0755);
+    }
+#endif
+}
+
+TEST(ConfigAutoSaverTest,
+     DoesNotWriteOnAttachAndAtomicallyPersistsEachMutation) {
+    TempDirGuard tmp("jumpup_autosaver_mutations");
+    const auto target_path = tmp.dir / "nested" / "config.toml";
+
+    auto mgr = std::make_shared<ConfigManager>();
+    std::vector<jumpup::common::Error> errors;
+    ConfigAutoSaver saver(mgr, target_path, [&](const jumpup::common::Error& e) {
+        errors.push_back(e);
+    });
+
+    EXPECT_EQ(saver.path(), target_path);
+    EXPECT_EQ(saver.last_saved_generation(), 0u);
+    EXPECT_FALSE(std::filesystem::exists(target_path));
+
+    // 1. Interface policy: enable/disable, is_metered, metered_limit_bytes
+    InterfacePolicyPatch iface_patch{};
+    iface_patch.enabled = false;
+    iface_patch.is_metered = true;
+    iface_patch.metered_limit_bytes = 500ULL * 1024ULL * 1024ULL;
+    const auto iface_res = mgr->update_interface_policy("wan0", iface_patch);
+    ASSERT_TRUE(iface_res.has_value()) << iface_res.error().message;
+    EXPECT_EQ(saver.last_saved_generation(), mgr->generation());
+    EXPECT_TRUE(std::filesystem::exists(target_path));
+
+    auto loaded = load_config(target_path);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ(loaded.value(), mgr->snapshot());
+    EXPECT_FALSE(loaded.value().interfaces.at("wan0").enabled);
+    EXPECT_TRUE(loaded.value().interfaces.at("wan0").is_metered);
+    EXPECT_EQ(loaded.value().interfaces.at("wan0").metered_limit_bytes,
+              500ULL * 1024ULL * 1024ULL);
+
+    // Re-enable interface
+    InterfacePolicyPatch reenable_patch{};
+    reenable_patch.enabled = true;
+    ASSERT_TRUE(mgr->update_interface_policy("wan0", reenable_patch).has_value());
+    EXPECT_EQ(saver.last_saved_generation(), mgr->generation());
+    loaded = load_config(target_path);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ(loaded.value(), mgr->snapshot());
+    EXPECT_TRUE(loaded.value().interfaces.at("wan0").enabled);
+
+    // 2. General config: speed limits
+    GeneralPolicyPatch gen_patch{};
+    gen_patch.max_download_rate_bps = 12582912;
+    gen_patch.max_upload_rate_bps = 3145728;
+    const auto gen_res = mgr->update_general_config(gen_patch);
+    ASSERT_TRUE(gen_res.has_value()) << gen_res.error().message;
+    EXPECT_EQ(saver.last_saved_generation(), mgr->generation());
+    loaded = load_config(target_path);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ(loaded.value(), mgr->snapshot());
+    EXPECT_EQ(loaded.value().general.max_download_rate_bps, 12582912);
+    EXPECT_EQ(loaded.value().general.max_upload_rate_bps, 3145728);
+
+    // 3. MPTCP config
+    MptcpPolicyPatch mptcp_patch{};
+    mptcp_patch.enabled = true;
+    mptcp_patch.vps_host = "198.51.100.25";
+    mptcp_patch.vps_port = 19045;
+    mptcp_patch.path_manager = "userspace";
+    const auto mptcp_res = mgr->update_mptcp_config(mptcp_patch);
+    ASSERT_TRUE(mptcp_res.has_value()) << mptcp_res.error().message;
+    EXPECT_EQ(saver.last_saved_generation(), mgr->generation());
+    loaded = load_config(target_path);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ(loaded.value(), mgr->snapshot());
+    EXPECT_TRUE(loaded.value().mptcp.enabled);
+    EXPECT_EQ(loaded.value().mptcp.vps_host, "198.51.100.25");
+    EXPECT_EQ(loaded.value().mptcp.vps_port, 19045u);
+    EXPECT_EQ(loaded.value().mptcp.path_manager, "userspace");
+
+    EXPECT_TRUE(errors.empty());
+}
+
+TEST(ConfigAutoSaverTest, InvalidPatchDoesNotWriteToDisk) {
+    TempDirGuard tmp("jumpup_autosaver_invalid");
+    const auto target_path = tmp.dir / "config.toml";
+
+    auto mgr = std::make_shared<ConfigManager>();
+    ConfigAutoSaver saver(mgr, target_path);
+
+    // Invalid interface patch before any file exists -> file must not be created
+    InterfacePolicyPatch bad_iface{};
+    bad_iface.cost_weight = 0.25;
+    EXPECT_FALSE(mgr->update_interface_policy("wan0", bad_iface).has_value());
+    EXPECT_FALSE(std::filesystem::exists(target_path));
+    EXPECT_EQ(saver.last_saved_generation(), 0u);
+
+    // Invalid general patch before any file exists -> file must not be created
+    GeneralPolicyPatch bad_gen{};
+    bad_gen.max_download_rate_bps = -1;
+    EXPECT_FALSE(mgr->update_general_config(bad_gen).has_value());
+    EXPECT_FALSE(std::filesystem::exists(target_path));
+    EXPECT_EQ(saver.last_saved_generation(), 0u);
+
+    // Invalid MPTCP patch before any file exists -> file must not be created
+    MptcpPolicyPatch bad_mptcp{};
+    bad_mptcp.path_manager = "invalid_pm";
+    EXPECT_FALSE(mgr->update_mptcp_config(bad_mptcp).has_value());
+    EXPECT_FALSE(std::filesystem::exists(target_path));
+    EXPECT_EQ(saver.last_saved_generation(), 0u);
+
+    // Perform one valid mutation, then verify an invalid patch leaves disk untouched
+    GeneralPolicyPatch good_gen{};
+    good_gen.max_upload_rate_bps = 4096;
+    ASSERT_TRUE(mgr->update_general_config(good_gen).has_value());
+    const uint64_t saved_gen = saver.last_saved_generation();
+    EXPECT_EQ(saved_gen, 2u);
+    ASSERT_TRUE(std::filesystem::exists(target_path));
+
+    std::string before_bytes;
+    {
+        std::ifstream ifs(target_path, std::ios::binary);
+        ASSERT_TRUE(ifs.is_open());
+        before_bytes.assign((std::istreambuf_iterator<char>(ifs)),
+                            std::istreambuf_iterator<char>());
+    }
+
+    bad_gen.max_upload_rate_bps = -50;
+    EXPECT_FALSE(mgr->update_general_config(bad_gen).has_value());
+    EXPECT_EQ(saver.last_saved_generation(), saved_gen);
+
+    std::string after_bytes;
+    {
+        std::ifstream ifs(target_path, std::ios::binary);
+        ASSERT_TRUE(ifs.is_open());
+        after_bytes.assign((std::istreambuf_iterator<char>(ifs)),
+                           std::istreambuf_iterator<char>());
+    }
+    EXPECT_EQ(after_bytes, before_bytes);
+}
+
+TEST(ConfigAutoSaverTest, SaveFailureInvokesErrorCallbackWithoutUpdatingGeneration) {
+    TempDirGuard tmp("jumpup_autosaver_err");
+    // Point target_path at an existing directory so save_config fails on rename
+    const auto bad_target = tmp.dir / "existing_dir";
+    ASSERT_TRUE(std::filesystem::create_directories(bad_target));
+
+    auto mgr = std::make_shared<ConfigManager>();
+    std::atomic<int> err_count{0};
+    ConfigAutoSaver saver(mgr, bad_target, [&](const jumpup::common::Error&) {
+        err_count.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    GeneralPolicyPatch patch{};
+    patch.max_download_rate_bps = 100000;
+    ASSERT_TRUE(mgr->update_general_config(patch).has_value());
+    EXPECT_EQ(err_count.load(), 1);
+    EXPECT_EQ(saver.last_saved_generation(), 0u);
+
+    // Ensure no .tmp.* files leaked in tmp.dir
+    for (const auto& entry : std::filesystem::directory_iterator(tmp.dir)) {
+        EXPECT_EQ(entry.path().filename().string().find(".tmp."),
+                  std::string::npos)
+            << "Leftover temp file: " << entry.path();
+    }
+}
+
+TEST(ConfigAutoSaverTest,
+     ConcurrentWritersAndDetachOrDestructionMatchSnapshotWithNoTmpLeftovers) {
+    TempDirGuard tmp("jumpup_autosaver_concurrent");
+
+    // Part A: concurrent writers while attached, then verify on-disk config == snapshot
+    {
+        const auto cfg_path = tmp.dir / "steady" / "config.toml";
+        auto mgr = std::make_shared<ConfigManager>();
+        std::atomic<int> err_count{0};
+        ConfigAutoSaver saver(mgr, cfg_path, [&](const jumpup::common::Error&) {
+            err_count.fetch_add(1, std::memory_order_relaxed);
+        });
+
+        std::vector<std::thread> writers;
+        for (int t = 0; t < 4; ++t) {
+            writers.emplace_back([&, t]() {
+                for (int i = 1; i <= 25; ++i) {
+                    InterfacePolicyPatch p{};
+                    p.max_peers = static_cast<uint32_t>(i);
+                    p.cost_weight = 1.0 + static_cast<double>(t);
+                    p.is_metered = (i % 2 == 0);
+                    p.metered_limit_bytes = static_cast<uint64_t>(i) * 1048576ULL;
+                    (void)mgr->update_interface_policy("wan0", p);
+                }
+            });
+        }
+        for (auto& th : writers) {
+            th.join();
+        }
+
+        EXPECT_EQ(err_count.load(), 0);
+        EXPECT_EQ(saver.last_saved_generation(), mgr->generation());
+
+        const auto loaded = load_config(cfg_path);
+        ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+        EXPECT_EQ(loaded.value(), mgr->snapshot());
+
+        for (const auto& entry :
+             std::filesystem::directory_iterator(cfg_path.parent_path())) {
+            EXPECT_EQ(entry.path().filename().string().find(".tmp."),
+                      std::string::npos)
+                << "Leftover temp file: " << entry.path();
+        }
+    }
+
+    // Part B: concurrent writers racing with detach() and ~ConfigAutoSaver()
+    for (int iter = 0; iter < 5; ++iter) {
+        const auto cfg_path =
+            tmp.dir / ("race_" + std::to_string(iter)) / "config.toml";
+        auto mgr = std::make_shared<ConfigManager>();
+        auto saver = std::make_unique<ConfigAutoSaver>(mgr, cfg_path);
+
+        std::atomic<bool> start_flag{false};
+        std::atomic<bool> stop_writers{false};
+        std::vector<std::thread> writers;
+        for (int t = 0; t < 3; ++t) {
+            writers.emplace_back([&, t]() {
+                while (!start_flag.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                for (int i = 1;
+                     i <= 30 && !stop_writers.load(std::memory_order_acquire);
+                     ++i) {
+                    GeneralPolicyPatch gp{};
+                    gp.max_download_rate_bps =
+                        static_cast<int64_t>(t * 1000 + i) * 1024;
+                    (void)mgr->update_general_config(gp);
+                }
+            });
+        }
+
+        start_flag.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (iter % 2 == 0) {
+            saver->detach();
+        }
+        saver.reset();  // Destroy while writers may still be notifying
+        stop_writers.store(true, std::memory_order_release);
+
+        for (auto& th : writers) {
+            th.join();
+        }
+
+        if (std::filesystem::exists(cfg_path)) {
+            const auto loaded = load_config(cfg_path);
+            ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+            for (const auto& entry :
+                 std::filesystem::directory_iterator(cfg_path.parent_path())) {
+                EXPECT_EQ(entry.path().filename().string().find(".tmp."),
+                          std::string::npos)
+                    << "Leftover temp file: " << entry.path();
+            }
+        }
+    }
+}
+
 TEST(ConfigManagerTest, UpdatesPoliciesSafelyNotifiesOutsideLockAndIsThreadSafe) {
     JumpUpConfig invalid_cfg{};
     invalid_cfg.ui.port = 0;
@@ -562,6 +890,252 @@ dht_bootstrap_nodes = []
     const auto reparsed = parse_toml(serialized.value());
     ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
     EXPECT_EQ(reparsed.value(), parsed.value());
+}
+
+TEST(DownloadPathResolutionTest,
+     EnvOverrideUserDirsParsingAndFallbacksWorkCorrectly) {
+    TempDirGuard tmp("jumpup_dl_resolve");
+    const auto home = tmp.dir / "home";
+    const auto xdg_cfg = tmp.dir / "xdg_config";
+    const auto env_override = tmp.dir / "env_downloads";
+    const auto custom_abs = tmp.dir / "abs_downloads";
+    std::filesystem::create_directories(home / ".config");
+    std::filesystem::create_directories(xdg_cfg);
+
+    // 1. GeneralConfig default matches default_save_dir() (and is not
+    // "./downloads" when HOME is set in process env).
+    const GeneralConfig defaults{};
+    EXPECT_EQ(defaults.save_dir, default_save_dir());
+    const char* proc_home = std::getenv("HOME");
+    if (proc_home != nullptr && proc_home[0] != '\0') {
+        EXPECT_NE(defaults.save_dir, "./downloads");
+    }
+
+#if !defined(_WIN32)
+    // 2. Fallback to $HOME/Downloads when user-dirs.dirs is absent.
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        env.xdg_config_home = xdg_cfg.string();
+        EXPECT_EQ(resolve_default_download_dir(env), home / "Downloads");
+    }
+
+    // 3. Fallback to "./downloads" when HOME is unset or empty.
+    {
+        DownloadPathEnv env_unset{};
+        EXPECT_EQ(resolve_default_download_dir(env_unset),
+                  std::filesystem::path("./downloads"));
+
+        DownloadPathEnv env_empty{};
+        env_empty.home = "";
+        env_empty.xdg_download_dir = "";
+        EXPECT_EQ(resolve_default_download_dir(env_empty),
+                  std::filesystem::path("./downloads"));
+    }
+
+    // 4. user-dirs.dirs parsing: $HOME/..., ${HOME}/..., absolute path,
+    // comments, whitespace, unrelated/malformed lines.
+    const auto user_dirs_file = xdg_cfg / "user-dirs.dirs";
+    {
+        std::ofstream ofs(user_dirs_file);
+        ofs << "# XDG user directories\n"
+            << "   # indented comment\n"
+            << "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n"
+            << "XDG_DOWNLOAD_DIR  =   \"$HOME/MyXdgDownloads\"  # inline\n"
+            << "BOGUS_LINE_WITHOUT_EQUALS\n";
+    }
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        env.xdg_config_home = xdg_cfg.string();
+        EXPECT_EQ(resolve_default_download_dir(env),
+                  home / "MyXdgDownloads");
+    }
+
+    {
+        std::ofstream ofs(user_dirs_file, std::ios::trunc);
+        ofs << "# Test ${HOME} expansion and ignoring malformed lines\n"
+            << "XDG_DOWNLOAD_DIR = \"${HOME}/MyDownloads\"\n"
+            << "XDG_DOWNLOAD_DIR = \"relative/ignored\"\n"
+            << "XDG_DOWNLOAD_DIR = \"unclosed_quote\n"
+            << "XDG_DOWNLOAD_DIR =\n";
+    }
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        env.xdg_config_home = xdg_cfg.string();
+        EXPECT_EQ(resolve_default_download_dir(env), home / "MyDownloads");
+    }
+
+    {
+        std::ofstream ofs(user_dirs_file, std::ios::trunc);
+        ofs << "XDG_DOWNLOAD_DIR = \"" << custom_abs.string() << "\"\n";
+    }
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        env.xdg_config_home = xdg_cfg.string();
+        EXPECT_EQ(resolve_default_download_dir(env), custom_abs);
+    }
+
+    // 5. XDG_DOWNLOAD_DIR env override takes precedence over user-dirs.dirs and
+    // $HOME/Downloads.
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        env.xdg_config_home = xdg_cfg.string();
+        env.xdg_download_dir = env_override.string();
+        EXPECT_EQ(resolve_default_download_dir(env), env_override);
+    }
+
+    // 6. Malformed/relative XDG_DOWNLOAD_DIR env var falls back cleanly.
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        env.xdg_config_home = xdg_cfg.string();
+        env.xdg_download_dir = "relative/env_path";
+        EXPECT_EQ(resolve_default_download_dir(env), custom_abs);
+    }
+
+    // 7. $HOME/.config/user-dirs.dirs is used when XDG_CONFIG_HOME is unset.
+    {
+        std::ofstream ofs(home / ".config" / "user-dirs.dirs", std::ios::trunc);
+        ofs << "XDG_DOWNLOAD_DIR=\"$HOME/FallbackUserDirsDownloads\"\n";
+    }
+    {
+        DownloadPathEnv env{};
+        env.home = home.string();
+        EXPECT_EQ(resolve_default_download_dir(env),
+                  home / "FallbackUserDirsDownloads");
+    }
+#endif
+}
+
+TEST(DownloadPathValidationTest,
+     RejectsInvalidAndUnwritablePathsAndAcceptsValidPaths) {
+    TempDirGuard tmp("jumpup_dl_validate");
+    const auto home = tmp.dir / "home";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+
+    DownloadPathEnv env{};
+    env.home = home.string();
+
+    // Empty and whitespace-only
+    {
+        const auto res = validate_download_dir_path("", env, false);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, EINVAL);
+    }
+    {
+        const auto res = validate_download_dir_path("   \t ", env, false);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, EINVAL);
+    }
+
+    // Control characters (\n and \0)
+    {
+        const auto res = validate_download_dir_path("/tmp/bad\npath", env, false);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, EINVAL);
+    }
+    {
+        const std::string with_nul("/tmp/bad\0path", 13);
+        const auto res = validate_download_dir_path(with_nul, env, false);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, EINVAL);
+    }
+
+    // Unexpanded ~otheruser
+    {
+        const auto res =
+            validate_download_dir_path("~otheruser/Downloads", env, false);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, EINVAL);
+    }
+
+    // Path pointing to an existing regular file -> ENOTDIR
+    const auto regular_file = tmp.dir / "not_a_dir.txt";
+    {
+        std::ofstream ofs(regular_file);
+        ofs << "hello\n";
+    }
+    {
+        const auto res =
+            validate_download_dir_path(regular_file.string(), env, true);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, ENOTDIR);
+    }
+
+    // Path under a regular file -> ENOTDIR
+    {
+        const auto res = validate_download_dir_path(
+            (regular_file / "sub").string(), env, true);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().err_no, ENOTDIR);
+    }
+
+    // Existing writable directory -> accepted
+    const auto existing_dir = tmp.dir / "existing_dl";
+    ASSERT_TRUE(std::filesystem::create_directories(existing_dir));
+    {
+        const auto res =
+            validate_download_dir_path(existing_dir.string(), env, false);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_EQ(res.value(), existing_dir);
+    }
+
+    // ~/sub expands ~ to env.home
+    {
+        const auto res = validate_download_dir_path("~/sub", env, false);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_EQ(res.value(), home / "sub");
+        EXPECT_FALSE(std::filesystem::exists(home / "sub"));
+    }
+
+    // Creatable new directory with create_if_missing = true creates on disk
+    const auto new_dir = tmp.dir / "new_parent" / "created_dl";
+    EXPECT_FALSE(std::filesystem::exists(new_dir));
+    {
+        const auto res =
+            validate_download_dir_path(new_dir.string(), env, true);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_EQ(res.value(), new_dir);
+        EXPECT_TRUE(std::filesystem::is_directory(new_dir));
+    }
+
+    // ~/created_sub with create_if_missing = true creates under env.home
+    {
+        const auto res =
+            validate_download_dir_path("~/created_sub", env, true);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_EQ(res.value(), home / "created_sub");
+        EXPECT_TRUE(std::filesystem::is_directory(home / "created_sub"));
+    }
+
+#if !defined(_WIN32)
+    if (::geteuid() != 0) {
+        const auto ro_dir = tmp.dir / "ro_dl";
+        ASSERT_TRUE(std::filesystem::create_directories(ro_dir));
+        ASSERT_EQ(::chmod(ro_dir.c_str(), 0555), 0);
+
+        const auto ro_res =
+            validate_download_dir_path(ro_dir.string(), env, false);
+        EXPECT_FALSE(ro_res.has_value());
+        if (!ro_res.has_value()) {
+            EXPECT_EQ(ro_res.error().err_no, EACCES);
+        }
+
+        const auto child_in_ro = ro_dir / "nested";
+        const auto child_res =
+            validate_download_dir_path(child_in_ro.string(), env, true);
+        EXPECT_FALSE(child_res.has_value());
+        if (!child_res.has_value()) {
+            EXPECT_EQ(child_res.error().err_no, EACCES);
+        }
+
+        (void)::chmod(ro_dir.c_str(), 0755);
+    }
+#endif
 }
 
 }  // namespace

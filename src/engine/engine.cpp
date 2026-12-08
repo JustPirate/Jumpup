@@ -1,4 +1,5 @@
 #include "jumpup/engine/engine.hpp"
+#include "jumpup/stats/json.hpp"
 #include "session_plugin.hpp"
 
 #include <libtorrent/add_torrent_params.hpp>
@@ -9,6 +10,7 @@
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/peer_info.hpp>
+#include <libtorrent/read_resume_data.hpp>
 #include <libtorrent/session_params.hpp>
 #include <libtorrent/settings_pack.hpp>
 #include <libtorrent/socket.hpp>
@@ -16,13 +18,16 @@
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_status.hpp>
 #include <libtorrent/version.hpp>
+#include <libtorrent/write_resume_data.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <limits>
 #include <sstream>
@@ -450,6 +455,175 @@ std::string format_peer_flags(const lt::peer_info& p) {
     return out;
 }
 
+std::atomic<uint64_t> g_state_tmp_seq{1};
+
+bool is_canonical_hex_id(std::string_view id) noexcept {
+    if (id.size() != 40u && id.size() != 64u) {
+        return false;
+    }
+    for (const char ch : id) {
+        const bool is_digit = (ch >= '0' && ch <= '9');
+        const bool is_lower_hex = (ch >= 'a' && ch <= 'f');
+        if (!is_digit && !is_lower_hex) {
+            return false;
+        }
+    }
+    return true;
+}
+
+common::Result<void> atomic_write_bytes(const std::filesystem::path& target,
+                                        const char* data,
+                                        std::size_t size) {
+    if (target.empty()) {
+        return common::Result<void>::err(
+            EINVAL, "target state file path must not be empty");
+    }
+
+    std::error_code ec;
+    const auto parent = target.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            return common::Result<void>::err(
+                ec.value() != 0 ? ec.value() : EIO,
+                "failed to create state directory '" + parent.string() +
+                    "': " + ec.message());
+        }
+    }
+
+    const uint64_t stamp = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const uint64_t seq = g_state_tmp_seq.fetch_add(1, std::memory_order_relaxed);
+    const std::filesystem::path tmp_path(
+        target.string() + ".tmp." + std::to_string(stamp) + "." +
+        std::to_string(seq));
+
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            const int err = errno != 0 ? errno : EIO;
+            return common::Result<void>::err(
+                common::Error::from_errno(
+                    err, "open temp state file '" + tmp_path.string() + "'"));
+        }
+        if (size > 0u && data != nullptr) {
+            ofs.write(data, static_cast<std::streamsize>(size));
+        }
+        ofs.flush();
+        if (ofs.fail() || ofs.bad()) {
+            const int err = errno != 0 ? errno : EIO;
+            ofs.close();
+            std::filesystem::remove(tmp_path, ec);
+            return common::Result<void>::err(
+                common::Error::from_errno(
+                    err, "write temp state file '" + tmp_path.string() + "'"));
+        }
+    }
+
+    std::filesystem::rename(tmp_path, target, ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp_path, rm_ec);
+        return common::Result<void>::err(
+            ec.value() != 0 ? ec.value() : EIO,
+            "failed to rename temp state file to '" + target.string() +
+                "': " + ec.message());
+    }
+    return common::Result<void>::ok();
+}
+
+common::Result<std::vector<char>> read_file_bytes(
+    const std::filesystem::path& path) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs.is_open()) {
+        const int err = errno != 0 ? errno : EIO;
+        return common::Result<std::vector<char>>::err(
+            common::Error::from_errno(err, "open '" + path.string() + "'"));
+    }
+    const auto end_pos = ifs.tellg();
+    if (end_pos < 0) {
+        return common::Result<std::vector<char>>::err(
+            EIO, "failed to determine size of '" + path.string() + "'");
+    }
+    const auto len = static_cast<std::size_t>(end_pos);
+    std::vector<char> buf(len);
+    ifs.seekg(0, std::ios::beg);
+    if (len > 0u) {
+        ifs.read(buf.data(), static_cast<std::streamsize>(len));
+    }
+    if (ifs.bad() || (len > 0u && ifs.fail())) {
+        const int err = errno != 0 ? errno : EIO;
+        return common::Result<std::vector<char>>::err(
+            common::Error::from_errno(err, "read '" + path.string() + "'"));
+    }
+    return common::Result<std::vector<char>>::ok(std::move(buf));
+}
+
+struct PersistedMetaInfo {
+    std::string save_dir{};
+    bool user_paused = false;
+    std::string magnet_uri{};
+};
+
+std::optional<PersistedMetaInfo> parse_persisted_meta(
+    const std::filesystem::path& path,
+    std::string_view expected_id,
+    diag::Logger* logger) {
+    const auto raw = read_file_bytes(path);
+    if (!raw) {
+        if (logger != nullptr) {
+            logger->warn("engine",
+                         "Failed to read meta file '" + path.string() +
+                             "': " + raw.error().message);
+        }
+        return std::nullopt;
+    }
+
+    const std::string_view sv(raw.value().data(), raw.value().size());
+    const auto parsed = stats::parse_json(sv);
+    if (!parsed || !parsed.value().is_object()) {
+        if (logger != nullptr) {
+            logger->warn("engine",
+                         "Corrupt meta JSON in '" + path.string() + "'");
+        }
+        return std::nullopt;
+    }
+
+    const auto& root = parsed.value();
+    if (const auto* id_val = root.find("id")) {
+        if (const auto* id_str = id_val->as_string()) {
+            if (!id_str->empty() && *id_str != expected_id) {
+                if (logger != nullptr) {
+                    logger->warn("engine",
+                                 "Meta id mismatch in '" + path.string() +
+                                     "': expected '" +
+                                     std::string(expected_id) + "', got '" +
+                                     *id_str + "'");
+                }
+                return std::nullopt;
+            }
+        }
+    }
+
+    PersistedMetaInfo out{};
+    if (const auto* sd = root.find("save_dir")) {
+        if (const auto* s = sd->as_string()) {
+            out.save_dir = *s;
+        }
+    }
+    if (const auto* up = root.find("user_paused")) {
+        if (const auto b = up->as_bool()) {
+            out.user_paused = *b;
+        }
+    }
+    if (const auto* mu = root.find("magnet_uri")) {
+        if (const auto* s = mu->as_string()) {
+            out.magnet_uri = *s;
+        }
+    }
+    return out;
+}
+
 struct RouteAntileakWanSpec {
     std::string ifname{};
     std::string native_id{};
@@ -598,6 +772,52 @@ void sync_routes_and_antileak_impl(
 }
 
 }  // namespace
+
+// -----------------------------------------------------------------------------
+// State Directory Resolution
+// -----------------------------------------------------------------------------
+
+std::optional<std::filesystem::path> resolve_default_state_dir() {
+    auto env_nonempty = [](const char* name) -> std::optional<std::string> {
+        const char* val = std::getenv(name);
+        if (val == nullptr || val[0] == '\0') {
+            return std::nullopt;
+        }
+        return std::string(val);
+    };
+    StatePathEnv env{};
+    env.home = env_nonempty("HOME");
+    env.xdg_data_home = env_nonempty("XDG_DATA_HOME");
+    env.local_app_data = env_nonempty("LOCALAPPDATA");
+    env.app_data = env_nonempty("APPDATA");
+    return resolve_default_state_dir(env);
+}
+
+std::optional<std::filesystem::path> resolve_default_state_dir(
+    const StatePathEnv& env) {
+#if defined(_WIN32)
+    if (env.local_app_data.has_value() && !env.local_app_data->empty()) {
+        return std::filesystem::path(*env.local_app_data) / "jumpup" / "state";
+    }
+    if (env.app_data.has_value() && !env.app_data->empty()) {
+        return std::filesystem::path(*env.app_data) / "jumpup" / "state";
+    }
+    if (env.home.has_value() && !env.home->empty()) {
+        return std::filesystem::path(*env.home) / "AppData" / "Local" /
+               "jumpup" / "state";
+    }
+    return std::nullopt;
+#else
+    if (env.xdg_data_home.has_value() && !env.xdg_data_home->empty()) {
+        return std::filesystem::path(*env.xdg_data_home) / "jumpup" / "state";
+    }
+    if (env.home.has_value() && !env.home->empty()) {
+        return std::filesystem::path(*env.home) / ".local" / "share" /
+               "jumpup" / "state";
+    }
+    return std::nullopt;
+#endif
+}
 
 // -----------------------------------------------------------------------------
 // DelegatingQuarantineEnforcer
@@ -803,6 +1023,8 @@ common::Result<void> TorrentEngine::start() {
         std::lock_guard<std::mutex> plk(pump_mutex_);
         stop_requested_ = false;
         alert_pending_ = false;
+        pending_resume_saves_ = 0;
+        shutting_down_resume_ = false;
     }
 
     io_ctx_ = std::make_unique<lt::io_context>();
@@ -901,6 +1123,7 @@ common::Result<void> TorrentEngine::start() {
 
     const lt::alert_category_t mask =
         lt::alert_category::error | lt::alert_category::status |
+        lt::alert_category::storage |
         lt::alert_category::peer | lt::alert_category::tracker |
         lt::alert_category::connect | lt::alert_category::ip_block |
         lt::alert_category::dht | lt::alert_category::piece_progress |
@@ -1014,6 +1237,10 @@ common::Result<void> TorrentEngine::start() {
     }
 #endif
 
+    // Restore persisted torrents before spawning pump_thread_ so immediate
+    // alerts (e.g., torrent_checked_alert) always see populated torrents_.
+    restore_persisted_torrents();
+
     pump_thread_ = std::thread([this]() { pump_loop(); });
 
     sync_wan_network_policy();
@@ -1052,6 +1279,8 @@ void TorrentEngine::stop() {
     {
         std::unique_lock<std::shared_mutex> api_lock(api_mutex_);
     }
+
+    flush_resume_state_on_shutdown();
 
     {
         std::lock_guard<std::mutex> lk(pump_mutex_);
@@ -1176,9 +1405,9 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
                 ? std::string(save_dir)
                 : (deps_.config_mgr != nullptr
                        ? deps_.config_mgr->snapshot().general.save_dir
-                       : std::string("./downloads"));
+                       : config::default_save_dir());
         if (effective_save_dir.empty()) {
-            effective_save_dir = "./downloads";
+            effective_save_dir = config::default_save_dir();
         }
 
         std::error_code fs_ec;
@@ -1257,7 +1486,30 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
                                   num_pieces,
                                   false,
                                   th,
+                                  {},
                               });
+        }
+
+        if (persistence_enabled()) {
+            {
+                std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+                const auto tres = atomic_write_bytes(
+                    torrent_state_path(canonical_id, ".torrent"),
+                    torrent_bytes.data(),
+                    torrent_bytes.size());
+                if (!tres && deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "Failed to persist .torrent for " + canonical_id +
+                            ": " + tres.error().message);
+                }
+                TorrentRecord meta_rec{};
+                meta_rec.id = canonical_id;
+                meta_rec.save_dir = effective_save_dir;
+                meta_rec.user_paused = false;
+                write_meta_locked(meta_rec);
+            }
+            request_save_resume_data(th, lt::torrent_handle::save_info_dict);
         }
     }
 
@@ -1337,9 +1589,9 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
                 ? std::string(save_dir)
                 : (deps_.config_mgr != nullptr
                        ? deps_.config_mgr->snapshot().general.save_dir
-                       : std::string("./downloads"));
+                       : config::default_save_dir());
         if (effective_save_dir.empty()) {
-            effective_save_dir = "./downloads";
+            effective_save_dir = config::default_save_dir();
         }
 
         std::error_code fs_ec;
@@ -1423,7 +1675,28 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
                                   0,
                                   false,
                                   th,
+                                  std::string(magnet_uri),
                               });
+        }
+
+        if (persistence_enabled()) {
+            std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+            const auto mres = atomic_write_bytes(
+                torrent_state_path(canonical_id, ".magnet"),
+                magnet_uri.data(),
+                magnet_uri.size());
+            if (!mres && deps_.logger != nullptr) {
+                deps_.logger->warn(
+                    "engine",
+                    "Failed to persist .magnet for " + canonical_id + ": " +
+                        mres.error().message);
+            }
+            TorrentRecord meta_rec{};
+            meta_rec.id = canonical_id;
+            meta_rec.save_dir = effective_save_dir;
+            meta_rec.user_paused = false;
+            meta_rec.magnet_uri = std::string(magnet_uri);
+            write_meta_locked(meta_rec);
         }
     }
 
@@ -1451,7 +1724,7 @@ common::Result<void> TorrentEngine::pause_torrent(
     }
 
     std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
-    std::string canonical_id;
+    TorrentRecord rec_copy{};
     lt::torrent_handle th;
     {
         std::lock_guard<std::mutex> tlk(torrents_mutex_);
@@ -1462,7 +1735,7 @@ common::Result<void> TorrentEngine::pause_torrent(
         }
         auto& rec = torrents_.at(key);
         rec.user_paused = true;
-        canonical_id = rec.id;
+        rec_copy = rec;
         th = rec.handle;
     }
 
@@ -1474,7 +1747,14 @@ common::Result<void> TorrentEngine::pause_torrent(
         }
     }
     if (deps_.verifier != nullptr) {
-        deps_.verifier->set_torrent_paused(canonical_id, true);
+        deps_.verifier->set_torrent_paused(rec_copy.id, true);
+    }
+    if (persistence_enabled()) {
+        {
+            std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+            write_meta_locked(rec_copy);
+        }
+        request_save_resume_data(th, lt::torrent_handle::save_info_dict);
     }
     return common::Result<void>::ok();
 }
@@ -1489,7 +1769,7 @@ common::Result<void> TorrentEngine::resume_torrent(
     }
 
     std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
-    std::string canonical_id;
+    TorrentRecord rec_copy{};
     lt::torrent_handle th;
     {
         std::lock_guard<std::mutex> tlk(torrents_mutex_);
@@ -1500,7 +1780,7 @@ common::Result<void> TorrentEngine::resume_torrent(
         }
         auto& rec = torrents_.at(key);
         rec.user_paused = false;
-        canonical_id = rec.id;
+        rec_copy = rec;
         th = rec.handle;
     }
 
@@ -1526,7 +1806,14 @@ common::Result<void> TorrentEngine::resume_torrent(
         }
     }
     if (deps_.verifier != nullptr) {
-        deps_.verifier->set_torrent_paused(canonical_id, global_paused);
+        deps_.verifier->set_torrent_paused(rec_copy.id, global_paused);
+    }
+    if (persistence_enabled()) {
+        {
+            std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+            write_meta_locked(rec_copy);
+        }
+        request_save_resume_data(th, lt::torrent_handle::save_info_dict);
     }
     return common::Result<void>::ok();
 }
@@ -1554,6 +1841,11 @@ common::Result<void> TorrentEngine::remove_torrent(
         canonical_id = torrents_.at(key).id;
         th = torrents_.at(key).handle;
         torrents_.erase(key);
+    }
+
+    if (persistence_enabled()) {
+        std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+        remove_state_files_locked(canonical_id);
     }
 
     if (th.is_valid()) {
@@ -1625,6 +1917,9 @@ common::Result<void> TorrentEngine::set_file_priority(
     } catch (const lt::system_error& ex) {
         return common::Result<void>::err(
             EIO, std::string("set_file_priority failed: ") + ex.what());
+    }
+    if (persistence_enabled()) {
+        request_save_resume_data(th, lt::torrent_handle::save_info_dict);
     }
     return common::Result<void>::ok();
 }
@@ -3148,6 +3443,499 @@ void TorrentEngine::populate_tracker_endpoints_from_handle(
     }
 }
 
+bool TorrentEngine::persistence_enabled() const noexcept {
+    return options_.state_dir.has_value() && !options_.state_dir->empty() &&
+           !options_.disable_disk_io;
+}
+
+std::filesystem::path TorrentEngine::torrent_state_path(
+    std::string_view canonical_id,
+    std::string_view ext) const {
+    return *options_.state_dir /
+           (std::string(canonical_id) + std::string(ext));
+}
+
+void TorrentEngine::write_meta_locked(const TorrentRecord& rec) {
+    if (!persistence_enabled() || !is_canonical_hex_id(rec.id)) {
+        return;
+    }
+    stats::JsonObject obj;
+    obj.emplace("id", stats::JsonValue(rec.id));
+    obj.emplace("save_dir", stats::JsonValue(rec.save_dir));
+    obj.emplace("user_paused", stats::JsonValue(rec.user_paused));
+    if (!rec.magnet_uri.empty()) {
+        obj.emplace("magnet_uri", stats::JsonValue(rec.magnet_uri));
+    }
+    const std::string json_str =
+        stats::dump_json(stats::JsonValue(std::move(obj))) + "\n";
+    const auto res = atomic_write_bytes(
+        torrent_state_path(rec.id, ".meta"), json_str.data(), json_str.size());
+    if (!res && deps_.logger != nullptr) {
+        deps_.logger->warn("engine",
+                           "Failed to persist .meta for " + rec.id + ": " +
+                               res.error().message);
+    }
+}
+
+void TorrentEngine::remove_state_files_locked(std::string_view canonical_id) {
+    if (!persistence_enabled() || !is_canonical_hex_id(canonical_id)) {
+        return;
+    }
+    static constexpr std::array<std::string_view, 4> kExts{
+        ".fastresume",
+        ".torrent",
+        ".magnet",
+        ".meta",
+    };
+    for (const auto ext : kExts) {
+        const auto p = torrent_state_path(canonical_id, ext);
+        std::error_code ec;
+        std::filesystem::remove(p, ec);
+        if (ec && deps_.logger != nullptr) {
+            deps_.logger->warn("engine",
+                               "Failed to remove state file '" + p.string() +
+                                   "': " + ec.message());
+        }
+    }
+}
+
+void TorrentEngine::request_save_resume_data(const lt::torrent_handle& th,
+                                             lt::resume_data_flags_t flags) {
+    if (!persistence_enabled() || !th.is_valid()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(pump_mutex_);
+        ++pending_resume_saves_;
+    }
+    try {
+        th.save_resume_data(flags);
+    } catch (const lt::system_error&) {
+        std::lock_guard<std::mutex> lk(pump_mutex_);
+        if (pending_resume_saves_ > 0u) {
+            --pending_resume_saves_;
+        }
+        if (pending_resume_saves_ == 0u) {
+            resume_cv_.notify_all();
+        }
+    }
+}
+
+void TorrentEngine::flush_resume_state_on_shutdown() {
+    if (!persistence_enabled() || !ses_) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(pump_mutex_);
+        shutting_down_resume_ = true;
+    }
+
+    std::vector<lt::torrent_handle> handles;
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        handles.reserve(torrents_.size());
+        for (const auto& [id, rec] : torrents_) {
+            (void)id;
+            if (rec.handle.is_valid()) {
+                handles.push_back(rec.handle);
+            }
+        }
+    }
+
+    for (const auto& th : handles) {
+        request_save_resume_data(
+            th,
+            lt::torrent_handle::save_info_dict |
+                lt::torrent_handle::flush_disk_cache);
+    }
+
+    std::unique_lock<std::mutex> lk(pump_mutex_);
+    const auto timeout = std::max(std::chrono::milliseconds(0),
+                                  options_.shutdown_resume_timeout);
+    resume_cv_.wait_for(lk, timeout, [this]() {
+        return pending_resume_saves_ == 0u;
+    });
+}
+
+void TorrentEngine::restore_persisted_torrents() {
+    if (!persistence_enabled() || !ses_) {
+        return;
+    }
+
+    const std::filesystem::path state_dir = *options_.state_dir;
+    std::error_code dir_ec;
+    if (!std::filesystem::exists(state_dir, dir_ec) ||
+        !std::filesystem::is_directory(state_dir, dir_ec)) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+
+    std::set<std::string> candidate_ids;
+    for (std::filesystem::directory_iterator it(state_dir, dir_ec), end;
+         !dir_ec && it != end;
+         it.increment(dir_ec)) {
+        std::error_code entry_ec;
+        if (!it->is_regular_file(entry_ec)) {
+            continue;
+        }
+        const std::filesystem::path& p = it->path();
+        const std::string fname = p.filename().string();
+        if (fname.find(".tmp.") != std::string::npos) {
+            std::error_code rm_ec;
+            std::filesystem::remove(p, rm_ec);
+            continue;
+        }
+        const std::string ext = p.extension().string();
+        if (ext != ".fastresume" && ext != ".torrent" && ext != ".magnet" &&
+            ext != ".meta") {
+            continue;
+        }
+        const std::string stem = p.stem().string();
+        if (is_canonical_hex_id(stem)) {
+            candidate_ids.insert(stem);
+        }
+    }
+
+    const config::GeneralConfig gcfg =
+        (deps_.config_mgr != nullptr)
+            ? deps_.config_mgr->snapshot().general
+            : config::GeneralConfig{};
+    const bool global_paused =
+        all_wans_down_paused_.load(std::memory_order_acquire);
+
+    for (const std::string& canonical_id : candidate_ids) {
+        const std::filesystem::path meta_path =
+            torrent_state_path(canonical_id, ".meta");
+        const std::filesystem::path fr_path =
+            torrent_state_path(canonical_id, ".fastresume");
+        const std::filesystem::path tor_path =
+            torrent_state_path(canonical_id, ".torrent");
+        const std::filesystem::path mag_path =
+            torrent_state_path(canonical_id, ".magnet");
+
+        PersistedMetaInfo meta{};
+        std::error_code ex_ec;
+        if (std::filesystem::exists(meta_path, ex_ec)) {
+            if (auto parsed_meta =
+                    parse_persisted_meta(meta_path, canonical_id, deps_.logger)) {
+                meta = std::move(*parsed_meta);
+            }
+        }
+
+        std::string magnet_text;
+        if (std::filesystem::exists(mag_path, ex_ec)) {
+            const auto mag_bytes = read_file_bytes(mag_path);
+            if (mag_bytes) {
+                magnet_text = trim_ascii(std::string_view(
+                    mag_bytes.value().data(), mag_bytes.value().size()));
+            }
+        }
+        if (magnet_text.empty() && !meta.magnet_uri.empty()) {
+            magnet_text = meta.magnet_uri;
+        }
+
+        auto load_torrent_file_bytes =
+            [&](lt::add_torrent_params& out_atp) -> bool {
+            if (!std::filesystem::exists(tor_path, ex_ec)) {
+                return false;
+            }
+            const auto tbytes = read_file_bytes(tor_path);
+            if (!tbytes || tbytes.value().empty()) {
+                return false;
+            }
+            lt::error_code tec;
+            out_atp = lt::load_torrent_buffer(
+                lt::span<char const>(
+                    tbytes.value().data(), tbytes.value().size()),
+                tec,
+                lt::load_torrent_limits{});
+            if (tec || !out_atp.ti || !out_atp.ti->is_valid()) {
+                if (deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "Invalid persisted .torrent for " + canonical_id +
+                            (tec ? (": " + tec.message()) : ""));
+                }
+                return false;
+            }
+            if (verifier::info_hash_hex(out_atp.ti->info_hashes()) !=
+                canonical_id) {
+                if (deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "Persisted .torrent infohash mismatch for " +
+                            canonical_id);
+                }
+                return false;
+            }
+            return true;
+        };
+
+        auto load_magnet_uri = [&](lt::add_torrent_params& out_atp) -> bool {
+            if (magnet_text.empty()) {
+                return false;
+            }
+            lt::error_code mec;
+            lt::parse_magnet_uri(
+                lt::string_view(magnet_text.data(), magnet_text.size()),
+                out_atp,
+                mec);
+            if (mec || (!out_atp.info_hashes.has_v1() &&
+                        !out_atp.info_hashes.has_v2())) {
+                if (deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "Invalid persisted magnet URI for " + canonical_id +
+                            (mec ? (": " + mec.message()) : ""));
+                }
+                return false;
+            }
+            if (verifier::info_hash_hex(out_atp.info_hashes) != canonical_id) {
+                if (deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "Persisted magnet infohash mismatch for " +
+                            canonical_id);
+                }
+                return false;
+            }
+            return true;
+        };
+
+        lt::add_torrent_params atp;
+        bool have_atp = false;
+
+        if (std::filesystem::exists(fr_path, ex_ec)) {
+            const auto fr_bytes = read_file_bytes(fr_path);
+            if (fr_bytes && !fr_bytes.value().empty()) {
+                lt::error_code rec_ec;
+                lt::add_torrent_params r_atp = lt::read_resume_data(
+                    lt::span<char const>(
+                        fr_bytes.value().data(), fr_bytes.value().size()),
+                    rec_ec,
+                    lt::load_torrent_limits{});
+                if (!rec_ec) {
+                    const std::string parsed_id =
+                        (r_atp.ti && r_atp.ti->is_valid())
+                            ? verifier::info_hash_hex(r_atp.ti->info_hashes())
+                            : verifier::info_hash_hex(r_atp.info_hashes);
+                    if (parsed_id == canonical_id) {
+                        atp = std::move(r_atp);
+                        have_atp = true;
+                    } else if (deps_.logger != nullptr) {
+                        deps_.logger->warn(
+                            "engine",
+                            "Persisted .fastresume infohash mismatch for " +
+                                canonical_id + " (got '" + parsed_id +
+                                "'); falling back to .torrent/.magnet");
+                    }
+                } else if (deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "Corrupt .fastresume for " + canonical_id + ": " +
+                            rec_ec.message() +
+                            "; falling back to .torrent/.magnet");
+                }
+            }
+        }
+
+        if (have_atp && (!atp.ti || !atp.ti->is_valid())) {
+            lt::add_torrent_params fallback_atp;
+            if (load_torrent_file_bytes(fallback_atp)) {
+                atp.ti = std::move(fallback_atp.ti);
+                if (atp.trackers.empty()) {
+                    atp.trackers = std::move(fallback_atp.trackers);
+                    atp.tracker_tiers = std::move(fallback_atp.tracker_tiers);
+                }
+                if (atp.dht_nodes.empty()) {
+                    atp.dht_nodes = std::move(fallback_atp.dht_nodes);
+                }
+                if (atp.name.empty()) {
+                    atp.name = std::move(fallback_atp.name);
+                }
+            } else if (load_magnet_uri(fallback_atp)) {
+                for (std::size_t i = 0; i < fallback_atp.trackers.size(); ++i) {
+                    const auto& tr = fallback_atp.trackers[i];
+                    if (std::find(atp.trackers.begin(),
+                                  atp.trackers.end(),
+                                  tr) == atp.trackers.end()) {
+                        atp.trackers.push_back(tr);
+                        if (i < fallback_atp.tracker_tiers.size()) {
+                            atp.tracker_tiers.push_back(
+                                fallback_atp.tracker_tiers[i]);
+                        }
+                    }
+                }
+                for (const auto& dn : fallback_atp.dht_nodes) {
+                    if (std::find(atp.dht_nodes.begin(),
+                                  atp.dht_nodes.end(),
+                                  dn) == atp.dht_nodes.end()) {
+                        atp.dht_nodes.push_back(dn);
+                    }
+                }
+                if (atp.name.empty()) {
+                    atp.name = std::move(fallback_atp.name);
+                }
+            }
+        } else if (!have_atp) {
+            if (load_torrent_file_bytes(atp)) {
+                have_atp = true;
+            } else if (load_magnet_uri(atp)) {
+                have_atp = true;
+            }
+        }
+
+        const bool has_valid_ti = atp.ti && atp.ti->is_valid();
+        const bool has_valid_ih =
+            atp.info_hashes.has_v1() || atp.info_hashes.has_v2();
+        if (!have_atp || (!has_valid_ti && !has_valid_ih)) {
+            if (deps_.logger != nullptr) {
+                deps_.logger->warn(
+                    "engine",
+                    "Skipping unreadable persisted torrent state for " +
+                        canonical_id);
+            }
+            continue;
+        }
+
+        std::string effective_save_dir =
+            !meta.save_dir.empty()
+                ? meta.save_dir
+                : (!atp.save_path.empty() ? atp.save_path : gcfg.save_dir);
+        if (effective_save_dir.empty()) {
+            effective_save_dir = config::default_save_dir();
+        }
+
+        std::error_code fs_ec;
+        std::filesystem::create_directories(effective_save_dir, fs_ec);
+        if (fs_ec) {
+            if (deps_.logger != nullptr) {
+                deps_.logger->warn(
+                    "engine",
+                    "Failed to create save_dir '" + effective_save_dir +
+                        "' while restoring " + canonical_id + ": " +
+                        fs_ec.message());
+            }
+            continue;
+        }
+
+        atp.save_path = effective_save_dir;
+        atp.max_connections =
+            normalize_max_torrent_connections(gcfg.max_connections_per_torrent);
+        atp.flags &= ~lt::torrent_flags::auto_managed;
+        if (!gcfg.enable_pex) {
+            atp.flags |= lt::torrent_flags::disable_pex;
+        } else {
+            atp.flags &= ~lt::torrent_flags::disable_pex;
+        }
+        const bool effective_paused = meta.user_paused || global_paused;
+        if (effective_paused) {
+            atp.flags |= lt::torrent_flags::paused;
+        } else {
+            atp.flags &= ~lt::torrent_flags::paused;
+        }
+
+        const auto ti = atp.ti;
+        const lt::info_hash_t ih =
+            (ti && ti->is_valid()) ? ti->info_hashes() : atp.info_hashes;
+        const std::string name =
+            (ti && ti->is_valid() && !ti->name().empty()) ? ti->name()
+                                                          : atp.name;
+        const int32_t num_pieces =
+            (ti && ti->is_valid()) ? ti->num_pieces() : 0;
+        const std::vector<std::string> trackers = atp.trackers;
+        const std::vector<std::pair<std::string, int>> dht_nodes =
+            atp.dht_nodes;
+
+        std::vector<bool> have_pieces;
+        if (atp.have_pieces.size() > 0) {
+            have_pieces.resize(static_cast<std::size_t>(atp.have_pieces.size()),
+                               false);
+            for (int i = 0; i < atp.have_pieces.size(); ++i) {
+                have_pieces[static_cast<std::size_t>(i)] =
+                    atp.have_pieces.get_bit(lt::piece_index_t{i});
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> tlk(torrents_mutex_);
+            if (!find_duplicate_torrent_locked(canonical_id, ih).empty()) {
+                continue;
+            }
+        }
+
+        lt::error_code add_ec;
+        lt::torrent_handle th = ses_->add_torrent(std::move(atp), add_ec);
+        if (add_ec || !th.is_valid()) {
+            if (deps_.logger != nullptr) {
+                deps_.logger->warn(
+                    "engine",
+                    "Failed to restore torrent " + canonical_id +
+                        (add_ec ? (": " + add_ec.message()) : ""));
+            }
+            continue;
+        }
+
+        std::vector<std::string> handle_tracker_urls;
+        try {
+            const auto htrackers = th.trackers();
+            handle_tracker_urls.reserve(htrackers.size());
+            for (const auto& ae : htrackers) {
+                if (!ae.url.empty()) {
+                    handle_tracker_urls.push_back(ae.url);
+                }
+            }
+        } catch (const lt::system_error&) {
+        }
+
+        populate_tracker_endpoints_literal_and_spec(
+            trackers, dht_nodes, handle_tracker_urls, nullptr, false);
+        if (options_.resolve_tracker_hostnames && io_ctx_) {
+            populate_tracker_endpoints_literal_and_spec(
+                trackers, dht_nodes, handle_tracker_urls, io_ctx_.get(), true);
+        }
+
+        if (deps_.verifier != nullptr) {
+            if (ti && ti->is_valid()) {
+                deps_.verifier->register_torrent(
+                    verifier::make_verify_spec_from_torrent_info(canonical_id,
+                                                                 *ti));
+                if (!have_pieces.empty()) {
+                    deps_.verifier->sync_verified_pieces(canonical_id,
+                                                         have_pieces);
+                }
+            } else {
+                verifier::TorrentVerifySpec spec{};
+                spec.torrent_id = canonical_id;
+                spec.name = name;
+                spec.protocol = ih.has_v2()
+                                    ? (ih.has_v1()
+                                           ? verifier::TorrentHashProtocol::Hybrid
+                                           : verifier::TorrentHashProtocol::V2Sha256)
+                                    : verifier::TorrentHashProtocol::V1Sha1;
+                deps_.verifier->register_torrent(spec);
+            }
+            deps_.verifier->set_torrent_paused(canonical_id, effective_paused);
+        }
+
+        {
+            std::lock_guard<std::mutex> tlk(torrents_mutex_);
+            torrents_.emplace(canonical_id,
+                              TorrentRecord{
+                                  canonical_id,
+                                  ih,
+                                  name,
+                                  effective_save_dir,
+                                  num_pieces,
+                                  meta.user_paused,
+                                  th,
+                                  magnet_text,
+                              });
+        }
+    }
+}
+
 void TorrentEngine::pump_loop() {
     auto wan_resolver = [this](const lt::tcp::endpoint& remote,
                                const lt::tcp::endpoint& local) -> std::string {
@@ -3156,6 +3944,7 @@ void TorrentEngine::pump_loop() {
 
     auto last_stats_flush = std::chrono::steady_clock::now();
     auto last_endgame_eval = std::chrono::steady_clock::now();
+    auto last_resume_save = std::chrono::steady_clock::now();
 
     for (;;) {
         {
@@ -3271,7 +4060,224 @@ void TorrentEngine::pump_loop() {
                                 }
                             }
                         }
+                        if (persistence_enabled() && ti && ti->is_valid() &&
+                            is_canonical_hex_id(tid)) {
+                            bool still_tracked = false;
+                            {
+                                std::lock_guard<std::mutex> io_lock(
+                                    state_io_mutex_);
+                                {
+                                    std::lock_guard<std::mutex> tlk(
+                                        torrents_mutex_);
+                                    still_tracked =
+                                        (torrents_.find(tid) != torrents_.end());
+                                }
+                                if (still_tracked) {
+                                    try {
+                                        lt::add_torrent_params p;
+                                        p.ti = std::const_pointer_cast<
+                                            lt::torrent_info>(ti);
+                                        const auto buf =
+                                            lt::write_torrent_file_buf(
+                                                p,
+                                                lt::write_flags::
+                                                    allow_missing_piece_layer);
+                                        const auto wres = atomic_write_bytes(
+                                            torrent_state_path(tid, ".torrent"),
+                                            buf.data(),
+                                            buf.size());
+                                        if (!wres && deps_.logger != nullptr) {
+                                            deps_.logger->warn(
+                                                "engine",
+                                                "Failed to persist metadata "
+                                                ".torrent for " +
+                                                    tid + ": " +
+                                                    wres.error().message);
+                                        }
+                                    } catch (const lt::system_error& ex) {
+                                        if (deps_.logger != nullptr) {
+                                            deps_.logger->warn(
+                                                "engine",
+                                                "write_torrent_file_buf failed "
+                                                "on metadata_received for " +
+                                                    tid + ": " + ex.what());
+                                        }
+                                    } catch (const std::exception& ex) {
+                                        if (deps_.logger != nullptr) {
+                                            deps_.logger->warn(
+                                                "engine",
+                                                "write_torrent_file_buf failed "
+                                                "on metadata_received for " +
+                                                    tid + ": " + ex.what());
+                                        }
+                                    }
+                                }
+                            }
+                            if (still_tracked) {
+                                request_save_resume_data(
+                                    mra->handle,
+                                    lt::torrent_handle::save_info_dict);
+                            }
+                        }
                     } catch (const lt::system_error&) {
+                    }
+                }
+            } else if (const auto* tfa =
+                           lt::alert_cast<lt::torrent_finished_alert>(al)) {
+                if (persistence_enabled() && torrent_tracked &&
+                    tfa->handle.is_valid()) {
+                    request_save_resume_data(
+                        tfa->handle,
+                        lt::torrent_handle::save_info_dict |
+                            lt::torrent_handle::flush_disk_cache);
+                }
+            } else if (const auto* tca =
+                           lt::alert_cast<lt::torrent_checked_alert>(al)) {
+                if (torrent_tracked && tca->handle.is_valid() &&
+                    deps_.verifier != nullptr) {
+                    try {
+                        const auto st = tca->handle.status(
+                            lt::torrent_handle::query_pieces);
+                        if (st.pieces.size() > 0) {
+                            std::vector<bool> have_pieces(
+                                static_cast<std::size_t>(st.pieces.size()),
+                                false);
+                            for (int i = 0; i < st.pieces.size(); ++i) {
+                                have_pieces[static_cast<std::size_t>(i)] =
+                                    st.pieces.get_bit(lt::piece_index_t{i});
+                            }
+                            deps_.verifier->sync_verified_pieces(tid,
+                                                                 have_pieces);
+                        }
+                    } catch (const lt::system_error&) {
+                    }
+                }
+            } else if (auto* sra =
+                           lt::alert_cast<lt::save_resume_data_alert>(al)) {
+                std::string sra_tid = tid;
+                if (sra_tid.empty()) {
+                    sra_tid =
+                        (sra->params.ti && sra->params.ti->is_valid())
+                            ? verifier::info_hash_hex(
+                                  sra->params.ti->info_hashes())
+                            : verifier::info_hash_hex(sra->params.info_hashes);
+                }
+                if (persistence_enabled() && !sra_tid.empty() &&
+                    is_canonical_hex_id(sra_tid)) {
+                    std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+                    bool still_tracked = false;
+                    bool user_paused = false;
+                    {
+                        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+                        if (const auto it = torrents_.find(sra_tid);
+                            it != torrents_.end()) {
+                            still_tracked = true;
+                            user_paused = it->second.user_paused;
+                        }
+                    }
+                    if (still_tracked) {
+                        lt::add_torrent_params params = std::move(sra->params);
+                        params.flags &= ~lt::torrent_flags::auto_managed;
+                        if (user_paused) {
+                            params.flags |= lt::torrent_flags::paused;
+                        } else {
+                            params.flags &= ~lt::torrent_flags::paused;
+                        }
+                        try {
+                            const auto fr_buf = lt::write_resume_data_buf(params);
+                            const auto wres = atomic_write_bytes(
+                                torrent_state_path(sra_tid, ".fastresume"),
+                                fr_buf.data(),
+                                fr_buf.size());
+                            if (!wres && deps_.logger != nullptr) {
+                                deps_.logger->warn(
+                                    "engine",
+                                    "Failed to write .fastresume for " +
+                                        sra_tid + ": " + wres.error().message);
+                            }
+                        } catch (const lt::system_error& ex) {
+                            if (deps_.logger != nullptr) {
+                                deps_.logger->warn(
+                                    "engine",
+                                    "write_resume_data_buf failed for " +
+                                        sra_tid + ": " + ex.what());
+                            }
+                        } catch (const std::exception& ex) {
+                            if (deps_.logger != nullptr) {
+                                deps_.logger->warn(
+                                    "engine",
+                                    "write_resume_data_buf failed for " +
+                                        sra_tid + ": " + ex.what());
+                            }
+                        }
+
+                        if (params.ti && params.ti->is_valid()) {
+                            const auto tor_path =
+                                torrent_state_path(sra_tid, ".torrent");
+                            std::error_code ex_ec;
+                            if (!std::filesystem::exists(tor_path, ex_ec)) {
+                                try {
+                                    const auto t_buf =
+                                        lt::write_torrent_file_buf(
+                                            params,
+                                            lt::write_flags::
+                                                allow_missing_piece_layer);
+                                    const auto tres = atomic_write_bytes(
+                                        tor_path, t_buf.data(), t_buf.size());
+                                    if (!tres && deps_.logger != nullptr) {
+                                        deps_.logger->warn(
+                                            "engine",
+                                            "Failed to write .torrent for " +
+                                                sra_tid + ": " +
+                                                tres.error().message);
+                                    }
+                                } catch (const lt::system_error& ex) {
+                                    if (deps_.logger != nullptr) {
+                                        deps_.logger->warn(
+                                            "engine",
+                                            "write_torrent_file_buf failed for " +
+                                                sra_tid + ": " + ex.what());
+                                    }
+                                } catch (const std::exception& ex) {
+                                    if (deps_.logger != nullptr) {
+                                        deps_.logger->warn(
+                                            "engine",
+                                            "write_torrent_file_buf failed for " +
+                                                sra_tid + ": " + ex.what());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(pump_mutex_);
+                    if (pending_resume_saves_ > 0u) {
+                        --pending_resume_saves_;
+                    }
+                    if (pending_resume_saves_ == 0u) {
+                        resume_cv_.notify_all();
+                    }
+                }
+            } else if (const auto* srfa =
+                           lt::alert_cast<lt::save_resume_data_failed_alert>(
+                               al)) {
+                if (srfa->error != lt::errors::resume_data_not_modified &&
+                    srfa->error != lt::errors::torrent_removed &&
+                    deps_.logger != nullptr) {
+                    deps_.logger->warn(
+                        "engine",
+                        "save_resume_data failed" +
+                            (!tid.empty() ? (" for " + tid) : std::string()) +
+                            ": " + srfa->error.message());
+                }
+                {
+                    std::lock_guard<std::mutex> lk(pump_mutex_);
+                    if (pending_resume_saves_ > 0u) {
+                        --pending_resume_saves_;
+                    }
+                    if (pending_resume_saves_ == 0u) {
+                        resume_cv_.notify_all();
                     }
                 }
             } else if (const auto* lfa =
@@ -3341,6 +4347,35 @@ void TorrentEngine::pump_loop() {
                 lt::post(*io_ctx_, [plugin = std::move(plugin)]() {
                     plugin->flush_all_bw_deltas();
                 });
+            }
+        }
+
+        if (persistence_enabled() && options_.resume_save_interval.count() > 0 &&
+            (now - last_resume_save) >= options_.resume_save_interval) {
+            last_resume_save = now;
+            bool is_shutting_down = false;
+            {
+                std::lock_guard<std::mutex> lk(pump_mutex_);
+                is_shutting_down = shutting_down_resume_;
+            }
+            if (!is_shutting_down) {
+                std::vector<lt::torrent_handle> handles;
+                {
+                    std::lock_guard<std::mutex> tlk(torrents_mutex_);
+                    handles.reserve(torrents_.size());
+                    for (const auto& [id, rec] : torrents_) {
+                        (void)id;
+                        if (rec.handle.is_valid()) {
+                            handles.push_back(rec.handle);
+                        }
+                    }
+                }
+                for (const auto& th : handles) {
+                    request_save_resume_data(
+                        th,
+                        lt::torrent_handle::only_if_modified |
+                            lt::torrent_handle::save_info_dict);
+                }
             }
         }
     }

@@ -12,8 +12,44 @@
 
 namespace jumpup::config {
 
+struct DownloadPathEnv {
+    std::optional<std::string> home{};
+    std::optional<std::string> xdg_config_home{};
+    std::optional<std::string> xdg_download_dir{};
+    std::optional<std::string> user_profile{};
+};
+
+// Resolves the user's default Downloads directory:
+// POSIX:
+//   1. $XDG_DOWNLOAD_DIR (if non-empty and absolute)
+//   2. XDG_DOWNLOAD_DIR="..." from $XDG_CONFIG_HOME/user-dirs.dirs or
+//      $HOME/.config/user-dirs.dirs (expanding leading $HOME or ${HOME})
+//   3. $HOME/Downloads
+//   4. Fallback "./downloads" only if HOME is unset/empty
+// Windows:
+//   1. %USERPROFILE%\Downloads (or %HOME%\Downloads)
+//   2. Fallback "./downloads" if unset
+[[nodiscard]] std::filesystem::path resolve_default_download_dir();
+[[nodiscard]] std::filesystem::path resolve_default_download_dir(
+    const DownloadPathEnv& env);
+
+[[nodiscard]] std::string default_save_dir();
+
+// Expands leading "~" / "~/" and validates that the path is syntactically
+// valid, not a non-directory file, and writable (or has a writable existing
+// ancestor; creates directory if create_if_missing == true).
+// Returns the normalized path on success, or an Error (EINVAL / ENOTDIR /
+// EACCES / EROFS).
+[[nodiscard]] common::Result<std::filesystem::path> validate_download_dir_path(
+    std::string_view raw_path,
+    bool create_if_missing = false);
+[[nodiscard]] common::Result<std::filesystem::path> validate_download_dir_path(
+    std::string_view raw_path,
+    const DownloadPathEnv& env,
+    bool create_if_missing = false);
+
 struct GeneralConfig {
-    std::string save_dir = "./downloads";
+    std::string save_dir = default_save_dir();
     std::string log_level = "info";
     std::string log_dir{};
     uint16_t listen_port = 6881;
@@ -116,6 +152,18 @@ struct ConfigPathEnv {
 [[nodiscard]] std::optional<std::filesystem::path> find_existing_config_path();
 [[nodiscard]] std::optional<std::filesystem::path> find_existing_config_path(
     const ConfigPathEnv& env);
+
+// Returns the user-writable default config path (e.g., $XDG_CONFIG_HOME/jumpup/config.toml
+// or $HOME/.config/jumpup/config.toml on POSIX; %APPDATA%\jumpup\config.toml on Windows),
+// or std::nullopt if no user environment directory is available.
+[[nodiscard]] std::optional<std::filesystem::path> resolve_user_config_path();
+[[nodiscard]] std::optional<std::filesystem::path> resolve_user_config_path(
+    const ConfigPathEnv& env);
+
+// Checks whether `path` can be atomically written/replaced (i.e. target file if existing
+// is writable AND its parent directory—or nearest existing ancestor if creating—is
+// writable/searchable). On POSIX uses ::access(..., W_OK | X_OK).
+[[nodiscard]] bool is_config_path_writable(const std::filesystem::path& path);
 
 [[nodiscard]] common::Result<void> validate_interface_policy(
     std::string_view ifname,

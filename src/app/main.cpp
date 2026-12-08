@@ -26,11 +26,14 @@
 #endif
 
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -51,6 +54,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <io.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -67,6 +71,7 @@ struct CliOptions {
     std::optional<std::filesystem::path> config_path{};
     std::optional<std::string> ui_bind{};
     std::optional<uint16_t> ui_port{};
+    bool non_interactive = false;
 };
 
 struct CliParseResult {
@@ -81,6 +86,14 @@ struct DaemonRuntimeOptions {
     bool enable_platform_route_antileak = true;
     std::chrono::milliseconds loop_interval{500};
     std::chrono::milliseconds ui_ws_push_interval{1000};
+    std::optional<std::filesystem::path> config_save_path{};
+    // When CLI --ui-bind or --ui-port overrides the config file at runtime,
+    // preserve the persisted config file's ui.bind / ui.port values on auto-save
+    // so ephemeral CLI flags do not clobber config.toml.
+    std::optional<std::string> persisted_ui_bind_override{};
+    std::optional<uint16_t> persisted_ui_port_override{};
+    std::optional<std::filesystem::path> state_dir{};
+    bool enable_state_persistence = false;
 };
 
 inline constexpr std::string_view kDaemonVersion = "jumpup 0.1.0";
@@ -93,6 +106,7 @@ std::string format_help_text(std::string_view prog) {
         << "  --config <path>    Load TOML configuration from <path>\n"
         << "  --ui-bind <ip>     Override UI HTTP/WebSocket bind IP address\n"
         << "  --ui-port <port>   Override UI HTTP/WebSocket listen port (1..65535)\n"
+        << "  --non-interactive  Disable interactive first-run onboarding prompt\n"
         << "  -v, --version      Print version and exit\n"
         << "  -h, --help         Print this help message and exit\n";
     return oss.str();
@@ -165,6 +179,10 @@ common::Result<CliParseResult> parse_cli_args(int argc, const char* const* argv)
             out.exit_code = 0;
             out.stdout_text = std::string(kDaemonVersion) + "\n";
             return common::Result<CliParseResult>::ok(std::move(out));
+        }
+        if (arg == "--non-interactive") {
+            out.options.non_interactive = true;
+            continue;
         }
 
         auto consume_value = [&](std::string_view flag,
@@ -292,6 +310,261 @@ common::Result<config::JumpUpConfig> load_and_validate_daemon_config(
     }
 
     return common::Result<config::JumpUpConfig>::ok(std::move(cfg));
+}
+
+inline config::ConfigPathEnv default_config_path_env() {
+    auto env_nonempty = [](const char* name) -> std::optional<std::string> {
+        const char* val = std::getenv(name);
+        if (val == nullptr || val[0] == '\0') {
+            return std::nullopt;
+        }
+        return std::string(val);
+    };
+    config::ConfigPathEnv env{};
+    env.home = env_nonempty("HOME");
+    env.xdg_config_home = env_nonempty("XDG_CONFIG_HOME");
+    env.app_data = env_nonempty("APPDATA");
+    env.program_data = env_nonempty("ProgramData");
+    return env;
+}
+
+struct ResolvedDaemonConfig {
+    config::JumpUpConfig config{};
+    std::optional<std::filesystem::path> active_config_path{};
+    bool needs_initial_save = false;
+    bool created_default_config = false;
+    std::optional<std::string> persisted_ui_bind{};
+    std::optional<uint16_t> persisted_ui_port{};
+};
+
+inline void persist_initial_daemon_config(
+    ResolvedDaemonConfig& resolved,
+    std::vector<std::string>* warnings = nullptr) {
+    if (!resolved.needs_initial_save || !resolved.active_config_path.has_value()) {
+        return;
+    }
+
+    config::JumpUpConfig cfg_to_save = resolved.config;
+    if (resolved.persisted_ui_bind.has_value()) {
+        cfg_to_save.ui.bind = *resolved.persisted_ui_bind;
+    }
+    if (resolved.persisted_ui_port.has_value()) {
+        cfg_to_save.ui.port = *resolved.persisted_ui_port;
+    }
+
+    const auto save_res =
+        config::save_config(*resolved.active_config_path, cfg_to_save);
+    if (save_res) {
+        resolved.created_default_config = true;
+        resolved.needs_initial_save = false;
+        return;
+    }
+
+    if (warnings != nullptr) {
+        warnings->push_back(
+            "Failed to create default config file '" +
+            resolved.active_config_path->string() +
+            "': " + save_res.error().message +
+            "; Web UI changes will not persist to disk");
+    }
+    resolved.active_config_path.reset();
+    resolved.needs_initial_save = false;
+}
+
+inline common::Result<ResolvedDaemonConfig> load_or_create_daemon_config(
+    const CliOptions& opts,
+    std::vector<std::string>* warnings = nullptr,
+    const config::ConfigPathEnv& env = default_config_path_env(),
+    bool persist_missing = true) {
+    if (warnings != nullptr) {
+        warnings->clear();
+    }
+
+    ResolvedDaemonConfig resolved{};
+
+    if (opts.config_path.has_value()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(*opts.config_path, ec) || ec) {
+            return common::Result<ResolvedDaemonConfig>::err(
+                ENOENT,
+                "config file not found: " + opts.config_path->string());
+        }
+        auto loaded = config::load_config(*opts.config_path, warnings);
+        if (!loaded) {
+            return common::Result<ResolvedDaemonConfig>::err(loaded.error());
+        }
+        resolved.config = std::move(loaded.value());
+        if (config::is_config_path_writable(*opts.config_path)) {
+            resolved.active_config_path = *opts.config_path;
+        } else if (warnings != nullptr) {
+            warnings->push_back(
+                "Config file '" + opts.config_path->string() +
+                "' is not writable; Web UI changes will not persist to disk");
+        }
+    } else if (const auto found = config::find_existing_config_path(env);
+               found.has_value()) {
+        auto loaded = config::load_config(*found, warnings);
+        if (!loaded) {
+            return common::Result<ResolvedDaemonConfig>::err(loaded.error());
+        }
+        resolved.config = std::move(loaded.value());
+        if (config::is_config_path_writable(*found)) {
+            resolved.active_config_path = *found;
+        } else {
+            const auto user_cfg = config::resolve_user_config_path(env);
+            if (user_cfg.has_value() && config::is_config_path_writable(*user_cfg)) {
+                resolved.active_config_path = *user_cfg;
+                if (warnings != nullptr) {
+                    warnings->push_back(
+                        "Config file '" + found->string() +
+                        "' is not writable; Web UI changes will save to '" +
+                        user_cfg->string() + "'");
+                }
+            } else if (warnings != nullptr) {
+                warnings->push_back(
+                    "Config file '" + found->string() +
+                    "' is not writable; Web UI changes will not persist to disk");
+            }
+        }
+    } else {
+        const auto user_cfg_path = config::resolve_user_config_path(env);
+        if (user_cfg_path.has_value()) {
+            resolved.active_config_path = *user_cfg_path;
+            resolved.needs_initial_save = true;
+        } else if (warnings != nullptr) {
+            warnings->push_back(
+                "No writable user config path available; Web UI changes will "
+                "not persist to disk");
+        }
+    }
+
+    if (opts.ui_bind.has_value()) {
+        if (*opts.ui_bind != resolved.config.ui.bind) {
+            resolved.persisted_ui_bind = resolved.config.ui.bind;
+        }
+        resolved.config.ui.bind = *opts.ui_bind;
+    }
+    if (opts.ui_port.has_value()) {
+        if (*opts.ui_port != resolved.config.ui.port) {
+            resolved.persisted_ui_port = resolved.config.ui.port;
+        }
+        resolved.config.ui.port = *opts.ui_port;
+    }
+
+    if (!is_valid_bind_ip(resolved.config.ui.bind)) {
+        return common::Result<ResolvedDaemonConfig>::err(
+            EINVAL,
+            "ui.bind must be a valid IPv4 or IPv6 address: '" +
+                resolved.config.ui.bind + "'");
+    }
+
+    const auto val = config::validate_config(resolved.config);
+    if (!val) {
+        return common::Result<ResolvedDaemonConfig>::err(val.error());
+    }
+
+    const auto log_lvl = diag::parse_log_level(resolved.config.general.log_level);
+    if (!log_lvl) {
+        return common::Result<ResolvedDaemonConfig>::err(log_lvl.error());
+    }
+
+    if (persist_missing && resolved.needs_initial_save) {
+        persist_initial_daemon_config(resolved, warnings);
+    }
+
+    return common::Result<ResolvedDaemonConfig>::ok(std::move(resolved));
+}
+
+inline config::DownloadPathEnv default_download_path_env() {
+    auto env_nonempty = [](const char* name) -> std::optional<std::string> {
+        const char* val = std::getenv(name);
+        if (val == nullptr || val[0] == '\0') {
+            return std::nullopt;
+        }
+        return std::string(val);
+    };
+    config::DownloadPathEnv env{};
+    env.home = env_nonempty("HOME");
+    env.xdg_config_home = env_nonempty("XDG_CONFIG_HOME");
+    env.xdg_download_dir = env_nonempty("XDG_DOWNLOAD_DIR");
+    env.user_profile = env_nonempty("USERPROFILE");
+    return env;
+}
+
+[[nodiscard]] inline bool is_stdin_interactive() noexcept {
+#if defined(_WIN32)
+    return ::_isatty(::_fileno(stdin)) != 0;
+#else
+    return ::isatty(STDIN_FILENO) != 0;
+#endif
+}
+
+[[nodiscard]] inline common::Result<void> run_first_run_onboarding(
+    config::JumpUpConfig& cfg,
+    std::istream& in,
+    std::ostream& out,
+    bool interactive,
+    const config::DownloadPathEnv& env = default_download_path_env()) {
+    if (cfg.general.save_dir.empty()) {
+        cfg.general.save_dir =
+            config::resolve_default_download_dir(env).string();
+    }
+
+    if (!interactive) {
+        const auto res = config::validate_download_dir_path(
+            cfg.general.save_dir, env, /*create_if_missing=*/true);
+        if (res) {
+            cfg.general.save_dir = res.value().string();
+        } else {
+            out << "Warning: could not initialize default download directory '"
+                << cfg.general.save_dir << "': " << res.error().message
+                << "\n";
+            out.flush();
+        }
+        return common::Result<void>::ok();
+    }
+
+    out << "JumpUp first-run setup\n"
+        << "Default download directory: " << cfg.general.save_dir << "\n";
+
+    while (true) {
+        out << "Download directory [" << cfg.general.save_dir << "]: ";
+        out.flush();
+
+        std::string line;
+        if (!std::getline(in, line)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "onboarding input closed before selecting a valid download "
+                "directory");
+        }
+
+        std::size_t start = 0;
+        while (start < line.size() &&
+               std::isspace(static_cast<unsigned char>(line[start])) != 0) {
+            ++start;
+        }
+        std::size_t end = line.size();
+        while (end > start &&
+               std::isspace(static_cast<unsigned char>(line[end - 1])) != 0) {
+            --end;
+        }
+        const std::string trimmed = line.substr(start, end - start);
+        const std::string candidate =
+            trimmed.empty() ? cfg.general.save_dir : trimmed;
+
+        const auto res = config::validate_download_dir_path(
+            candidate, env, /*create_if_missing=*/true);
+        if (res) {
+            cfg.general.save_dir = res.value().string();
+            out << "Using download directory: " << cfg.general.save_dir << "\n";
+            out.flush();
+            return common::Result<void>::ok();
+        }
+
+        out << "Invalid download directory: " << res.error().message << "\n";
+        out.flush();
+    }
 }
 
 class EngineDisabledTorrentControl final : public ui::ITorrentControl {
@@ -469,6 +742,52 @@ public:
         }
 
         alerts_ = std::make_unique<diag::AlertRingBuffer>(256);
+
+        if (opts_.config_save_path.has_value() &&
+            !opts_.config_save_path->empty()) {
+            auto* logger_ptr = logger_.get();
+            auto* alerts_ptr = alerts_.get();
+            const std::string target_str = opts_.config_save_path->string();
+            config::ConfigAutoSaver::ErrorCallback err_cb =
+                [logger_ptr, alerts_ptr, target_str](const common::Error& err) {
+                    const std::string msg =
+                        "Failed to persist config changes to '" + target_str +
+                        "': " + err.message;
+                    if (logger_ptr != nullptr) {
+                        logger_ptr->warn("config", msg);
+                    }
+                    if (alerts_ptr != nullptr) {
+                        alerts_ptr->push_alert(
+                            diag::AlertSeverity::Warning,
+                            "config",
+                            "CONFIG_SAVE_FAILED",
+                            msg);
+                    }
+                };
+
+            config::ConfigAutoSaver::BeforeSaveTransform before_save_cb;
+            if (opts_.persisted_ui_bind_override.has_value() ||
+                opts_.persisted_ui_port_override.has_value()) {
+                const auto saved_bind = opts_.persisted_ui_bind_override;
+                const auto saved_port = opts_.persisted_ui_port_override;
+                before_save_cb =
+                    [saved_bind, saved_port](config::JumpUpConfig cfg) {
+                        if (saved_bind.has_value()) {
+                            cfg.ui.bind = *saved_bind;
+                        }
+                        if (saved_port.has_value()) {
+                            cfg.ui.port = *saved_port;
+                        }
+                        return cfg;
+                    };
+            }
+
+            config_auto_saver_ = std::make_unique<config::ConfigAutoSaver>(
+                cfg_mgr_,
+                *opts_.config_save_path,
+                std::move(err_cb),
+                std::move(before_save_cb));
+        }
 
         const auto caps = platform::platform_capabilities();
 #if defined(__linux__)
@@ -702,6 +1021,11 @@ public:
             };
 
             engine::EngineOptions eopts{};
+            if (opts_.enable_state_persistence) {
+                eopts.state_dir = opts_.state_dir.has_value()
+                                      ? opts_.state_dir
+                                      : engine::resolve_default_state_dir();
+            }
             engine_ = std::make_unique<engine::TorrentEngine>(edeps, eopts);
         }
 
@@ -943,6 +1267,7 @@ public:
             ui_server_->stop();
             ui_server_.reset();
         }
+        config_auto_saver_.reset();
         if (telemetry_stream_) {
             telemetry_stream_->stop();
             telemetry_stream_.reset();
@@ -1039,6 +1364,7 @@ private:
     std::shared_ptr<config::ConfigManager> cfg_mgr_{};
     std::unique_ptr<diag::Logger> logger_{};
     std::unique_ptr<diag::AlertRingBuffer> alerts_{};
+    std::unique_ptr<config::ConfigAutoSaver> config_auto_saver_{};
     platform::PlatformBackend backend_{};
     std::unique_ptr<net_discover::NetDiscover> net_discover_{};
     std::unique_ptr<health_mon::HealthMonitor> health_mon_{};
@@ -1125,12 +1451,29 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::string> config_warnings;
-    auto cfg_res = jumpup::app::load_and_validate_daemon_config(
-        cli_res.value().options, &config_warnings);
+    auto cfg_res = jumpup::app::load_or_create_daemon_config(
+        cli_res.value().options,
+        &config_warnings,
+        jumpup::app::default_config_path_env(),
+        /*persist_missing=*/false);
     if (!cfg_res) {
         std::cerr << "jumpup: configuration error: "
                   << cfg_res.error().message << "\n";
         return 1;
+    }
+
+    if (cfg_res.value().needs_initial_save) {
+        const bool interactive = jumpup::app::is_stdin_interactive() &&
+                                 !cli_res.value().options.non_interactive;
+        const auto onb_res = jumpup::app::run_first_run_onboarding(
+            cfg_res.value().config, std::cin, std::cout, interactive);
+        if (!onb_res) {
+            std::cerr << "jumpup: onboarding failed: "
+                      << onb_res.error().message << "\n";
+            return 1;
+        }
+        jumpup::app::persist_initial_daemon_config(
+            cfg_res.value(), &config_warnings);
     }
 
     install_signal_handlers();
@@ -1139,9 +1482,14 @@ int main(int argc, char** argv) {
     if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
         rt_opts.executable_path = argv[0];
     }
+    rt_opts.config_save_path = cfg_res.value().active_config_path;
+    rt_opts.persisted_ui_bind_override = cfg_res.value().persisted_ui_bind;
+    rt_opts.persisted_ui_port_override = cfg_res.value().persisted_ui_port;
+    rt_opts.enable_state_persistence = true;
 
     jumpup::app::DaemonRunner runner(std::move(rt_opts));
-    const auto start_res = runner.start(cfg_res.value(), config_warnings);
+    const auto start_res =
+        runner.start(cfg_res.value().config, config_warnings);
     if (!start_res) {
         std::cerr << "jumpup: startup failed: "
                   << start_res.error().message << "\n";

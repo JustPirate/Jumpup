@@ -2098,14 +2098,14 @@ select:focus {
           <input id="tab-max-conn-item" type="number" min="0" value="50">
         </div>
 )JUMPUP_HTML",
-    // Chunk 4 (13474 bytes)
+    // Chunk 4 (13423 bytes)
     R"JUMPUP_HTML(        <div class="field">
           <label for="tab-listen-port">Listen Port</label>
           <input id="tab-listen-port" type="number" min="0" max="65535" value="6881">
         </div>
         <div class="field">
           <label for="tab-save-dir">Default Save Directory</label>
-          <input id="tab-save-dir" type="text" value="./downloads">
+          <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
         </div>
         <label class="field-row"><input id="tab-enable-tcp" type="checkbox" checked> Enable TCP</label>
         <label class="field-row"><input id="tab-enable-utp" type="checkbox" checked> Enable uTP</label>
@@ -2266,7 +2266,7 @@ select:focus {
       </div>
       <div class="field">
         <label for="mod-save-dir">Save Directory</label>
-        <input id="mod-save-dir" type="text" value="./downloads">
+        <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
       </div>
       <label class="field-row"><input id="mod-enable-tcp" type="checkbox" checked> Enable TCP</label>
       <label class="field-row"><input id="mod-enable-utp" type="checkbox" checked> Enable uTP</label>
@@ -2449,10 +2449,10 @@ select:focus {
       return pal[state.wanColorSlot[str] % pal.length];
     }
     var h = 0;
-    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
 )JUMPUP_HTML",
-    // Chunk 5 (13479 bytes)
-    R"JUMPUP_HTML(    var slot = typeof idxHint === "number" ? idxHint : h;
+    // Chunk 5 (13496 bytes)
+    R"JUMPUP_HTML(    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    var slot = typeof idxHint === "number" ? idxHint : h;
     return pal[slot % pal.length];
   }
 
@@ -2812,11 +2812,11 @@ select:focus {
     tip.classList.remove("hidden");
   }
 
-  function updateStackedCharts() {
-    renderStackedChartInto({
 )JUMPUP_HTML",
-    // Chunk 6 (13496 bytes)
-    R"JUMPUP_HTML(      svgId: "mc-chart-svg",
+    // Chunk 6 (13481 bytes)
+    R"JUMPUP_HTML(  function updateStackedCharts() {
+    renderStackedChartInto({
+      svgId: "mc-chart-svg",
       layersId: "mc-stacked-layers",
       totalLineId: "mc-total-line",
       legendId: "mc-chart-legend",
@@ -3118,10 +3118,10 @@ select:focus {
       if (elMc && activeEl !== elMc) elMc.value = String(g.max_connections != null ? g.max_connections : 200);
       if (elMct && activeEl !== elMct) elMct.value = String(g.max_connections_per_torrent != null ? g.max_connections_per_torrent : 50);
       if (elLp && activeEl !== elLp) elLp.value = String(g.listen_port != null ? g.listen_port : 6881);
-      if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "./downloads";
 )JUMPUP_HTML",
-    // Chunk 7 (13486 bytes)
-    R"JUMPUP_HTML(      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
+    // Chunk 7 (13498 bytes)
+    R"JUMPUP_HTML(      if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "";
+      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
       if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
       if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
       if ($(prefix + "-enable-pex")) $(prefix + "-enable-pex").checked = g.enable_pex !== false;
@@ -3441,10 +3441,10 @@ select:focus {
     var quotaBox = makeEl("div", "quota-box");
     var quotaHdr = makeEl("div", "quota-hdr");
     quotaHdr.appendChild(makeEl("span", "", "Metered quota"));
-    var quotaTxt = makeEl("span", "mono", "Unmetered");
 )JUMPUP_HTML",
-    // Chunk 8 (13464 bytes)
-    R"JUMPUP_HTML(    quotaHdr.appendChild(quotaTxt);
+    // Chunk 8 (13487 bytes)
+    R"JUMPUP_HTML(    var quotaTxt = makeEl("span", "mono", "Unmetered");
+    quotaHdr.appendChild(quotaTxt);
     var quotaTrack = makeEl("div", "bar-track");
     var quotaFill = makeEl("div", "bar-fill bar-fill-warn");
     quotaTrack.appendChild(quotaFill);
@@ -3765,10 +3765,10 @@ select:focus {
 
     var mKeys = Object.keys(state.matrixRefs);
     for (var mk = 0; mk < mKeys.length; mk++) {
-      if (!matSeen[mKeys[mk]]) {
 )JUMPUP_HTML",
-    // Chunk 9 (13480 bytes)
-    R"JUMPUP_HTML(        state.matrixRefs[mKeys[mk]].root.remove();
+    // Chunk 9 (13478 bytes)
+    R"JUMPUP_HTML(      if (!matSeen[mKeys[mk]]) {
+        state.matrixRefs[mKeys[mk]].root.remove();
         delete state.matrixRefs[mKeys[mk]];
       }
     }
@@ -4129,10 +4129,10 @@ select:focus {
         pTrack.style.marginTop = "3px";
         var pFill = makeEl("div", "bar-fill" + (cls.seeding || cls.completed ? " bar-fill-ok" : (cls.checking ? " bar-fill-warn" : "")));
         pFill.style.width = pct.toFixed(1) + "%";
-        pTrack.appendChild(pFill);
 )JUMPUP_HTML",
-    // Chunk 10 (13455 bytes)
-    R"JUMPUP_HTML(        tdProg.appendChild(pTrack);
+    // Chunk 10 (13490 bytes)
+    R"JUMPUP_HTML(        pTrack.appendChild(pFill);
+        tdProg.appendChild(pTrack);
         tr.appendChild(tdProg);
 
         var tdState = document.createElement("td");

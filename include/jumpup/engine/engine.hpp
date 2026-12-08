@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -100,11 +101,25 @@ private:
     std::set<TrackerEndpoint> bootstrap_endpoints_{};
 };
 
+struct StatePathEnv {
+    std::optional<std::string> home{};
+    std::optional<std::string> xdg_data_home{};
+    std::optional<std::string> local_app_data{};
+    std::optional<std::string> app_data{};
+};
+
+[[nodiscard]] std::optional<std::filesystem::path> resolve_default_state_dir();
+[[nodiscard]] std::optional<std::filesystem::path> resolve_default_state_dir(
+    const StatePathEnv& env);
+
 struct EngineOptions {
     std::chrono::milliseconds alert_poll_interval{50};
     std::chrono::milliseconds stats_poll_interval{500};
     std::chrono::milliseconds endgame_eval_interval{250};
     std::chrono::milliseconds io_sync_timeout{250};
+    std::optional<std::filesystem::path> state_dir{};
+    std::chrono::milliseconds resume_save_interval{30000};
+    std::chrono::milliseconds shutdown_resume_timeout{5000};
     bool enable_upnp = false;
     bool enable_natpmp = false;
     bool enable_lsd = false;
@@ -243,6 +258,7 @@ private:
         int32_t num_pieces = 0;
         bool user_paused = false;
         lt::torrent_handle handle{};
+        std::string magnet_uri{};
     };
 
     struct SteeredConnEntry {
@@ -316,6 +332,17 @@ private:
         const std::vector<std::string>& handle_trackers,
         lt::io_context* resolver_ios,
         bool skip_literal_dht = false);
+
+    [[nodiscard]] bool persistence_enabled() const noexcept;
+    [[nodiscard]] std::filesystem::path torrent_state_path(
+        std::string_view canonical_id,
+        std::string_view ext) const;
+    void write_meta_locked(const TorrentRecord& rec);
+    void remove_state_files_locked(std::string_view canonical_id);
+    void request_save_resume_data(const lt::torrent_handle& th,
+                                  lt::resume_data_flags_t flags);
+    void flush_resume_state_on_shutdown();
+    void restore_persisted_torrents();
     void pump_loop();
 
     EngineDependencies deps_;
@@ -327,6 +354,7 @@ private:
     //   3. sync_mutex_ (serializes sync_wan_network_policy())
     //      -> policy_mutex_ (leaf)
     //   4. torrent_op_mutex_ (serializes add/remove/pause/resume/set_all_wans_down_pause)
+    //      -> state_io_mutex_ (serializes state_dir file writes/deletes)
     //      -> torrents_mutex_ (leaf)
     //   Leaf mutexes (never acquire any other engine mutex while held):
     //     pump_mutex_, torrents_mutex_, policy_mutex_, peer_wan_mutex_, steered_mutex_
@@ -335,6 +363,7 @@ private:
     mutable std::shared_mutex api_mutex_{};
     mutable std::mutex sync_mutex_{};
     mutable std::mutex torrent_op_mutex_{};
+    mutable std::mutex state_io_mutex_{};
 
     std::unique_ptr<lt::io_context> io_ctx_{};
     std::unique_ptr<WorkGuard> work_guard_{};
@@ -350,8 +379,11 @@ private:
 
     std::mutex pump_mutex_{};
     std::condition_variable pump_cv_{};
+    std::condition_variable resume_cv_{};
     bool stop_requested_ = false;
     bool alert_pending_ = false;
+    std::size_t pending_resume_saves_ = 0;
+    bool shutting_down_resume_ = false;
     std::thread pump_thread_{};
 
     std::atomic<bool> all_wans_down_paused_{false};

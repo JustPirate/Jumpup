@@ -2734,4 +2734,633 @@ TEST(EngineTest, SelfConnectToOwnListenEndpointIsRejectedWithoutPeerSlot) {
 }
 #endif
 
+// -----------------------------------------------------------------------------
+// 17. StateDirResolutionRespectsXdgAndHome
+// -----------------------------------------------------------------------------
+TEST(EnginePersistenceTest, StateDirResolutionRespectsXdgAndHome) {
+#if defined(_WIN32)
+    StatePathEnv env_win{};
+    env_win.local_app_data = "C:\\Users\\tester\\AppData\\Local";
+    env_win.home = "C:\\Users\\tester";
+    const auto res_win = resolve_default_state_dir(env_win);
+    ASSERT_TRUE(res_win.has_value());
+    EXPECT_EQ(*res_win,
+              std::filesystem::path("C:\\Users\\tester\\AppData\\Local") /
+                  "jumpup" / "state");
+#else
+    StatePathEnv env_both{};
+    env_both.xdg_data_home = "/tmp/custom_xdg_data";
+    env_both.home = "/home/tester";
+    const auto res_both = resolve_default_state_dir(env_both);
+    ASSERT_TRUE(res_both.has_value());
+    EXPECT_EQ(*res_both,
+              std::filesystem::path("/tmp/custom_xdg_data") / "jumpup" / "state");
+
+    StatePathEnv env_home_only{};
+    env_home_only.xdg_data_home = "";
+    env_home_only.home = "/home/tester";
+    const auto res_home = resolve_default_state_dir(env_home_only);
+    ASSERT_TRUE(res_home.has_value());
+    EXPECT_EQ(*res_home,
+              std::filesystem::path("/home/tester") / ".local" / "share" /
+                  "jumpup" / "state");
+#endif
+
+    StatePathEnv env_empty{};
+    EXPECT_FALSE(resolve_default_state_dir(env_empty).has_value());
+    env_empty.xdg_data_home = "";
+    env_empty.home = "";
+    EXPECT_FALSE(resolve_default_state_dir(env_empty).has_value());
+}
+
+// -----------------------------------------------------------------------------
+// 18. PersistsTorrentAndFastresumeAcrossRestart
+// -----------------------------------------------------------------------------
+TEST(EnginePersistenceTest, PersistsTorrentAndFastresumeAcrossRestart) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "persist_torrent");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    const auto state_dir = root.path() / "state";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "persist_tor", "payload.bin", 65536u, 16384);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    {
+        auto seeder = start_loopback_seeder(gt, seed_dir);
+        ASSERT_GT(seeder.port, 0u);
+
+        verifier::Verifier verifier1;
+        EngineDependencies deps1;
+        deps1.config_mgr = cfg_mgr;
+        deps1.verifier = &verifier1;
+
+        EngineOptions opts1;
+        opts1.alert_poll_interval = std::chrono::milliseconds(15);
+        opts1.listen_interfaces_override = "127.0.0.1:0";
+        opts1.outgoing_interfaces_override = "127.0.0.1";
+        opts1.state_dir = state_dir;
+
+        TorrentEngine engine1(deps1, opts1);
+        ASSERT_TRUE(engine1.start().has_value());
+
+        const auto add_res = engine1.add_torrent_base64(gt.base64);
+        ASSERT_TRUE(add_res.has_value()) << add_res.error().message;
+        ASSERT_TRUE(
+            engine1.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port)
+                .has_value());
+
+        const auto downloaded_file = dl_dir / gt.relative_file_path;
+        ASSERT_TRUE(wait_until([&]() {
+            const auto vst = verifier1.torrent_status(gt.canonical_id);
+            const auto snaps = engine1.torrents_snapshot();
+            std::error_code fec;
+            return vst.has_value() && vst->verified_bytes == gt.expected_bytes &&
+                   snaps.size() == 1u && snaps[0].progress >= 1.0 &&
+                   std::filesystem::exists(downloaded_file, fec) &&
+                   std::filesystem::file_size(downloaded_file, fec) ==
+                       gt.expected_bytes;
+        }));
+
+        engine1.stop();
+    }
+
+    // Verify .torrent, .fastresume, .meta exist and no .tmp.* leftovers
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".torrent")));
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".fastresume")));
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".meta")));
+    for (const auto& entry : std::filesystem::directory_iterator(state_dir)) {
+        EXPECT_EQ(entry.path().filename().string().find(".tmp."),
+                  std::string::npos)
+            << "Leftover temp file: " << entry.path();
+    }
+
+    // Restart engine #2 with NO seeder running
+    verifier::Verifier verifier2;
+    EngineDependencies deps2;
+    deps2.config_mgr = cfg_mgr;
+    deps2.verifier = &verifier2;
+
+    EngineOptions opts2;
+    opts2.alert_poll_interval = std::chrono::milliseconds(15);
+    opts2.listen_interfaces_override = "127.0.0.1:0";
+    opts2.outgoing_interfaces_override = "127.0.0.1";
+    opts2.state_dir = state_dir;
+
+    TorrentEngine engine2(deps2, opts2);
+    ASSERT_TRUE(engine2.start().has_value());
+
+    EXPECT_TRUE(engine2.has_torrent(gt.canonical_id));
+    EXPECT_EQ(engine2.torrent_count(), 1u);
+
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snaps = engine2.torrents_snapshot();
+        return snaps.size() == 1u && snaps[0].id == gt.canonical_id &&
+               snaps[0].progress >= 1.0 &&
+               snaps[0].verified_bytes == gt.expected_bytes;
+    }));
+
+    const auto snaps = engine2.torrents_snapshot();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_EQ(snaps[0].id, gt.canonical_id);
+    EXPECT_EQ(snaps[0].name, "persist_tor");
+    EXPECT_EQ(snaps[0].save_dir, dl_dir.string());
+    EXPECT_DOUBLE_EQ(snaps[0].progress, 1.0);
+    EXPECT_EQ(snaps[0].verified_bytes, gt.expected_bytes);
+    EXPECT_FALSE(snaps[0].paused);
+
+    const auto vst2 = verifier2.torrent_status(gt.canonical_id);
+    ASSERT_TRUE(vst2.has_value());
+    EXPECT_EQ(vst2->verified_bytes, gt.expected_bytes);
+
+    engine2.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 19. PersistsMagnetMetadataAndFastresumeAcrossRestart
+// -----------------------------------------------------------------------------
+TEST(EnginePersistenceTest, PersistsMagnetMetadataAndFastresumeAcrossRestart) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "persist_magnet");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    const auto state_dir = root.path() / "state";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "persist_mag", "data.bin", 32768u, 16384);
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    // Part A: magnet receives metadata & downloads from loopback seeder, then restarts without seeder
+    {
+        auto seeder = start_loopback_seeder(gt, seed_dir);
+        ASSERT_GT(seeder.port, 0u);
+
+        verifier::Verifier verifier1;
+        EngineDependencies deps1;
+        deps1.config_mgr = cfg_mgr;
+        deps1.verifier = &verifier1;
+
+        EngineOptions opts1;
+        opts1.alert_poll_interval = std::chrono::milliseconds(15);
+        opts1.listen_interfaces_override = "127.0.0.1:0";
+        opts1.outgoing_interfaces_override = "127.0.0.1";
+        opts1.state_dir = state_dir;
+
+        TorrentEngine engine1(deps1, opts1);
+        ASSERT_TRUE(engine1.start().has_value());
+
+        const auto add_res = engine1.add_magnet(gt.magnet_uri);
+        ASSERT_TRUE(add_res.has_value()) << add_res.error().message;
+        ASSERT_TRUE(
+            engine1.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port)
+                .has_value());
+
+        ASSERT_TRUE(wait_until([&]() {
+            const auto vst = verifier1.torrent_status(gt.canonical_id);
+            const auto snaps = engine1.torrents_snapshot();
+            return vst.has_value() && vst->verified_bytes == gt.expected_bytes &&
+                   snaps.size() == 1u && snaps[0].name == "persist_mag" &&
+                   snaps[0].progress >= 1.0;
+        }));
+
+        engine1.stop();
+    }
+
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".torrent")));
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".magnet")));
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".fastresume")));
+    EXPECT_TRUE(std::filesystem::exists(state_dir / (gt.canonical_id + ".meta")));
+
+    {
+        verifier::Verifier verifier2;
+        EngineDependencies deps2;
+        deps2.config_mgr = cfg_mgr;
+        deps2.verifier = &verifier2;
+
+        EngineOptions opts2;
+        opts2.alert_poll_interval = std::chrono::milliseconds(15);
+        opts2.listen_interfaces_override = "127.0.0.1:0";
+        opts2.outgoing_interfaces_override = "127.0.0.1";
+        opts2.state_dir = state_dir;
+
+        TorrentEngine engine2(deps2, opts2);
+        ASSERT_TRUE(engine2.start().has_value());
+
+        EXPECT_TRUE(engine2.has_torrent(gt.canonical_id));
+        ASSERT_TRUE(wait_until([&]() {
+            const auto snaps = engine2.torrents_snapshot();
+            return snaps.size() == 1u && snaps[0].progress >= 1.0 &&
+                   snaps[0].verified_bytes == gt.expected_bytes;
+        }));
+
+        const auto snaps = engine2.torrents_snapshot();
+        ASSERT_EQ(snaps.size(), 1u);
+        EXPECT_EQ(snaps[0].name, "persist_mag");
+        EXPECT_EQ(snaps[0].save_dir, dl_dir.string());
+        EXPECT_DOUBLE_EQ(snaps[0].progress, 1.0);
+        EXPECT_EQ(snaps[0].verified_bytes, gt.expected_bytes);
+
+        engine2.stop();
+    }
+
+    // Part B: pre-metadata magnet (no peers) survives restart in downloading_metadata state
+    const auto pre_state_dir = root.path() / "pre_state";
+    const auto gt_pre = build_test_torrent_payload(
+        seed_dir, "pre_meta_mag", "pre.bin", 16384u, 16384,
+        "http://127.0.0.1:19999/announce");
+    const std::string pre_magnet =
+        "magnet:?xt=urn:btih:" + gt_pre.canonical_id +
+        "&dn=pre_meta_mag&tr=http%3A%2F%2F127.0.0.1%3A19999%2Fannounce";
+
+    {
+        verifier::Verifier verifier3;
+        EngineDependencies deps3;
+        deps3.config_mgr = cfg_mgr;
+        deps3.verifier = &verifier3;
+
+        EngineOptions opts3;
+        opts3.alert_poll_interval = std::chrono::milliseconds(15);
+        opts3.listen_interfaces_override = "127.0.0.1:0";
+        opts3.outgoing_interfaces_override = "127.0.0.1";
+        opts3.state_dir = pre_state_dir;
+
+        TorrentEngine engine3(deps3, opts3);
+        ASSERT_TRUE(engine3.start().has_value());
+
+        const auto add_pre = engine3.add_magnet(pre_magnet);
+        ASSERT_TRUE(add_pre.has_value()) << add_pre.error().message;
+        EXPECT_EQ(add_pre.value().name, "pre_meta_mag");
+        EXPECT_TRUE(std::filesystem::exists(
+            pre_state_dir / (gt_pre.canonical_id + ".magnet")));
+        EXPECT_TRUE(std::filesystem::exists(
+            pre_state_dir / (gt_pre.canonical_id + ".meta")));
+
+        engine3.stop();
+    }
+
+    {
+        verifier::Verifier verifier4;
+        EngineDependencies deps4;
+        deps4.config_mgr = cfg_mgr;
+        deps4.verifier = &verifier4;
+
+        EngineOptions opts4;
+        opts4.alert_poll_interval = std::chrono::milliseconds(15);
+        opts4.listen_interfaces_override = "127.0.0.1:0";
+        opts4.outgoing_interfaces_override = "127.0.0.1";
+        opts4.state_dir = pre_state_dir;
+
+        TorrentEngine engine4(deps4, opts4);
+        ASSERT_TRUE(engine4.start().has_value());
+
+        EXPECT_TRUE(engine4.has_torrent(gt_pre.canonical_id));
+        const auto snaps = engine4.torrents_snapshot();
+        ASSERT_EQ(snaps.size(), 1u);
+        EXPECT_EQ(snaps[0].id, gt_pre.canonical_id);
+        EXPECT_EQ(snaps[0].state, "downloading_metadata");
+        EXPECT_EQ(snaps[0].name, "pre_meta_mag");
+
+        const auto details = engine4.torrent_details(gt_pre.canonical_id);
+        ASSERT_TRUE(details.has_value());
+        ASSERT_FALSE(details->trackers.empty());
+        bool found_tracker = false;
+        for (const auto& tr : details->trackers) {
+            if (tr.url == "http://127.0.0.1:19999/announce") {
+                found_tracker = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found_tracker);
+
+        engine4.stop();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 20. PersistsPausedStateAndCleansUpOnRemove
+// -----------------------------------------------------------------------------
+TEST(EnginePersistenceTest, PersistsPausedStateAndCleansUpOnRemove) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "persist_paused");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    const auto state_dir = root.path() / "state";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "paused_tor", "file.bin", 32768u, 16384);
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    {
+        auto seeder = start_loopback_seeder(gt, seed_dir);
+        ASSERT_GT(seeder.port, 0u);
+
+        verifier::Verifier verifier1;
+        EngineDependencies deps1;
+        deps1.config_mgr = cfg_mgr;
+        deps1.verifier = &verifier1;
+
+        EngineOptions opts1;
+        opts1.alert_poll_interval = std::chrono::milliseconds(15);
+        opts1.listen_interfaces_override = "127.0.0.1:0";
+        opts1.outgoing_interfaces_override = "127.0.0.1";
+        opts1.state_dir = state_dir;
+
+        TorrentEngine engine1(deps1, opts1);
+        ASSERT_TRUE(engine1.start().has_value());
+
+        ASSERT_TRUE(engine1.add_torrent_base64(gt.base64).has_value());
+        ASSERT_TRUE(
+            engine1.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port)
+                .has_value());
+        ASSERT_TRUE(wait_until([&]() {
+            const auto vst = verifier1.torrent_status(gt.canonical_id);
+            return vst.has_value() && vst->verified_bytes == gt.expected_bytes;
+        }));
+
+        ASSERT_TRUE(engine1.pause_torrent(gt.canonical_id).has_value());
+        ASSERT_TRUE(wait_until([&]() {
+            const auto snaps = engine1.torrents_snapshot();
+            return snaps.size() == 1u && snaps[0].paused;
+        }));
+
+        engine1.stop();
+    }
+
+    // Engine #2 restores torrent as user-paused, then resumes and removes it
+    {
+        verifier::Verifier verifier2;
+        EngineDependencies deps2;
+        deps2.config_mgr = cfg_mgr;
+        deps2.verifier = &verifier2;
+
+        EngineOptions opts2;
+        opts2.alert_poll_interval = std::chrono::milliseconds(15);
+        opts2.listen_interfaces_override = "127.0.0.1:0";
+        opts2.outgoing_interfaces_override = "127.0.0.1";
+        opts2.state_dir = state_dir;
+
+        TorrentEngine engine2(deps2, opts2);
+        ASSERT_TRUE(engine2.start().has_value());
+
+        ASSERT_TRUE(engine2.has_torrent(gt.canonical_id));
+        const auto snaps_paused = engine2.torrents_snapshot();
+        ASSERT_EQ(snaps_paused.size(), 1u);
+        EXPECT_TRUE(snaps_paused[0].paused);
+        const auto vst2 = verifier2.torrent_status(gt.canonical_id);
+        ASSERT_TRUE(vst2.has_value());
+        EXPECT_TRUE(vst2->paused);
+
+        ASSERT_TRUE(engine2.resume_torrent(gt.canonical_id).has_value());
+        ASSERT_TRUE(wait_until([&]() {
+            const auto snaps = engine2.torrents_snapshot();
+            return snaps.size() == 1u && !snaps[0].paused;
+        }));
+
+        ASSERT_TRUE(engine2.remove_torrent(gt.canonical_id, false).has_value());
+        EXPECT_FALSE(engine2.has_torrent(gt.canonical_id));
+        EXPECT_FALSE(
+            std::filesystem::exists(state_dir / (gt.canonical_id + ".fastresume")));
+        EXPECT_FALSE(
+            std::filesystem::exists(state_dir / (gt.canonical_id + ".torrent")));
+        EXPECT_FALSE(
+            std::filesystem::exists(state_dir / (gt.canonical_id + ".magnet")));
+        EXPECT_FALSE(
+            std::filesystem::exists(state_dir / (gt.canonical_id + ".meta")));
+
+        engine2.stop();
+    }
+
+    // Engine #3 verifies removed torrent does not reappear
+    {
+        EngineDependencies deps3;
+        deps3.config_mgr = cfg_mgr;
+
+        EngineOptions opts3;
+        opts3.alert_poll_interval = std::chrono::milliseconds(15);
+        opts3.listen_interfaces_override = "127.0.0.1:0";
+        opts3.outgoing_interfaces_override = "127.0.0.1";
+        opts3.state_dir = state_dir;
+
+        TorrentEngine engine3(deps3, opts3);
+        ASSERT_TRUE(engine3.start().has_value());
+        EXPECT_EQ(engine3.torrent_count(), 0u);
+        EXPECT_FALSE(engine3.has_torrent(gt.canonical_id));
+        engine3.stop();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 21. AllWansDownPauseDoesNotMarkUserPausedOnRestart
+// -----------------------------------------------------------------------------
+TEST(EnginePersistenceTest, AllWansDownPauseDoesNotMarkUserPausedOnRestart) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "persist_all_wans_down");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    const auto state_dir = root.path() / "state";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "wans_down_tor", "file.bin", 16384u, 16384);
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    {
+        verifier::Verifier verifier1;
+        EngineDependencies deps1;
+        deps1.config_mgr = cfg_mgr;
+        deps1.verifier = &verifier1;
+
+        EngineOptions opts1;
+        opts1.alert_poll_interval = std::chrono::milliseconds(15);
+        opts1.listen_interfaces_override = "127.0.0.1:0";
+        opts1.outgoing_interfaces_override = "127.0.0.1";
+        opts1.state_dir = state_dir;
+
+        TorrentEngine engine1(deps1, opts1);
+        ASSERT_TRUE(engine1.start().has_value());
+        ASSERT_TRUE(engine1.add_torrent_base64(gt.base64).has_value());
+
+        engine1.set_all_wans_down_pause(true);
+        EXPECT_TRUE(engine1.all_wans_down_paused());
+        ASSERT_TRUE(wait_until([&]() {
+            const auto snaps = engine1.torrents_snapshot();
+            return snaps.size() == 1u && snaps[0].paused;
+        }));
+
+        // Stop while all_wans_down_paused is active
+        engine1.stop();
+    }
+
+    // Restart with WANs up (all_wans_down_paused == false)
+    verifier::Verifier verifier2;
+    EngineDependencies deps2;
+    deps2.config_mgr = cfg_mgr;
+    deps2.verifier = &verifier2;
+
+    EngineOptions opts2;
+    opts2.alert_poll_interval = std::chrono::milliseconds(15);
+    opts2.listen_interfaces_override = "127.0.0.1:0";
+    opts2.outgoing_interfaces_override = "127.0.0.1";
+    opts2.state_dir = state_dir;
+
+    TorrentEngine engine2(deps2, opts2);
+    ASSERT_TRUE(engine2.start().has_value());
+
+    EXPECT_FALSE(engine2.all_wans_down_paused());
+    ASSERT_TRUE(engine2.has_torrent(gt.canonical_id));
+    const auto snaps = engine2.torrents_snapshot();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_FALSE(snaps[0].paused);
+
+    const auto vst2 = verifier2.torrent_status(gt.canonical_id);
+    ASSERT_TRUE(vst2.has_value());
+    EXPECT_FALSE(vst2->paused);
+
+    engine2.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 22. CorruptFastresumeFallsBackToTorrentOrSkipsGracefully
+// -----------------------------------------------------------------------------
+TEST(EnginePersistenceTest,
+     CorruptFastresumeFallsBackToTorrentOrSkipsGracefully) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "corrupt_fastresume");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt_main = build_test_torrent_payload(
+        seed_dir, "good_tor", "good.bin", 16384u, 16384);
+    const auto gt_other = build_test_torrent_payload(
+        seed_dir, "other_tor", "other.bin", 16384u, 16384);
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    // Generate genuine .torrent + .fastresume for gt_main and gt_other
+    const auto state_main = root.path() / "state_main";
+    const auto state_other = root.path() / "state_other";
+    {
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.listen_interfaces_override = "127.0.0.1:0";
+        opts.outgoing_interfaces_override = "127.0.0.1";
+        opts.state_dir = state_main;
+
+        TorrentEngine eng(deps, opts);
+        ASSERT_TRUE(eng.start().has_value());
+        ASSERT_TRUE(eng.add_torrent_base64(gt_main.base64).has_value());
+        eng.stop();
+    }
+    {
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.listen_interfaces_override = "127.0.0.1:0";
+        opts.outgoing_interfaces_override = "127.0.0.1";
+        opts.state_dir = state_other;
+
+        TorrentEngine eng(deps, opts);
+        ASSERT_TRUE(eng.start().has_value());
+        ASSERT_TRUE(eng.add_torrent_base64(gt_other.base64).has_value());
+        eng.stop();
+    }
+
+    const auto fr_main = state_main / (gt_main.canonical_id + ".fastresume");
+    const auto fr_other = state_other / (gt_other.canonical_id + ".fastresume");
+    ASSERT_TRUE(std::filesystem::exists(fr_main));
+    ASSERT_TRUE(std::filesystem::exists(fr_other));
+
+    // Subtest A: corrupt bytes in .fastresume -> falls back to .torrent
+    {
+        std::ofstream ofs(fr_main, std::ios::binary | std::ios::trunc);
+        ofs << "corrupt-not-bencode-data-12345";
+    }
+    {
+        verifier::Verifier verifier;
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        deps.verifier = &verifier;
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.listen_interfaces_override = "127.0.0.1:0";
+        opts.outgoing_interfaces_override = "127.0.0.1";
+        opts.state_dir = state_main;
+
+        TorrentEngine eng(deps, opts);
+        ASSERT_TRUE(eng.start().has_value());
+        EXPECT_TRUE(eng.has_torrent(gt_main.canonical_id));
+        const auto snaps = eng.torrents_snapshot();
+        ASSERT_EQ(snaps.size(), 1u);
+        EXPECT_EQ(snaps[0].name, "good_tor");
+        eng.stop();
+    }
+
+    // Subtest B: mismatched infohash .fastresume -> falls back to .torrent
+    std::filesystem::copy_file(
+        fr_other, fr_main, std::filesystem::copy_options::overwrite_existing);
+
+    // Also place completely corrupt/unrecoverable entries & stale .tmp.* in state_main
+    const std::string bogus_id1(40, 'a');
+    const std::string bogus_id2(40, 'b');
+    {
+        std::ofstream ofs(state_main / (bogus_id1 + ".fastresume"),
+                          std::ios::binary | std::ios::trunc);
+        ofs << "garbage_fastresume";
+    }
+    {
+        std::ofstream ofs(state_main / (bogus_id2 + ".torrent"),
+                          std::ios::binary | std::ios::trunc);
+        ofs << "garbage_torrent";
+    }
+    const auto stale_tmp =
+        state_main / (gt_main.canonical_id + ".fastresume.tmp.999.1");
+    {
+        std::ofstream ofs(stale_tmp, std::ios::binary | std::ios::trunc);
+        ofs << "stale_tmp";
+    }
+
+    {
+        verifier::Verifier verifier;
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        deps.verifier = &verifier;
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.listen_interfaces_override = "127.0.0.1:0";
+        opts.outgoing_interfaces_override = "127.0.0.1";
+        opts.state_dir = state_main;
+
+        TorrentEngine eng(deps, opts);
+        ASSERT_TRUE(eng.start().has_value());
+        EXPECT_TRUE(eng.has_torrent(gt_main.canonical_id));
+        EXPECT_EQ(eng.torrent_count(), 1u);
+        EXPECT_FALSE(eng.has_torrent(bogus_id1));
+        EXPECT_FALSE(eng.has_torrent(bogus_id2));
+        EXPECT_FALSE(std::filesystem::exists(stale_tmp));
+
+        const auto snaps = eng.torrents_snapshot();
+        ASSERT_EQ(snaps.size(), 1u);
+        EXPECT_EQ(snaps[0].name, "good_tor");
+        eng.stop();
+    }
+}
+
 }  // namespace
