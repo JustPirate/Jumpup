@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JumpUp — Multi-WAN Mission Control</title>
+<link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+<header class="cmd-bar">
+  <div class="cmd-bar-main">
+    <div class="cmd-brand">
+      <svg class="brand-mark" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 20L14 14L24 20" opacity="0.55"></path>
+        <path d="M4 14L14 9L24 14" opacity="0.8"></path>
+        <path d="M14 4V24"></path>
+        <path d="M9.5 8.5L14 4L18.5 8.5"></path>
+        <circle cx="4" cy="20" r="1.5" fill="currentColor" stroke="none"></circle>
+        <circle cx="24" cy="20" r="1.5" fill="currentColor" stroke="none"></circle>
+        <circle cx="14" cy="24" r="1.5" fill="currentColor" stroke="none"></circle>
+      </svg>
+      <h1 class="brand-title">JumpUp</h1>
+      <span id="ws-badge" class="pill pill-warn"><span class="dot"></span><span id="ws-status-text">CONNECTING</span></span>
+      <div id="cap-pills" class="cap-pills" aria-label="Platform capabilities"></div>
+    </div>
+
+    <nav class="cmd-nav" aria-label="Dashboard sections">
+      <button id="tab-btn-torrents" type="button" class="tab-btn active" data-tab="torrents">Mission Control</button>
+      <button id="tab-btn-wans" type="button" class="tab-btn" data-tab="wans">WAN Interfaces</button>
+      <button id="tab-btn-settings" type="button" class="tab-btn" data-tab="settings">Settings &amp; MPTCP</button>
+      <button id="tab-btn-alerts" type="button" class="tab-btn" data-tab="alerts">Log <span id="alerts-count" class="nav-badge">0</span></button>
+      <button id="tab-btn-diag" type="button" class="tab-btn" data-tab="diagnostics">Diagnostics</button>
+    </nav>
+
+    <div class="cmd-actions">
+      <div class="search-box">
+        <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.75"></circle>
+          <path d="M10.5 10.5L14 14"></path>
+        </svg>
+        <input id="filter-query" name="filter_query" class="search-input" type="text" placeholder="Search by name or hash (/)" aria-label="Filter items" autocomplete="off">
+      </div>
+      <button id="btn-open-new-modal" type="button" class="btn btn-primary btn-sm">+ New Torrent</button>
+      <button id="btn-demo-toggle" type="button" class="btn btn-sm" aria-pressed="false">Demo data</button>
+      <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
+      <button id="btn-refresh-now" type="button" class="btn btn-sm" aria-label="Refresh telemetry">Refresh</button>
+      <button id="btn-theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Light Theme</button>
+    </div>
+  </div>
+
+  <div class="hud-strip" aria-label="Live global telemetry">
+    <div class="hud-cell">
+      <div class="hud-lbl">Download</div>
+      <div class="hud-row">
+        <strong id="kpi-dl-rate" class="hud-val hud-val-dl">0 B/s</strong>
+      </div>
+      <div class="hud-sub-row">
+        <span id="kpi-rx-total" class="hud-meta">Rx: 0 B</span>
+        <button id="btn-dl-cap-pill" type="button" class="pill pill-btn">DL Cap: Unlimited</button>
+      </div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Upload</div>
+      <div class="hud-row">
+        <strong id="kpi-ul-rate" class="hud-val hud-val-ul">0 B/s</strong>
+      </div>
+      <div class="hud-sub-row">
+        <span id="kpi-tx-total" class="hud-meta">Tx: 0 B</span>
+        <button id="btn-ul-cap-pill" type="button" class="pill pill-btn">UL Cap: Unlimited</button>
+      </div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Active Items</div>
+      <div class="hud-row">
+        <strong id="kpi-torrents" class="hud-val">0 / 0</strong>
+      </div>
+      <div class="hud-meta">Running / Total</div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Swarm Peers</div>
+      <div class="hud-row">
+        <strong id="kpi-peers" class="hud-val">0</strong>
+      </div>
+      <div id="kpi-wans-summary" class="hud-meta">0 / 0 WANs healthy</div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Verified Data</div>
+      <div class="hud-row">
+        <strong id="kpi-verified" class="hud-val">0 B</strong>
+      </div>
+      <div class="hud-meta">SHA-1 / SHA-256</div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">MPTCP Tunnel</div>
+      <div class="hud-row">
+        <strong id="kpi-mptcp" class="hud-val">Standby</strong>
+      </div>
+      <div id="kpi-mptcp-sub" class="hud-meta">Direct PBR mode</div>
+    </div>
+  </div>
+</header>
+
+<main class="workspace">
+  <div id="demo-banner" class="banner banner-demo hidden" role="status">
+    <div class="banner-body">
+      <span class="pill pill-warn">DEMO DATA</span>
+      <span>Simulated by this page. Nothing shown here is real telemetry, and no daemon is being controlled.</span>
+    </div>
+    <button id="btn-exit-demo" type="button" class="btn btn-sm">Exit demo</button>
+  </div>
+
+  <div id="all-down-banner" class="banner banner-danger hidden" role="alert">
+    <div class="banner-body">
+      <span class="pill pill-err">PAUSED</span>
+      <span><strong>ANTI-LEAK PAUSE ACTIVE</strong> — All WAN interfaces are unavailable or disabled; traffic is paused to prevent default-route leaks.</span>
+    </div>
+  </div>
+
+  <div id="offline-banner" class="banner banner-offline hidden" role="status">
+    <div class="banner-body">
+      <span class="pill">OFFLINE</span>
+      <span id="offline-msg">Unable to reach JumpUp daemon telemetry API.</span>
+    </div>
+    <button id="btn-offline-demo" type="button" class="btn btn-primary btn-sm">Load demo data</button>
+  </div>
+
+  <section id="panel-torrents">
+    <div class="mc-grid">
+      <div class="mc-main">
+        <section class="telemetry-stage" aria-label="Multi-WAN live telemetry and traffic flow">
+          <div class="stage-chart-pane">
+            <div class="pane-hdr">
+              <div class="pane-title-group">
+                <h2>Multi-WAN Throughput</h2>
+                <span class="pane-sub">Rolling 60s · bits/s</span>
+              </div>
+              <div class="pane-controls">
+                <div class="seg-group" role="group" aria-label="Chart direction">
+                  <button id="mc-mode-dl" type="button" class="seg-btn active">Download</button>
+                  <button id="mc-mode-ul" type="button" class="seg-btn">Upload</button>
+                </div>
+                <span class="pane-stat">Total <strong id="mc-chart-total" class="mono">0 bit/s</strong></span>
+                <span class="pane-stat">Peak <strong id="mc-chart-peak" class="mono">0 bit/s</strong></span>
+              </div>
+            </div>
+            <div class="chart-well">
+              <svg id="mc-chart-svg" class="stage-svg" viewBox="0 0 680 210" preserveAspectRatio="none" role="img" aria-label="Live Multi-WAN stacked throughput chart">
+                <line x1="64" y1="16" x2="668" y2="16" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                <line x1="64" y1="98" x2="668" y2="98" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                <line x1="64" y1="180" x2="668" y2="180" stroke="var(--border)"></line>
+                <text id="mc-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 Mbit/s</text>
+                <text id="mc-y-mid" x="4" y="102" fill="var(--text-secondary)" font-size="11">500 kbit/s</text>
+                <text x="4" y="183" fill="var(--text-secondary)" font-size="11">0 bit/s</text>
+                <text x="64" y="200" fill="var(--text-secondary)" font-size="11">-60s</text>
+                <text x="358" y="200" fill="var(--text-secondary)" font-size="11">-30s</text>
+                <text x="646" y="200" fill="var(--text-secondary)" font-size="11">now</text>
+                <g id="mc-stacked-layers"></g>
+                <polyline id="mc-total-line" fill="none" stroke="var(--text-primary)" stroke-width="1.6" stroke-opacity="0.7" points=""></polyline>
+                <line id="mc-crosshair" x1="0" y1="16" x2="0" y2="180" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" class="hidden"></line>
+                <rect id="mc-hover-overlay" x="64" y="12" width="604" height="170" fill="transparent" style="cursor:crosshair;"></rect>
+              </svg>
+              <div id="mc-chart-tooltip" class="chart-tooltip hidden"></div>
+            </div>
+            <div id="mc-chart-legend" class="chart-legend"></div>
+          </div>
+
+          <div class="stage-flow-pane">
+            <div class="pane-hdr">
+              <div class="pane-title-group">
+                <h2>Live Traffic Flow</h2>
+                <span id="flow-summary" class="pane-sub">Swarm → WAN Gates → Engine</span>
+              </div>
+            </div>
+            <div class="flow-well">
+              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
+            </div>
+          </div>
+        </section>
+
+        <section class="transfer-deck" aria-label="Torrent transfers">
+          <div class="deck-controls">
+            <div class="status-pills" role="group" aria-label="Status filters">
+              <button id="flt-all" type="button" class="filter-btn active" data-filter="all"><span>All</span><span id="cnt-all" class="filter-count">0</span></button>
+              <button id="flt-downloading" type="button" class="filter-btn" data-filter="downloading"><span>Downloading</span><span id="cnt-downloading" class="filter-count">0</span></button>
+              <button id="flt-seeding" type="button" class="filter-btn" data-filter="seeding"><span>Seeding</span><span id="cnt-seeding" class="filter-count">0</span></button>
+              <button id="flt-completed" type="button" class="filter-btn" data-filter="completed"><span>Completed</span><span id="cnt-completed" class="filter-count">0</span></button>
+              <button id="flt-paused" type="button" class="filter-btn" data-filter="paused"><span>Paused</span><span id="cnt-paused" class="filter-count">0</span></button>
+              <button id="flt-checking" type="button" class="filter-btn" data-filter="checking"><span>Checking</span><span id="cnt-checking" class="filter-count">0</span></button>
+              <button id="flt-active" type="button" class="filter-btn" data-filter="active"><span>Active</span><span id="cnt-active" class="filter-count">0</span></button>
+              <button id="flt-inactive" type="button" class="filter-btn" data-filter="inactive"><span>Inactive</span><span id="cnt-inactive" class="filter-count">0</span></button>
+              <button id="flt-hash_failures" type="button" class="filter-btn" data-filter="hash_failures"><span>Hash failures</span><span id="cnt-hash_failures" class="filter-count">0</span></button>
+              <button id="flt-errored" type="button" class="filter-btn" data-filter="errored"><span>Errored</span><span id="cnt-errored" class="filter-count">0</span></button>
+            </div>
+
+            <div class="deck-subbar">
+              <div id="wan-filter-chips" class="wan-filter-chips" aria-label="Filter transfers by WAN interface"></div>
+              <div class="bulk-actions">
+                <span id="selection-count" class="hud-meta hidden">0 selected</span>
+                <button id="btn-bulk-resume" type="button" class="btn btn-sm">Resume Selected</button>
+                <button id="btn-bulk-pause" type="button" class="btn btn-sm">Pause Selected</button>
+                <button id="btn-bulk-remove" type="button" class="btn btn-sm btn-danger">Remove Selected</button>
+                <span class="v-sep" aria-hidden="true"></span>
+                <button id="btn-resume-all" type="button" class="btn btn-sm btn-success">Resume All</button>
+                <button id="btn-pause-all" type="button" class="btn btn-sm">Pause All</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:32px;"><input id="chk-select-all" type="checkbox" aria-label="Select all rows"></th>
+                  <th class="sortable" data-sort="name">Name <span id="sort-name"></span></th>
+                  <th class="sortable" data-sort="size">Size <span id="sort-size"></span></th>
+                  <th class="sortable" data-sort="progress">Progress <span id="sort-progress"></span></th>
+                  <th class="sortable" data-sort="state">Status <span id="sort-state"></span></th>
+                  <th class="sortable" data-sort="peers">Peers <span id="sort-peers"></span></th>
+                  <th class="sortable" data-sort="dl">Down Speed <span id="sort-dl"></span></th>
+                  <th class="sortable" data-sort="ul">Up Speed <span id="sort-ul"></span></th>
+                  <th class="sortable" data-sort="eta">ETA <span id="sort-eta"></span></th>
+                  <th>WAN split</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="torrents-tbody">
+                <tr><td colspan="11" class="empty-cell">No active items. Click "+ New Torrent" to start.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <section id="torrent-inspector" class="inspector hidden" aria-label="Torrent details">
+            <div class="inspector-hdr">
+              <div class="insp-title-wrap">
+                <strong id="insp-title">Select an item</strong>
+                <span id="insp-subtitle" class="mono muted-text"></span>
+              </div>
+              <div class="insp-controls">
+                <div class="inspector-tabs">
+                  <button id="insp-btn-general" type="button" class="insp-tab-btn active" data-insp="general">General</button>
+                  <button id="insp-btn-wan_peers" type="button" class="insp-tab-btn" data-insp="wan_peers">WAN peers</button>
+                  <button id="insp-btn-speed" type="button" class="insp-tab-btn" data-insp="speed">Speed</button>
+                  <button id="insp-btn-trackers" type="button" class="insp-tab-btn" data-insp="trackers">Trackers</button>
+                  <button id="insp-btn-peers" type="button" class="insp-tab-btn" data-insp="peers">Peers</button>
+                  <button id="insp-btn-content" type="button" class="insp-tab-btn" data-insp="content">Content</button>
+                </div>
+                <button id="btn-insp-refresh" type="button" class="btn btn-sm">Refresh</button>
+                <button id="btn-insp-close" type="button" class="btn btn-sm">Close</button>
+              </div>
+            </div>
+
+            <div id="insp-pane-general"></div>
+
+            <div id="insp-pane-wan_peers" class="hidden table-wrap">
+              <table>
+                <thead>
+                  <tr><th>WAN</th><th>Type</th><th>State</th><th>Peers</th><th>Share of this torrent</th><th>Link down</th><th>Link up</th></tr>
+                </thead>
+                <tbody id="insp-wan-peers-tbody"></tbody>
+              </table>
+              <p class="insp-note">Peer counts come from the engine; link rates are the whole interface, including other torrents and background traffic.</p>
+            </div>
+
+            <div id="insp-pane-speed" class="hidden">
+              <div class="insp-speed-hdr">
+                <span>Download: <strong id="insp-speed-dl-cur" class="mono">0 B/s</strong> (Peak <strong id="insp-speed-dl-peak" class="mono">0 B/s</strong>)</span>
+                <span>Upload: <strong id="insp-speed-ul-cur" class="mono">0 B/s</strong> (Peak <strong id="insp-speed-ul-peak" class="mono">0 B/s</strong>)</span>
+                <span>Avg DL: <strong id="insp-speed-dl-avg" class="mono">0 B/s</strong></span>
+              </div>
+              <div class="chart-well">
+                <svg id="insp-speed-svg" class="insp-speed-svg" viewBox="0 0 680 165" preserveAspectRatio="none" role="img" aria-label="Per-torrent speed history chart">
+                  <line x1="60" y1="14" x2="668" y2="14" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                  <line x1="60" y1="78" x2="668" y2="78" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                  <line x1="60" y1="142" x2="668" y2="142" stroke="var(--border)"></line>
+                  <text id="insp-speed-ymax" x="4" y="18" fill="var(--text-secondary)" font-size="11">1 KB/s</text>
+                  <text id="insp-speed-ymid" x="4" y="82" fill="var(--text-secondary)" font-size="11">512 B/s</text>
+                  <text x="4" y="145" fill="var(--text-secondary)" font-size="11">0 B/s</text>
+                  <text x="60" y="159" fill="var(--text-secondary)" font-size="11">-60s</text>
+                  <text x="358" y="159" fill="var(--text-secondary)" font-size="11">-30s</text>
+                  <text x="646" y="159" fill="var(--text-secondary)" font-size="11">now</text>
+                  <polygon id="insp-speed-dl-area" fill="var(--bg-hover)" points=""></polygon>
+                  <polyline id="insp-speed-dl-line" fill="none" stroke="var(--text-primary)" stroke-width="1.8" points=""></polyline>
+                  <polyline id="insp-speed-ul-line" fill="none" stroke="var(--ok)" stroke-width="1.6" points=""></polyline>
+                </svg>
+              </div>
+            </div>
+
+            <div id="insp-pane-trackers" class="hidden table-wrap">
+              <table>
+                <thead><tr><th>URL</th><th>Tier</th><th>Status</th><th>Peers</th><th>Next Announce</th><th>Message</th></tr></thead>
+                <tbody id="insp-trackers-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="insp-pane-peers" class="hidden table-wrap">
+              <table>
+                <thead><tr><th>Remote</th><th>Local</th><th>WAN Interface</th><th>Proto</th><th>Client</th><th>Flags</th><th>DL</th><th>UL</th><th>Progress</th></tr></thead>
+                <tbody id="insp-peers-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="insp-pane-content" class="hidden table-wrap">
+              <table>
+                <thead><tr><th>#</th><th>File Path</th><th>Size</th><th>Progress</th><th>Priority</th></tr></thead>
+                <tbody id="insp-content-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+      </div>
+
+      <aside id="wan-rail" class="wan-rail" aria-label="WAN link telemetry rail">
+        <div class="rail-hdr">
+          <h2>WAN Links</h2>
+          <span id="rail-summary" class="pane-sub">0 healthy</span>
+        </div>
+        <div id="wan-rail-list" class="wan-rail-list">
+          <div class="wan-rail-empty">Discovering WAN interfaces...</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section id="panel-wans" class="hidden">
+    <div class="surface-block">
+      <div class="pane-hdr">
+        <div class="pane-title-group">
+          <h2>Throughput by WAN</h2>
+          <div class="seg-group" role="group" aria-label="WAN chart direction">
+            <button id="wans-mode-dl" type="button" class="seg-btn active">Download</button>
+            <button id="wans-mode-ul" type="button" class="seg-btn">Upload</button>
+          </div>
+          <span class="pane-stat">Total <strong id="wans-chart-total" class="mono">0 bit/s</strong></span>
+        </div>
+        <span class="pane-sub">Interface rates come from kernel byte counters, shown in bits per second.</span>
+      </div>
+      <div class="chart-well">
+        <svg id="wans-chart-svg" class="wans-svg" viewBox="0 0 960 220" preserveAspectRatio="none" role="img" aria-label="Throughput by WAN stacked chart">
+          <line x1="68" y1="16" x2="946" y2="16" stroke="var(--border)" stroke-dasharray="3 3"></line>
+          <line x1="68" y1="102" x2="946" y2="102" stroke="var(--border)" stroke-dasharray="3 3"></line>
+          <line x1="68" y1="188" x2="946" y2="188" stroke="var(--border)"></line>
+          <text id="wans-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 Mbit/s</text>
+          <text id="wans-y-mid" x="4" y="106" fill="var(--text-secondary)" font-size="11">500 kbit/s</text>
+          <text x="4" y="191" fill="var(--text-secondary)" font-size="11">0 bit/s</text>
+          <text x="68" y="209" fill="var(--text-secondary)" font-size="11">-2 min</text>
+          <text x="500" y="209" fill="var(--text-secondary)" font-size="11">-1 min</text>
+          <text x="922" y="209" fill="var(--text-secondary)" font-size="11">now</text>
+          <g id="wans-stacked-layers"></g>
+          <polyline id="wans-total-line" fill="none" stroke="var(--text-primary)" stroke-width="1.6" stroke-opacity="0.7" points=""></polyline>
+          <line id="wans-crosshair" x1="0" y1="16" x2="0" y2="188" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" class="hidden"></line>
+          <rect id="wans-hover-overlay" x="68" y="12" width="878" height="178" fill="transparent" style="cursor:crosshair;"></rect>
+        </svg>
+        <div id="wans-chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+      <div id="wans-chart-legend" class="chart-legend"></div>
+    </div>
+
+    <div class="section-hdr">
+      <h2>WAN Interfaces</h2>
+      <div class="toolbar-group">
+        <span id="iface-summary" class="pane-sub">0 interfaces active</span>
+        <button id="btn-toggle-inactive-wans" type="button" class="btn btn-sm hidden">Show inactive</button>
+      </div>
+    </div>
+    <div id="interfaces-grid" class="wans-matrix">
+      <div class="empty-cell">Loading network interfaces...</div>
+    </div>
+  </section>
+
+  <section id="panel-settings" class="hidden">
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+        <span id="mptcp-status-pill" class="pill">Checking...</span>
+      </div>
+      <form id="mptcp-form" class="mptcp-grid">
+        <label class="field-row">
+          <input id="mptcp-enabled" type="checkbox"> Enable MPTCP Tunnel
+        </label>
+        <div class="field">
+          <label for="mptcp-vps-host">VPS Host</label>
+          <input id="mptcp-vps-host" type="text" placeholder="vps.example.com or IP">
+        </div>
+        <div class="field">
+          <label for="mptcp-vps-port">VPS Port</label>
+          <input id="mptcp-vps-port" type="number" min="0" max="65535" placeholder="443">
+        </div>
+        <div class="field">
+          <label for="mptcp-path-mgr">Path Manager</label>
+          <select id="mptcp-path-mgr">
+            <option value="kernel">kernel</option>
+            <option value="userspace">userspace</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:end;">
+          <button id="btn-save-mptcp" type="button" class="btn btn-primary">Save MPTCP</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <h2>Global BitTorrent &amp; Speed Limit Settings</h2>
+      </div>
+      <form id="panel-settings-form" class="form-grid">
+        <div class="field">
+          <label for="tab-max-dl-kib">Max Download Rate (KiB/s, 0=unlimited)</label>
+          <input id="tab-max-dl-kib" type="number" min="0" value="0">
+        </div>
+        <div class="field">
+          <label for="tab-max-ul-kib">Max Upload Rate (KiB/s, 0=unlimited)</label>
+          <input id="tab-max-ul-kib" type="number" min="0" value="0">
+        </div>
+        <div class="field">
+          <label for="tab-max-conn">Global Max Connections (0=unlimited)</label>
+          <input id="tab-max-conn" type="number" min="0" value="200">
+        </div>
+        <div class="field">
+          <label for="tab-max-conn-item">Max Connections per Swarm (0=unlimited)</label>
+          <input id="tab-max-conn-item" type="number" min="0" value="50">
+        </div>
+        <div class="field">
+          <label for="tab-listen-port">Listen Port</label>
+          <input id="tab-listen-port" type="number" min="0" max="65535" value="6881">
+        </div>
+        <div class="field">
+          <label for="tab-save-dir">Default Save Directory</label>
+          <input id="tab-save-dir" type="text" value="./downloads">
+        </div>
+        <label class="field-row"><input id="tab-enable-tcp" type="checkbox" checked> Enable TCP</label>
+        <label class="field-row"><input id="tab-enable-utp" type="checkbox" checked> Enable uTP</label>
+        <label class="field-row"><input id="tab-enable-dht" type="checkbox" checked> Enable DHT</label>
+        <label class="field-row"><input id="tab-enable-pex" type="checkbox" checked> Enable PEX</label>
+        <label class="field-row"><input id="tab-enable-lsd" type="checkbox"> Enable LSD</label>
+        <div style="display:flex;align-items:end;">
+          <button id="btn-save-tab-settings" type="button" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <section id="panel-alerts" class="hidden">
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <h2>System Log</h2>
+        <div class="toolbar-group">
+          <select id="alert-sev-filter" aria-label="Filter log by severity" style="width:auto;">
+            <option value="ALL">All Severities</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+            <option value="CRITICAL">CRITICAL</option>
+          </select>
+          <select id="alert-iface-filter" aria-label="Filter log by interface" style="width:auto;">
+            <option value="ALL">All Interfaces</option>
+          </select>
+          <button id="btn-refresh-alerts" type="button" class="btn btn-sm">Refresh Log</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Severity</th><th>Component</th><th>Interface</th><th>Code</th><th>Message</th></tr>
+          </thead>
+          <tbody id="alerts-tbody">
+            <tr><td colspan="6" class="empty-cell">No log entries recorded.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-diagnostics" class="hidden">
+    <div class="section-hdr" style="margin-top:0;">
+      <h2>System &amp; Anti-Leak Diagnostics</h2>
+      <button id="btn-refresh-diag" type="button" class="btn btn-sm">Collect Snapshot</button>
+    </div>
+
+    <div id="diag-summary-grid" class="diag-hud-strip"></div>
+
+    <div class="surface-block">
+      <h3 class="block-title">Active Peer Sockets</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Proto</th><th>State</th><th>Local</th><th>Remote</th><th>fwmark</th><th>Process</th></tr></thead>
+          <tbody id="diag-sockets-tbody">
+            <tr><td colspan="6" class="empty-cell">Click "Collect Snapshot" to query /api/v1/diagnostics.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="surface-block">
+      <h3 class="block-title">PBR Rules &amp; Route Status</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Interface</th><th>Active</th><th>Link</th><th>fwmark</th><th>Table</th><th>Rules / Routes</th><th>Warnings</th></tr></thead>
+          <tbody id="diag-routes-tbody">
+            <tr><td colspan="7" class="empty-cell">Click "Collect Snapshot" to query /api/v1/diagnostics.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="surface-block">
+      <h3 class="block-title">Quarantined IPs, Strikes &amp; Block Latency</h3>
+      <div id="diag-extra-box" class="pane-sub">Click "Collect Snapshot" to query /api/v1/diagnostics.</div>
+    </div>
+  </section>
+</main>
+
+<div id="add-torrent-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
+  <div class="modal-card">
+    <div class="modal-hdr">
+      <h3 id="add-modal-title">New Torrent</h3>
+      <button id="btn-close-new-modal" type="button" class="btn btn-sm">Close</button>
+    </div>
+    <form id="add-torrent-form">
+      <div class="field" style="margin-bottom:12px;">
+        <label for="magnet-input">Magnet URI</label>
+        <input id="magnet-input" name="magnet" type="text" placeholder="magnet:?xt=urn:btih:... (paste magnet URI)" autocomplete="off">
+      </div>
+      <div class="field" style="margin-bottom:12px;">
+        <label for="save-dir-input">Save Directory (optional)</label>
+        <input id="save-dir-input" name="save_dir" type="text" placeholder="/path/to/downloads">
+      </div>
+      <div id="drop-zone" class="drop-zone">
+        <div>Drop a <span class="mono">.torrent</span> file here or choose one below</div>
+        <div style="margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;">
+          <input id="file-picker" name="package_file" type="file" accept=".torrent" aria-label="Choose local metadata file">
+          <span id="file-chosen-name" class="mono"></span>
+          <button id="btn-clear-file" type="button" class="btn btn-sm hidden">Clear File</button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-cancel-new-modal" type="button" class="btn">Cancel</button>
+        <button id="btn-add-torrent" type="button" class="btn btn-primary">Add Torrent</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="confirm-remove-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+  <div class="modal-card" style="max-width:440px;">
+    <div class="modal-hdr">
+      <h3 id="confirm-modal-title">Confirm Removal</h3>
+      <button id="btn-close-confirm-modal" type="button" class="btn btn-sm">Close</button>
+    </div>
+    <p id="confirm-remove-msg" style="margin:0 0 12px;font-size:0.86rem;">Remove selected item(s)?</p>
+    <label class="field-row">
+      <input id="confirm-delete-files" type="checkbox"> Delete downloaded files from disk
+    </label>
+    <div class="modal-actions">
+      <button id="btn-cancel-remove" type="button" class="btn">Cancel</button>
+      <button id="btn-confirm-remove" type="button" class="btn btn-danger">Confirm Remove</button>
+    </div>
+  </div>
+</div>
+
+<div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+  <div class="modal-card">
+    <div class="modal-hdr">
+      <h3 id="settings-modal-title">Global BitTorrent &amp; Speed Settings</h3>
+      <button id="btn-close-settings-modal" type="button" class="btn btn-sm">Close</button>
+    </div>
+    <form id="modal-settings-form" class="form-grid">
+      <div class="field">
+        <label for="mod-max-dl-kib">Max DL Rate (KiB/s, 0=unlimited)</label>
+        <input id="mod-max-dl-kib" type="number" min="0" value="0">
+      </div>
+      <div class="field">
+        <label for="mod-max-ul-kib">Max UL Rate (KiB/s, 0=unlimited)</label>
+        <input id="mod-max-ul-kib" type="number" min="0" value="0">
+      </div>
+      <div class="field">
+        <label for="mod-max-conn">Global Max Connections</label>
+        <input id="mod-max-conn" type="number" min="0" value="200">
+      </div>
+      <div class="field">
+        <label for="mod-max-conn-item">Max Connections / Swarm</label>
+        <input id="mod-max-conn-item" type="number" min="0" value="50">
+      </div>
+      <div class="field">
+        <label for="mod-listen-port">Listen Port</label>
+        <input id="mod-listen-port" type="number" min="0" max="65535" value="6881">
+      </div>
+      <div class="field">
+        <label for="mod-save-dir">Save Directory</label>
+        <input id="mod-save-dir" type="text" value="./downloads">
+      </div>
+      <label class="field-row"><input id="mod-enable-tcp" type="checkbox" checked> Enable TCP</label>
+      <label class="field-row"><input id="mod-enable-utp" type="checkbox" checked> Enable uTP</label>
+      <label class="field-row"><input id="mod-enable-dht" type="checkbox" checked> Enable DHT</label>
+      <label class="field-row"><input id="mod-enable-pex" type="checkbox" checked> Enable PEX</label>
+      <label class="field-row"><input id="mod-enable-lsd" type="checkbox"> Enable LSD</label>
+    </form>
+    <div class="modal-actions">
+      <button id="btn-cancel-settings-modal" type="button" class="btn">Cancel</button>
+      <button id="btn-save-modal-settings" type="button" class="btn btn-primary">Save Settings</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast-box" class="toast-box" aria-live="polite"></div>
+<script src="dashboard.js"></script>
+</body>
+</html>

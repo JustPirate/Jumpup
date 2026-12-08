@@ -1,0 +1,3570 @@
+(function() {
+  "use strict";
+
+  var API_BASE = "/api/v1/";
+  var WAN_PALETTE_DARK = ["#83B69A", "#C5A46D", "#7FA4BA", "#CF8580", "#A99AC8", "#95A87D"];
+  var WAN_PALETTE_LIGHT = ["#397653", "#876B3D", "#3B6B85", "#A3423D", "#705A99", "#5B7542"];
+
+  var state = {
+    theme: "dark",
+    demoMode: false,
+    modeEpoch: 0,
+    demoTimer: null,
+    demoSeq: 100,
+    demoAlerts: [],
+    demoDiagnostics: null,
+    tabSettingsDirty: false,
+    modSettingsDirty: false,
+    mptcpDirty: false,
+    status: null,
+    general: null,
+    interfaces: [],
+    torrents: [],
+    alerts: [],
+    mptcp: null,
+    diagnostics: null,
+    globalHistory: [],
+    wanStackHistory: [],
+    ifaceHistory: Object.create(null),
+    torrentHistory: Object.create(null),
+    wanColorSlot: Object.create(null),
+    railNodes: Object.create(null),
+    matrixRefs: Object.create(null),
+    expandedWans: Object.create(null),
+    showInactiveWans: false,
+    sessionToggledWans: Object.create(null),
+    lastActiveIfaceSig: "",
+    mcChartMode: "dl",
+    wansChartMode: "dl",
+    mcHoverIdx: -1,
+    wansHoverIdx: -1,
+    selectedBase64: "",
+    selectedFileName: "",
+    addingTorrent: false,
+    activeTab: "torrents",
+    filterStatus: "all",
+    filterWan: "ALL",
+    filterQuery: "",
+    sortKey: "name",
+    sortAsc: true,
+    selectedIds: Object.create(null),
+    inspectorId: "",
+    inspectorTab: "general",
+    inspectorData: null,
+    pendingRemoveIds: [],
+    ws: null,
+    wsBackoff: 1000,
+    wsTimer: null,
+    pollTimer: null,
+    hadLiveSuccess: false
+  };
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function makeEl(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function makeSvgEl(tag, attrs) {
+    var ns = "http:" + "//www.w3.org/2000/svg";
+    var el = typeof document.createElementNS === "function"
+      ? document.createElementNS(ns, tag)
+      : document.createElement(tag);
+    if (attrs) {
+      var keys = Object.keys(attrs);
+      for (var i = 0; i < keys.length; i++) {
+        el.setAttribute(keys[i], String(attrs[keys[i]]));
+      }
+    }
+    return el;
+  }
+
+  function fmtBytes(b) {
+    var v = Number(b) || 0;
+    if (v < 1024) return v.toFixed(0) + " B";
+    var units = ["KiB", "MiB", "GiB", "TiB"];
+    var idx = -1;
+    while (v >= 1024 && idx + 1 < units.length) {
+      v /= 1024;
+      idx++;
+    }
+    return v.toFixed(v >= 100 ? 0 : (v >= 10 ? 1 : 2)) + " " + units[idx];
+  }
+
+  function fmtRate(bps) {
+    return fmtBytes(bps) + "/s";
+  }
+
+  function fmtBitRate(bytesPerSec) {
+    var bits = Math.max(0, Number(bytesPerSec) || 0) * 8;
+    if (bits < 1000) return bits.toFixed(0) + " bit/s";
+    var units = ["kbit/s", "Mbit/s", "Gbit/s"];
+    var idx = -1;
+    while (bits >= 1000 && idx + 1 < units.length) {
+      bits /= 1000;
+      idx++;
+    }
+    return bits.toFixed(bits >= 100 ? 0 : (bits >= 10 ? 1 : 2)) + " " + units[idx];
+  }
+
+  function fmtEta(sec) {
+    var s = Number(sec);
+    if (!isFinite(s) || s < 0) return "∞";
+    if (s < 60) return Math.round(s) + "s";
+    var m = Math.floor(s / 60);
+    var rem = Math.round(s % 60);
+    if (m < 60) return m + "m " + rem + "s";
+    var h = Math.floor(m / 60);
+    if (h < 48) return h + "h " + (m % 60) + "m";
+    var d = Math.floor(h / 24);
+    return d + "d " + (h % 24) + "h";
+  }
+
+  function fmtHexMark(m) {
+    var n = Number(m) || 0;
+    return n > 0 ? "0x" + n.toString(16) : "0x0";
+  }
+
+  function getWanPalette() {
+    return state.theme === "light" ? WAN_PALETTE_LIGHT : WAN_PALETTE_DARK;
+  }
+
+  function assignWanSlots(ifaces) {
+    var palLen = WAN_PALETTE_DARK.length;
+    var used = Object.create(null);
+    var keys = Object.keys(state.wanColorSlot);
+    for (var k = 0; k < keys.length; k++) {
+      used[state.wanColorSlot[keys[k]]] = true;
+    }
+    for (var i = 0; i < ifaces.length; i++) {
+      var name = ifaces[i].ifname || ifaces[i].name;
+      if (!name || state.wanColorSlot[name] !== undefined) continue;
+      var h = 0;
+      for (var c = 0; c < name.length; c++) h = (h * 31 + name.charCodeAt(c)) >>> 0;
+      var slot = h % palLen;
+      var tries = 0;
+      while (used[slot] && tries < palLen) {
+        slot = (slot + 1) % palLen;
+        tries++;
+      }
+      state.wanColorSlot[name] = slot;
+      used[slot] = true;
+    }
+  }
+
+  function wanColor(name, idxHint) {
+    var pal = getWanPalette();
+    var str = String(name || "");
+    if (state.wanColorSlot[str] !== undefined) {
+      return pal[state.wanColorSlot[str] % pal.length];
+    }
+    var h = 0;
+    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    var slot = typeof idxHint === "number" ? idxHint : h;
+    return pal[slot % pal.length];
+  }
+
+  function statePillClass(st) {
+    var s = String(st || "").toUpperCase();
+    if (s === "UP_HEALTHY") return "pill pill-live";
+    if (s === "WARMUP" || s === "DEGRADED") return "pill pill-warn";
+    if (s === "DOWN") return "pill pill-err";
+    return "pill";
+  }
+
+  function toast(msg, kind) {
+    var box = $("toast-box");
+    if (!box) return;
+    var el = makeEl("div", "toast" + (kind ? " toast-" + kind : ""), msg);
+    box.appendChild(el);
+    setTimeout(function() {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 4200);
+  }
+
+  function applyTheme(theme) {
+    var t = theme === "light" ? "light" : "dark";
+    state.theme = t;
+    document.documentElement.setAttribute("data-theme", t);
+    var btn = $("btn-theme-toggle");
+    if (btn) btn.textContent = t === "dark" ? "Light Theme" : "Dark Theme";
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem("jumpup_theme", t);
+      } catch (_e) {}
+    }
+    renderInterfaces(state.interfaces);
+    renderTorrents(state.torrents);
+    updateStackedCharts();
+    renderTrafficFlow();
+    if (state.inspectorId && state.inspectorTab === "speed") {
+      renderInspectorSpeedChart(state.inspectorId);
+    }
+
+    if (state.interfaces.length > 0) {
+      var actNow = getActiveInterfaces(state.interfaces);
+      var sigParts = [];
+      for (var ai = 0; ai < actNow.length; ai++) {
+        sigParts.push(actNow[ai].ifname || actNow[ai].name || ("iface" + ai));
+      }
+      if (sigParts.join("|") !== state.lastActiveIfaceSig) {
+        syncActiveInterfaceViews();
+      }
+    }
+  }
+
+  function initTheme() {
+    var saved = "";
+    if (typeof localStorage !== "undefined") {
+      try {
+        saved = localStorage.getItem("jumpup_theme") || "";
+      } catch (_e) {}
+    }
+    if (!saved && typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      try {
+        if (window.matchMedia("(prefers-color-scheme: light)").matches) saved = "light";
+      } catch (_e) {}
+    }
+    applyTheme(saved || "dark");
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    var tabs = [
+      { id: "torrents", btn: "tab-btn-torrents", panel: "panel-torrents" },
+      { id: "wans", btn: "tab-btn-wans", panel: "panel-wans" },
+      { id: "settings", btn: "tab-btn-settings", panel: "panel-settings" },
+      { id: "alerts", btn: "tab-btn-alerts", panel: "panel-alerts" },
+      { id: "diagnostics", btn: "tab-btn-diag", panel: "panel-diagnostics" }
+    ];
+    for (var i = 0; i < tabs.length; i++) {
+      var p = $(tabs[i].panel);
+      var b = $(tabs[i].btn);
+      if (p) p.classList.toggle("hidden", tabs[i].id !== tab);
+      if (b) b.classList.toggle("active", tabs[i].id === tab);
+    }
+    if (tab === "wans") updateStackedCharts();
+    if (tab === "diagnostics") refreshDiagnostics();
+    if (tab === "alerts") refreshAlerts();
+    if (tab === "settings") refreshSettings();
+  }
+
+  async function apiJson(relPath, method, body) {
+    var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
+    if (state.demoMode) {
+      return handleDemoApi(cleanPath, method || "GET", body);
+    }
+    var url = cleanPath;
+    var init = { method: method || "GET", headers: {} };
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    var resp = await fetch(url, init);
+    var txt = await resp.text();
+    var data = null;
+    try {
+      data = txt ? JSON.parse(txt) : null;
+    } catch (_e) {
+      data = null;
+    }
+    if (!resp.ok) {
+      var errMsg = (data && data.error) ? data.error : ("HTTP " + resp.status);
+      throw new Error(errMsg);
+    }
+    state.hadLiveSuccess = true;
+    var offBanner = $("offline-banner");
+    if (offBanner) offBanner.classList.add("hidden");
+    return data;
+  }
+
+  // ============================================================================
+  // Multi-WAN Stacked Throughput Charts (Mission Control + WAN Interfaces)
+  // ============================================================================
+
+  function pushWanHistorySample(ifaces) {
+    var entry = {
+      ts: Date.now(),
+      dlTotal: 0,
+      ulTotal: 0,
+      byIface: Object.create(null)
+    };
+    for (var i = 0; i < ifaces.length; i++) {
+      var iface = ifaces[i];
+      var name = iface.ifname || iface.name || ("iface" + i);
+      var rx = Math.max(0, Number(iface.rx_bps) || 0);
+      var tx = Math.max(0, Number(iface.tx_bps) || 0);
+      entry.byIface[name] = { rx: rx, tx: tx };
+      entry.dlTotal += rx;
+      entry.ulTotal += tx;
+      if (!state.ifaceHistory[name]) state.ifaceHistory[name] = [];
+      state.ifaceHistory[name].push({ rx: rx, tx: tx });
+      if (state.ifaceHistory[name].length > 120) state.ifaceHistory[name].shift();
+    }
+    state.wanStackHistory.push(entry);
+    if (state.wanStackHistory.length > 120) state.wanStackHistory.shift();
+  }
+
+  function getActiveInterfaces(allList) {
+    var list = Array.isArray(allList) ? allList : [];
+    var hasActiveTorrents = false;
+    var torrentPeersByWan = Object.create(null);
+    for (var tIdx = 0; tIdx < state.torrents.length; tIdx++) {
+      var tor = state.torrents[tIdx];
+      if (!tor || tor.paused || String(tor.state || "").toLowerCase() === "paused") continue;
+      if ((Number(tor.dl_rate) || 0) > 0 || (Number(tor.ul_rate) || 0) > 0 || (Number(tor.active_peers) || 0) > 0) {
+        hasActiveTorrents = true;
+      }
+      var pMap = tor.peers_by_wan || {};
+      var pKeys = Object.keys(pMap);
+      for (var pk = 0; pk < pKeys.length; pk++) {
+        var wk = pKeys[pk];
+        torrentPeersByWan[wk] = (torrentPeersByWan[wk] || 0) + (Number(pMap[wk]) || 0);
+      }
+    }
+
+    var enabledUp = [];
+    var torrentUsed = [];
+    for (var i = 0; i < list.length; i++) {
+      var inf = list[i];
+      if (!inf) continue;
+      var name = inf.ifname || inf.name || ("iface" + i);
+      var st = String(inf.state || "DOWN").toUpperCase();
+      var isDownOrDisabled = inf.enabled === false || st === "DISABLED_BY_USER" || st === "DOWN";
+      if (isDownOrDisabled) continue;
+      enabledUp.push(inf);
+      var hasUsage = (Number(inf.active_peers) || 0) > 0 ||
+        (Number(inf.connecting_peers) || 0) > 0 ||
+        (Number(inf.torrent_rx_bps) || 0) > 0 ||
+        (Number(inf.torrent_tx_bps) || 0) > 0 ||
+        (torrentPeersByWan[name] || 0) > 0;
+      if (hasUsage) torrentUsed.push(inf);
+    }
+
+    if (hasActiveTorrents && torrentUsed.length > 0) {
+      return torrentUsed;
+    }
+    return enabledUp;
+  }
+
+  function renderStackedChartInto(cfg) {
+    var svg = $(cfg.svgId);
+    var layersG = $(cfg.layersId);
+    var totalLine = $(cfg.totalLineId);
+    var legendEl = $(cfg.legendId);
+    var yMaxEl = $(cfg.yMaxId);
+    var yMidEl = $(cfg.yMidId);
+    var totalReadout = $(cfg.totalId);
+    var peakReadout = cfg.peakId ? $(cfg.peakId) : null;
+    if (!svg || !layersG) return;
+
+    var allHist = state.wanStackHistory;
+    var hist = allHist.length > cfg.windowSamples
+      ? allHist.slice(allHist.length - cfg.windowSamples)
+      : allHist.slice();
+
+    var ifaces = getActiveInterfaces(state.interfaces);
+    var ifaceNames = [];
+    for (var i = 0; i < ifaces.length; i++) {
+      ifaceNames.push(ifaces[i].ifname || ifaces[i].name || ("iface" + i));
+    }
+
+    var isDl = cfg.mode === "dl";
+    var curTotal = 0;
+    var peakBytes = 0;
+    if (hist.length > 0) {
+      var lastSample = hist[hist.length - 1];
+      curTotal = isDl ? lastSample.dlTotal : lastSample.ulTotal;
+      for (var h = 0; h < hist.length; h++) {
+        var tot = isDl ? hist[h].dlTotal : hist[h].ulTotal;
+        if (tot > peakBytes) peakBytes = tot;
+      }
+    }
+    if (totalReadout) totalReadout.textContent = fmtBitRate(curTotal);
+    if (peakReadout) peakReadout.textContent = fmtBitRate(peakBytes);
+
+    var maxBytes = Math.max(125000, peakBytes * 1.18);
+    if (yMaxEl) yMaxEl.textContent = fmtBitRate(maxBytes);
+    if (yMidEl) yMidEl.textContent = fmtBitRate(maxBytes / 2);
+
+    layersG.innerHTML = "";
+    var maxSlots = Math.max(2, cfg.windowSamples);
+    if (hist.length >= 1 && ifaceNames.length > 0) {
+      var n = hist.length;
+      var cumulative = [];
+      for (var p = 0; p < n; p++) cumulative.push(0);
+
+      for (var w = 0; w < ifaceNames.length; w++) {
+        var wName = ifaceNames[w];
+        var col = wanColor(wName, w);
+        var topPts = [];
+        var botPts = [];
+        for (var j = 0; j < n; j++) {
+          var sample = hist[j];
+          var val = sample.byIface[wName]
+            ? (isDl ? sample.byIface[wName].rx : sample.byIface[wName].tx)
+            : 0;
+          var prevSum = cumulative[j];
+          var nextSum = prevSum + val;
+          cumulative[j] = nextSum;
+          var slotIdx = maxSlots - n + j;
+          var x = cfg.x0 + (slotIdx / (maxSlots - 1)) * cfg.w;
+          var yBot = cfg.yBot - (prevSum / maxBytes) * cfg.h;
+          var yTop = cfg.yBot - (nextSum / maxBytes) * cfg.h;
+          topPts.push(x.toFixed(1) + "," + yTop.toFixed(1));
+          botPts.unshift(x.toFixed(1) + "," + yBot.toFixed(1));
+        }
+        if (n === 1) {
+          var xRight = cfg.x0 + cfg.w;
+          var xLeftSingle = Math.max(cfg.x0, xRight - 8);
+          var prev0 = 0;
+          for (var w0 = 0; w0 < w; w0++) {
+            var s0 = hist[0].byIface[ifaceNames[w0]];
+            prev0 += s0 ? (isDl ? s0.rx : s0.tx) : 0;
+          }
+          var cur0 = hist[0].byIface[wName] ? (isDl ? hist[0].byIface[wName].rx : hist[0].byIface[wName].tx) : 0;
+          var yB0 = cfg.yBot - (prev0 / maxBytes) * cfg.h;
+          var yT0 = cfg.yBot - ((prev0 + cur0) / maxBytes) * cfg.h;
+          topPts = [xLeftSingle.toFixed(1) + "," + yT0.toFixed(1), xRight.toFixed(1) + "," + yT0.toFixed(1)];
+          botPts = [xRight.toFixed(1) + "," + yB0.toFixed(1), xLeftSingle.toFixed(1) + "," + yB0.toFixed(1)];
+        }
+        var poly = makeSvgEl("polygon", {
+          points: topPts.concat(botPts).join(" "),
+          fill: col,
+          "fill-opacity": state.theme === "light" ? "0.42" : "0.34",
+          stroke: col,
+          "stroke-width": "1.35"
+        });
+        layersG.appendChild(poly);
+      }
+
+      if (totalLine) {
+        var totPts = [];
+        for (var t = 0; t < n; t++) {
+          var tSlot = maxSlots - n + t;
+          var tx = cfg.x0 + (tSlot / (maxSlots - 1)) * cfg.w;
+          var ty = cfg.yBot - (cumulative[t] / maxBytes) * cfg.h;
+          totPts.push(tx.toFixed(1) + "," + ty.toFixed(1));
+        }
+        if (n === 1) {
+          var xR0 = cfg.x0 + cfg.w;
+          var xL0 = Math.max(cfg.x0, xR0 - 8);
+          var ty0 = cfg.yBot - (cumulative[0] / maxBytes) * cfg.h;
+          totPts = [xL0.toFixed(1) + "," + ty0.toFixed(1), xR0.toFixed(1) + "," + ty0.toFixed(1)];
+        }
+        totalLine.setAttribute("points", totPts.join(" "));
+      }
+    } else if (totalLine) {
+      totalLine.setAttribute("points", "");
+    }
+
+    if (legendEl) {
+      legendEl.innerHTML = "";
+      for (var l = 0; l < ifaces.length; l++) {
+        var inf = ifaces[l];
+        var lName = inf.ifname || inf.name || ("iface" + l);
+        var rate = isDl ? (Number(inf.rx_bps) || 0) : (Number(inf.tx_bps) || 0);
+        var item = makeEl("span", "legend-item");
+        var sw = makeEl("span", "swatch");
+        sw.style.background = wanColor(lName, l);
+        item.appendChild(sw);
+        item.appendChild(document.createTextNode(lName + " "));
+        item.appendChild(makeEl("strong", "", fmtBitRate(rate)));
+        legendEl.appendChild(item);
+      }
+    }
+
+    updateChartHoverDisplay(cfg, hist, ifaceNames, isDl);
+  }
+
+  function updateChartHoverDisplay(cfg, hist, ifaceNames, isDl) {
+    var cross = $(cfg.crosshairId);
+    var tip = $(cfg.tooltipId);
+    if (!cross || !tip) return;
+    var idx = cfg.hoverIdx;
+    if (idx < 0 || idx >= hist.length || hist.length < 2) {
+      cross.classList.add("hidden");
+      tip.classList.add("hidden");
+      return;
+    }
+    var maxSlots = Math.max(2, cfg.windowSamples);
+    var slotIdx = maxSlots - hist.length + idx;
+    var x = cfg.x0 + (slotIdx / (maxSlots - 1)) * cfg.w;
+    cross.setAttribute("x1", x.toFixed(1));
+    cross.setAttribute("x2", x.toFixed(1));
+    cross.classList.remove("hidden");
+
+    var sample = hist[idx];
+    var secAgo = hist.length - 1 - idx;
+    tip.innerHTML = "";
+    tip.appendChild(makeEl("div", "tooltip-row", secAgo === 0 ? "now" : ("-" + secAgo + "s")));
+    var sum = isDl ? sample.dlTotal : sample.ulTotal;
+    var totRow = makeEl("div", "tooltip-row");
+    totRow.appendChild(makeEl("span", "", "Total"));
+    totRow.appendChild(makeEl("strong", "", fmtBitRate(sum)));
+    tip.appendChild(totRow);
+
+    for (var i = 0; i < ifaceNames.length; i++) {
+      var nm = ifaceNames[i];
+      var val = sample.byIface[nm] ? (isDl ? sample.byIface[nm].rx : sample.byIface[nm].tx) : 0;
+      var row = makeEl("div", "tooltip-row");
+      var lbl = makeEl("span", "tooltip-lbl");
+      var sw = makeEl("span", "swatch");
+      sw.style.background = wanColor(nm, i);
+      lbl.appendChild(sw);
+      lbl.appendChild(document.createTextNode(nm));
+      row.appendChild(lbl);
+      row.appendChild(makeEl("strong", "", fmtBitRate(val)));
+      tip.appendChild(row);
+    }
+    tip.classList.remove("hidden");
+  }
+
+  function updateStackedCharts() {
+    renderStackedChartInto({
+      svgId: "mc-chart-svg",
+      layersId: "mc-stacked-layers",
+      totalLineId: "mc-total-line",
+      legendId: "mc-chart-legend",
+      yMaxId: "mc-y-max",
+      yMidId: "mc-y-mid",
+      totalId: "mc-chart-total",
+      peakId: "mc-chart-peak",
+      crosshairId: "mc-crosshair",
+      tooltipId: "mc-chart-tooltip",
+      hoverIdx: state.mcHoverIdx,
+      mode: state.mcChartMode,
+      windowSamples: 60,
+      x0: 64,
+      w: 604,
+      yBot: 180,
+      h: 164
+    });
+
+    if (state.activeTab === "wans") {
+      renderStackedChartInto({
+        svgId: "wans-chart-svg",
+        layersId: "wans-stacked-layers",
+        totalLineId: "wans-total-line",
+        legendId: "wans-chart-legend",
+        yMaxId: "wans-y-max",
+        yMidId: "wans-y-mid",
+        totalId: "wans-chart-total",
+        peakId: null,
+        crosshairId: "wans-crosshair",
+        tooltipId: "wans-chart-tooltip",
+        hoverIdx: state.wansHoverIdx,
+        mode: state.wansChartMode,
+        windowSamples: 120,
+        x0: 68,
+        w: 878,
+        yBot: 188,
+        h: 172
+      });
+    }
+  }
+
+  function bindChartHover(overlayId, svgId, x0, w, maxSamples, setIdx) {
+    var ov = $(overlayId);
+    var svg = $(svgId);
+    if (!ov || !svg) return;
+    ov.addEventListener("mousemove", function(ev) {
+      if (typeof svg.getBoundingClientRect !== "function") return;
+      var rect = svg.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+      var viewW = svgId === "wans-chart-svg" ? 960 : 680;
+      var svgX = ((ev.clientX - rect.left) / rect.width) * viewW;
+      var ratio = Math.min(1, Math.max(0, (svgX - x0) / w));
+      var len = Math.min(state.wanStackHistory.length, maxSamples);
+      if (len < 2) {
+        setIdx(-1);
+      } else {
+        var slot = Math.round(ratio * (maxSamples - 1));
+        var sampleIdx = slot - (maxSamples - len);
+        setIdx(sampleIdx >= 0 && sampleIdx < len ? sampleIdx : -1);
+      }
+      updateStackedCharts();
+    });
+    ov.addEventListener("mouseleave", function() {
+      setIdx(-1);
+      updateStackedCharts();
+    });
+  }
+
+  // ============================================================================
+  // Live Multi-WAN Traffic Flow Topology SVG
+  // ============================================================================
+
+  function renderTrafficFlow() {
+    var svg = $("flow-svg");
+    if (!svg) return;
+    svg.innerHTML = "";
+
+    var ifaces = getActiveInterfaces(state.interfaces).slice(0, 6);
+    var st = state.status || {};
+    var mptcp = st.mptcp || state.mptcp || {};
+    var mptcpOn = Boolean(mptcp.enabled || mptcp.tunnel_active);
+    var allDown = Boolean(st.all_wans_down_paused);
+
+    var sumEl = $("flow-summary");
+    if (sumEl) {
+      if (allDown) sumEl.textContent = "Anti-Leak Barrier Engaged (All WANs Down)";
+      else if (mptcpOn) sumEl.textContent = "Swarm → WAN Gates → MPTCP VPS → Engine";
+      else sumEl.textContent = "Swarm → Multi-WAN PBR → Engine";
+    }
+
+    // Column headers
+    var hSwarm = makeSvgEl("text", { x: 10, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
+    hSwarm.textContent = "SWARM PEERS";
+    svg.appendChild(hSwarm);
+    var hGates = makeSvgEl("text", { x: 144, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
+    hGates.textContent = "WAN GATES";
+    svg.appendChild(hGates);
+    var hEng = makeSvgEl("text", { x: 368, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
+    hEng.textContent = "JUMPUP ENGINE";
+    svg.appendChild(hEng);
+
+    // Left: Swarm Peers node
+    var swarmY = 66;
+    var swarmH = 114;
+    svg.appendChild(makeSvgEl("rect", {
+      x: 8, y: swarmY, width: 100, height: swarmH, rx: 7,
+      fill: "var(--bg-well)", stroke: "var(--border-strong)", "stroke-width": "1.25"
+    }));
+    var swTitle = makeSvgEl("text", { x: 58, y: swarmY + 25, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700" });
+    swTitle.textContent = "BitTorrent";
+    svg.appendChild(swTitle);
+    var swSub = makeSvgEl("text", { x: 58, y: swarmY + 41, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.5" });
+    swSub.textContent = "Swarm";
+    svg.appendChild(swSub);
+    var swPeers = makeSvgEl("text", { x: 58, y: swarmY + 70, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "14.5", "font-weight": "700", "font-family": "var(--font-mono)" });
+    swPeers.textContent = String(st.active_peers || 0) + " peers";
+    svg.appendChild(swPeers);
+    var swRate = makeSvgEl("text", { x: 58, y: swarmY + 92, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.8", "font-weight": "600", "font-family": "var(--font-mono)" });
+    swRate.textContent = "↓ " + fmtRate(st.dl_rate || 0);
+    svg.appendChild(swRate);
+
+    // Right: JumpUp Engine & Verified Storage node
+    var engX = 368;
+    var engY = 58;
+    var engW = 124;
+    var engH = 128;
+    svg.appendChild(makeSvgEl("rect", {
+      x: engX, y: engY, width: engW, height: engH, rx: 7,
+      fill: "var(--bg-well)",
+      stroke: allDown ? "var(--err)" : "var(--border-strong)",
+      "stroke-width": allDown ? "1.6" : "1.25"
+    }));
+    var eTitle = makeSvgEl("text", { x: engX + engW / 2, y: engY + 24, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700" });
+    eTitle.textContent = "JumpUp Engine";
+    svg.appendChild(eTitle);
+    var eTor = makeSvgEl("text", { x: engX + engW / 2, y: engY + 44, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.5", "font-family": "var(--font-mono)" });
+    eTor.textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0) + " active";
+    svg.appendChild(eTor);
+    var eDl = makeSvgEl("text", { x: engX + engW / 2, y: engY + 68, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700", "font-family": "var(--font-mono)" });
+    eDl.textContent = "↓ " + fmtRate(st.dl_rate || 0);
+    svg.appendChild(eDl);
+    var eUl = makeSvgEl("text", { x: engX + engW / 2, y: engY + 86, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "11.5", "font-weight": "600", "font-family": "var(--font-mono)" });
+    eUl.textContent = "↑ " + fmtRate(st.ul_rate || 0);
+    svg.appendChild(eUl);
+    var eVer = makeSvgEl("text", { x: engX + engW / 2, y: engY + 110, "text-anchor": "middle", fill: "var(--text-primary)", "fill-opacity": "0.85", "font-size": "10.2", "font-family": "var(--font-mono)" });
+    eVer.textContent = "Verified " + fmtBytes(st.verified_bytes || 0);
+    svg.appendChild(eVer);
+
+    if (mptcpOn) {
+      svg.appendChild(makeSvgEl("rect", {
+        x: 332, y: 198, width: 160, height: 32, rx: 5,
+        fill: "var(--violet-soft)", stroke: "var(--violet)", "stroke-width": "1.1"
+      }));
+      var mpTxt = makeSvgEl("text", { x: 412, y: 218, "text-anchor": "middle", fill: "var(--violet)", "font-size": "10.5", "font-weight": "700", "font-family": "var(--font-mono)" });
+      mpTxt.textContent = mptcp.tunnel_active ? "MPTCP VPS ACTIVE" : "MPTCP ENABLED";
+      svg.appendChild(mpTxt);
+    }
+
+    if (ifaces.length === 0) {
+      var emp = makeSvgEl("text", { x: 236, y: 125, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "11.5" });
+      emp.textContent = "No WAN gates active";
+      svg.appendChild(emp);
+      return;
+    }
+
+    var maxLinkRx = 1;
+    for (var m = 0; m < ifaces.length; m++) {
+      var rxm = Number(ifaces[m].rx_bps) || 0;
+      if (rxm > maxLinkRx) maxLinkRx = rxm;
+    }
+
+    var count = ifaces.length;
+    var areaTop = 26;
+    var areaH = mptcpOn ? 166 : 210;
+    var slotH = areaH / count;
+    var boxH = Math.min(37, Math.max(26, slotH - 5));
+
+    for (var i = 0; i < count; i++) {
+      var inf = ifaces[i];
+      var name = inf.ifname || inf.name || ("wan" + i);
+      var wanSt = String(inf.state || "DOWN").toUpperCase();
+      var disabled = inf.enabled === false || wanSt === "DISABLED_BY_USER";
+      var down = wanSt === "DOWN" || disabled;
+      var degraded = wanSt === "DEGRADED" || wanSt === "WARMUP";
+      var col = down ? "var(--border-strong)" : wanColor(name, i);
+      var cy = areaTop + i * slotH + slotH / 2;
+      var by = cy - boxH / 2;
+      var rx = Number(inf.rx_bps) || 0;
+      var tx = Number(inf.tx_bps) || 0;
+      var activeFlow = !down && (rx + tx) > 500;
+      var strokeW = down ? 1.1 : (1.6 + (rx / maxLinkRx) * 3.0);
+
+      var leftFrac = count === 1 ? 0.5 : (i / (count - 1));
+      var leftPathD = "M 108 " + (swarmY + 18 + leftFrac * (swarmH - 36)).toFixed(1) +
+        " C 126 " + (swarmY + swarmH / 2).toFixed(1) + ", 128 " + cy.toFixed(1) + ", 144 " + cy.toFixed(1);
+      var rightTargetY = engY + 24 + leftFrac * (engH - 48);
+      var rightPathD = "M 328 " + cy.toFixed(1) +
+        " C 344 " + cy.toFixed(1) + ", 350 " + rightTargetY.toFixed(1) + ", " + engX + " " + rightTargetY.toFixed(1);
+
+      var pLeft = makeSvgEl("path", {
+        d: leftPathD,
+        fill: "none",
+        stroke: col,
+        "stroke-width": strokeW.toFixed(2),
+        "stroke-opacity": down ? "0.4" : "0.85"
+      });
+      var pRight = makeSvgEl("path", {
+        d: rightPathD,
+        fill: "none",
+        stroke: col,
+        "stroke-width": strokeW.toFixed(2),
+        "stroke-opacity": down ? "0.4" : "0.85"
+      });
+      if (activeFlow) {
+        pLeft.setAttribute("class", "flow-stream-anim");
+        pRight.setAttribute("class", "flow-stream-anim");
+      } else if (down) {
+        pLeft.setAttribute("stroke-dasharray", "3 4");
+        pRight.setAttribute("stroke-dasharray", "3 4");
+      }
+      svg.appendChild(pLeft);
+      svg.appendChild(pRight);
+
+      // Gate pill node
+      var gateStroke = down ? (wanSt === "DOWN" ? "var(--err)" : "var(--border)") : (degraded ? "var(--warn)" : col);
+      svg.appendChild(makeSvgEl("rect", {
+        x: 144, y: by.toFixed(1), width: 184, height: boxH.toFixed(1), rx: 6,
+        fill: "var(--bg-well)", stroke: gateStroke, "stroke-width": "1.25"
+      }));
+      svg.appendChild(makeSvgEl("circle", {
+        cx: 155, cy: cy.toFixed(1), r: 4, fill: down ? "var(--text-secondary)" : col
+      }));
+
+      var gName = makeSvgEl("text", {
+        x: 165, y: (cy - 2).toFixed(1),
+        fill: down ? "var(--text-secondary)" : "var(--text-primary)",
+        "font-size": "11.2", "font-weight": "700", "font-family": "var(--font-mono)"
+      });
+      gName.textContent = name.length > 13 ? (name.slice(0, 12) + "…") : name;
+      svg.appendChild(gName);
+
+      var gRate = makeSvgEl("text", {
+        x: 320, y: (cy - 2).toFixed(1), "text-anchor": "end",
+        fill: down ? "var(--text-secondary)" : "var(--text-primary)",
+        "font-size": "10.6", "font-weight": "600", "font-family": "var(--font-mono)"
+      });
+      gRate.textContent = down ? (disabled ? "DISABLED" : "DOWN") : fmtBitRate(rx);
+      svg.appendChild(gRate);
+
+      var gMeta = makeSvgEl("text", {
+        x: 165, y: (cy + 11).toFixed(1),
+        fill: down ? "var(--text-secondary)" : "var(--text-primary)",
+        "fill-opacity": down ? "0.85" : "0.82",
+        "font-size": "9.8", "font-family": "var(--font-mono)"
+      });
+      gMeta.textContent = down
+        ? (inf.type || "WAN")
+        : ((inf.active_peers || 0) + "p · " + (Number(inf.ewma_rtt_ms) || 0).toFixed(0) + "ms");
+      svg.appendChild(gMeta);
+    }
+
+    if (allDown) {
+      svg.appendChild(makeSvgEl("line", {
+        x1: 348, y1: 26, x2: 348, y2: 228,
+        stroke: "var(--err)", "stroke-width": "2.4", "stroke-dasharray": "5 4"
+      }));
+    }
+  }
+
+  // ============================================================================
+  // Global Status & Settings Rendering
+  // ============================================================================
+
+  function renderGeneralSettings(g) {
+    if (!g) return;
+    state.general = g;
+    var dlBps = Number(g.max_download_rate_bps) || 0;
+    var ulBps = Number(g.max_upload_rate_bps) || 0;
+    var dlPill = $("btn-dl-cap-pill");
+    var ulPill = $("btn-ul-cap-pill");
+    if (dlPill) {
+      dlPill.textContent = dlBps > 0 ? ("DL Cap: " + fmtRate(dlBps)) : "DL Cap: Unlimited";
+      dlPill.className = dlBps > 0 ? "pill pill-btn pill-warn" : "pill pill-btn";
+    }
+    if (ulPill) {
+      ulPill.textContent = ulBps > 0 ? ("UL Cap: " + fmtRate(ulBps)) : "UL Cap: Unlimited";
+      ulPill.className = ulBps > 0 ? "pill pill-btn pill-warn" : "pill pill-btn";
+    }
+    var fillForm = function(prefix) {
+      var activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      var elDl = $(prefix + "-max-dl-kib");
+      var elUl = $(prefix + "-max-ul-kib");
+      var elMc = $(prefix + "-max-conn");
+      var elMct = $(prefix + "-max-conn-item");
+      var elLp = $(prefix + "-listen-port");
+      var elSd = $(prefix + "-save-dir");
+      if (elDl && activeEl !== elDl) elDl.value = String(Math.round(dlBps / 1024));
+      if (elUl && activeEl !== elUl) elUl.value = String(Math.round(ulBps / 1024));
+      if (elMc && activeEl !== elMc) elMc.value = String(g.max_connections != null ? g.max_connections : 200);
+      if (elMct && activeEl !== elMct) elMct.value = String(g.max_connections_per_torrent != null ? g.max_connections_per_torrent : 50);
+      if (elLp && activeEl !== elLp) elLp.value = String(g.listen_port != null ? g.listen_port : 6881);
+      if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "./downloads";
+      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
+      if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
+      if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
+      if ($(prefix + "-enable-pex")) $(prefix + "-enable-pex").checked = g.enable_pex !== false;
+      if ($(prefix + "-enable-lsd")) $(prefix + "-enable-lsd").checked = Boolean(g.enable_lsd);
+    };
+    if (!state.tabSettingsDirty) fillForm("tab");
+    if (!state.modSettingsDirty) fillForm("mod");
+  }
+
+  function renderStatus(st) {
+    if (!st) return;
+    state.status = st;
+    if ($("all-down-banner")) $("all-down-banner").classList.toggle("hidden", !st.all_wans_down_paused);
+    if ($("kpi-dl-rate")) $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
+    if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
+    if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
+    if ($("kpi-tx-total")) $("kpi-tx-total").textContent = "Tx: " + fmtBytes(st.total_tx_bytes || 0);
+    if ($("kpi-torrents")) $("kpi-torrents").textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0);
+    if ($("kpi-peers")) $("kpi-peers").textContent = String(st.active_peers || 0);
+    if ($("kpi-verified")) $("kpi-verified").textContent = fmtBytes(st.verified_bytes || 0);
+    if (st.general) renderGeneralSettings(st.general);
+
+    var m = st.mptcp || state.mptcp;
+    if (m) {
+      if ($("kpi-mptcp")) $("kpi-mptcp").textContent = m.tunnel_active ? "Tunnel Active" : (m.enabled ? "Enabled" : "Standby");
+      if ($("kpi-mptcp-sub")) $("kpi-mptcp-sub").textContent = m.supported ? ("Path: " + (m.path_manager || "kernel")) : "Direct PBR mode";
+    }
+
+    var pills = $("cap-pills");
+    if (pills) {
+      pills.innerHTML = "";
+      var addPill = function(label, cls) {
+        pills.appendChild(makeEl("span", "pill " + (cls || ""), label));
+      };
+      addPill(String(st.platform || "unknown").toUpperCase(), "");
+      var caps = st.capabilities || {};
+      if (caps.pbr_supported) addPill("PBR", "");
+      if (caps.antileak_supported) addPill("ANTI-LEAK", "");
+      if (caps.fwmark_supported) addPill("FWMARK", "");
+      if (caps.mptcp_supported) addPill("MPTCP", "");
+      if (caps.has_elevation) addPill("ELEVATED", "");
+    }
+
+    state.globalHistory.push({ dl: Number(st.dl_rate) || 0, ul: Number(st.ul_rate) || 0 });
+    if (state.globalHistory.length > 120) state.globalHistory.shift();
+    renderTrafficFlow();
+  }
+
+  // ============================================================================
+  // WAN Interfaces: Right Rail (Mission Control) + Telemetry Matrix (#panel-wans)
+  // ============================================================================
+
+  function updateSparkline(svgEl, hist) {
+    if (!svgEl || !hist || !hist.length) return;
+    var maxB = 1024;
+    for (var i = 0; i < hist.length; i++) {
+      if (hist[i].rx > maxB) maxB = hist[i].rx;
+      if (hist[i].tx > maxB) maxB = hist[i].tx;
+    }
+    var maxSlots = 120;
+    var n = hist.length;
+    var rxPts = [];
+    var txPts = [];
+    for (var j = 0; j < n; j++) {
+      var slotIdx = maxSlots - n + j;
+      var x = (slotIdx / (maxSlots - 1)) * 132;
+      var yRx = 26 - (hist[j].rx / maxB) * 23;
+      var yTx = 26 - (hist[j].tx / maxB) * 23;
+      rxPts.push(x.toFixed(1) + "," + yRx.toFixed(1));
+      txPts.push(x.toFixed(1) + "," + yTx.toFixed(1));
+    }
+    if (n === 1) {
+      var yRx0 = 26 - (hist[0].rx / maxB) * 23;
+      var yTx0 = 26 - (hist[0].tx / maxB) * 23;
+      rxPts = ["126.0," + yRx0.toFixed(1), "132.0," + yRx0.toFixed(1)];
+      txPts = ["126.0," + yTx0.toFixed(1), "132.0," + yTx0.toFixed(1)];
+    }
+    var lines = svgEl.querySelectorAll("polyline");
+    if (lines[0]) lines[0].setAttribute("points", rxPts.join(" "));
+    if (lines[1]) lines[1].setAttribute("points", txPts.join(" "));
+  }
+
+  function createWanRailNode(iface, idx) {
+    var name = iface.ifname || iface.name || "unknown";
+    var node = makeEl("div", "wan-node");
+    node.setAttribute("data-iface", name);
+
+    var top = makeEl("div", "wan-node-top");
+    var idWrap = makeEl("div", "wan-node-id");
+    var swatch = makeEl("span", "swatch");
+    swatch.style.background = wanColor(name, idx);
+    var nameEl = makeEl("span", "wan-node-name", name);
+    idWrap.appendChild(swatch);
+    idWrap.appendChild(nameEl);
+    var stBadge = makeEl("span", statePillClass(iface.state), iface.state || "DOWN");
+    top.appendChild(idWrap);
+    top.appendChild(stBadge);
+    node.appendChild(top);
+
+    var rates = makeEl("div", "wan-node-rates");
+    var rxEl = makeEl("span", "", "↓ 0 bit/s");
+    var txEl = makeEl("span", "muted-text", "↑ 0 bit/s");
+    rates.appendChild(rxEl);
+    rates.appendChild(txEl);
+    node.appendChild(rates);
+
+    var stats = makeEl("div", "wan-node-stats");
+    var rttEl = makeEl("span", "", "RTT --");
+    var scoreEl = makeEl("span", "", "Score --");
+    var peersEl = makeEl("span", "", "Peers 0/0");
+    stats.appendChild(rttEl);
+    stats.appendChild(scoreEl);
+    stats.appendChild(peersEl);
+    node.appendChild(stats);
+
+    var mBar = makeEl("div", "bar-track hidden");
+    var mFill = makeEl("div", "bar-fill bar-fill-warn");
+    mBar.appendChild(mFill);
+    node.appendChild(mBar);
+
+    var actions = makeEl("div", "wan-node-actions");
+    var btnGroup = makeEl("div", "btn-group");
+
+    var btnFilter = makeEl("button", "btn btn-sm", "Filter");
+    btnFilter.type = "button";
+    btnFilter.setAttribute("aria-label", "Filter transfers by " + name);
+    btnFilter.addEventListener("click", function() {
+      toggleWanFilter(name);
+    });
+
+    var btnInspect = makeEl("button", "btn btn-sm", "Inspect");
+    btnInspect.type = "button";
+    btnInspect.setAttribute("aria-label", "Inspect " + name + " interface");
+    btnInspect.addEventListener("click", function() {
+      state.expandedWans[name] = true;
+      switchTab("wans");
+      renderInterfaces(state.interfaces);
+    });
+
+    btnGroup.appendChild(btnFilter);
+    btnGroup.appendChild(btnInspect);
+
+    var btnToggle = makeEl("button", "btn btn-sm", "Disable");
+    btnToggle.type = "button";
+    btnToggle.setAttribute("data-iface", name);
+    btnToggle.setAttribute("data-action", "disable");
+    btnToggle.setAttribute("aria-label", "Disable " + name);
+    btnToggle.addEventListener("click", function() {
+      handleToggleIface(name, btnToggle);
+    });
+
+    actions.appendChild(btnGroup);
+    actions.appendChild(btnToggle);
+    node.appendChild(actions);
+
+    return {
+      root: node,
+      name: name,
+      swatch: swatch,
+      stBadge: stBadge,
+      rxEl: rxEl,
+      txEl: txEl,
+      rttEl: rttEl,
+      scoreEl: scoreEl,
+      peersEl: peersEl,
+      mBar: mBar,
+      mFill: mFill,
+      btnFilter: btnFilter,
+      btnToggle: btnToggle
+    };
+  }
+
+  function updateWanRailNode(ref, iface, idx) {
+    var name = iface.ifname || iface.name || ref.name;
+    var st = String(iface.state || "DOWN").toUpperCase();
+    var isDisabled = iface.enabled === false || st === "DISABLED_BY_USER";
+
+    ref.swatch.style.background = wanColor(name, idx);
+    ref.stBadge.className = statePillClass(st);
+    ref.stBadge.textContent = st;
+    ref.root.classList.toggle("wan-node-filtered", state.filterWan === name);
+    ref.btnFilter.classList.toggle("btn-active-toggle", state.filterWan === name);
+
+    var rx = Number(iface.rx_bps) || 0;
+    var tx = Number(iface.tx_bps) || 0;
+    ref.rxEl.textContent = "↓ " + fmtBitRate(rx);
+    ref.txEl.textContent = "↑ " + fmtBitRate(tx);
+
+    var rtt = Number(iface.ewma_rtt_ms) || 0;
+    var loss = (Number(iface.ewma_loss) || 0) * 100;
+    ref.rttEl.textContent = isDisabled || st === "DOWN" ? "RTT --" : (rtt.toFixed(0) + "ms · " + loss.toFixed(1) + "%");
+    ref.scoreEl.textContent = isDisabled || st === "DOWN" ? "Score --" : ("Score " + (Number(iface.score) || 0).toFixed(0));
+    ref.peersEl.textContent = (iface.active_peers || 0) + "/" + (iface.max_peers != null ? iface.max_peers : 64) + "p";
+
+    var isMetered = Boolean(iface.metered || iface.is_metered);
+    var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
+    var usedBytes = Number(iface.metered_bytes_used) || 0;
+    if (isMetered && limitBytes > 0) {
+      var mPct = Math.min(100, (usedBytes / limitBytes) * 100);
+      ref.mBar.classList.remove("hidden");
+      ref.mFill.style.width = mPct.toFixed(1) + "%";
+      ref.mFill.className = "bar-fill " + (iface.metered_cap_reached ? "bar-fill-err" : "bar-fill-warn");
+    } else {
+      ref.mBar.classList.add("hidden");
+    }
+
+    var nextAction = isDisabled ? "enable" : "disable";
+    ref.btnToggle.setAttribute("data-action", nextAction);
+    ref.btnToggle.setAttribute("aria-label", (isDisabled ? "Enable " : "Disable ") + name);
+    ref.btnToggle.textContent = isDisabled ? "Enable" : "Disable";
+    ref.btnToggle.className = isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
+  }
+
+  function createIfaceMatrixItem(iface, idx) {
+    var name = iface.ifname || iface.name || "unknown";
+    var wrap = makeEl("div", "wan-matrix-item");
+    wrap.setAttribute("data-iface", name);
+
+    var row = makeEl("div", "wan-matrix-row");
+
+    var btnExpand = makeEl("button", "wan-expand-btn", "▸");
+    btnExpand.type = "button";
+    btnExpand.setAttribute("aria-expanded", "false");
+    btnExpand.setAttribute("aria-label", "Expand details for " + name);
+    row.appendChild(btnExpand);
+
+    var nameCell = makeEl("div", "wan-node-id");
+    var swatch = makeEl("span", "swatch");
+    swatch.style.background = wanColor(name, idx);
+    var nameStrong = makeEl("strong", "mono", name);
+    nameCell.appendChild(swatch);
+    nameCell.appendChild(nameStrong);
+    row.appendChild(nameCell);
+
+    var typeEl = makeEl("span", "muted-text", iface.type || "Unknown");
+    row.appendChild(typeEl);
+
+    var stWrap = makeEl("div", "");
+    var stBadge = makeEl("span", statePillClass(iface.state), iface.state || "DOWN");
+    stWrap.appendChild(stBadge);
+    row.appendChild(stWrap);
+
+    var dlEl = makeEl("span", "mono", "0 bit/s");
+    var ulEl = makeEl("span", "mono", "0 bit/s");
+    var rttEl = makeEl("span", "mono", "--");
+    var lossEl = makeEl("span", "mono", "--");
+    var scoreEl = makeEl("span", "mono", "--");
+    var peersEl = makeEl("span", "mono", "0 / 0");
+    row.appendChild(dlEl);
+    row.appendChild(ulEl);
+    row.appendChild(rttEl);
+    row.appendChild(lossEl);
+    row.appendChild(scoreEl);
+    row.appendChild(peersEl);
+
+    var useWrap = makeEl("div", "");
+    var useTrack = makeEl("div", "bar-track");
+    var useFill = makeEl("div", "bar-fill");
+    useTrack.appendChild(useFill);
+    useWrap.appendChild(useTrack);
+    row.appendChild(useWrap);
+
+    var spark = makeSvgEl("svg", { class: "spark-svg", viewBox: "0 0 132 28", preserveAspectRatio: "none" });
+    spark.appendChild(makeSvgEl("polyline", { fill: "none", stroke: "var(--text-primary)", "stroke-opacity": "0.78", "stroke-width": "1.5" }));
+    spark.appendChild(makeSvgEl("polyline", { fill: "none", stroke: "var(--ok)", "stroke-width": "1.2" }));
+    row.appendChild(spark);
+
+    var btnToggle = makeEl("button", "btn btn-sm", "Disable");
+    btnToggle.type = "button";
+    btnToggle.setAttribute("data-iface", name);
+    btnToggle.setAttribute("data-action", "disable");
+    btnToggle.setAttribute("aria-label", "Disable " + name);
+    btnToggle.addEventListener("click", function(ev) {
+      ev.stopPropagation();
+      handleToggleIface(name, btnToggle);
+    });
+    row.appendChild(btnToggle);
+    wrap.appendChild(row);
+
+    // Expandable 3-column Drawer: Addressing & Routing | Traffic | Policy
+    var drawer = makeEl("div", "wan-drawer hidden");
+    var cols = makeEl("div", "wan-drawer-cols");
+
+    // Col 1: Addressing & Routing
+    var colAddr = makeEl("div", "drawer-col");
+    colAddr.appendChild(makeEl("h4", "", "Addressing & Routing"));
+    var addrTable = makeEl("div", "kv-table");
+    var mkKv = function(parent, label) {
+      var line = makeEl("div", "kv-line");
+      line.appendChild(makeEl("span", "", label));
+      var val = makeEl("strong", "", "--");
+      line.appendChild(val);
+      parent.appendChild(line);
+      return val;
+    };
+    var kvIpv4 = mkKv(addrTable, "IPv4");
+    var kvIpv6 = mkKv(addrTable, "IPv6");
+    var kvGw = mkKv(addrTable, "Gateway");
+    var kvMark = mkKv(addrTable, "fwmark / table");
+    var kvMacMtu = mkKv(addrTable, "MAC / MTU");
+    var kvLink = mkKv(addrTable, "Link");
+    colAddr.appendChild(addrTable);
+    cols.appendChild(colAddr);
+
+    // Col 2: Traffic (incl. ewma_block_latency_ms & Metered Quota)
+    var colTraf = makeEl("div", "drawer-col");
+    colTraf.appendChild(makeEl("h4", "", "Traffic"));
+    var trafTable = makeEl("div", "kv-table");
+    var kvTorrentTraffic = mkKv(trafTable, "Torrent traffic");
+    var kvBgTraffic = mkKv(trafTable, "OS background");
+    var kvTotals = mkKv(trafTable, "Total since start");
+    var kvPeerBreakdown = mkKv(trafTable, "Peers");
+    var kvBlockLat = mkKv(trafTable, "Block latency");
+    var kvCapEst = mkKv(trafTable, "Capacity est.");
+    colTraf.appendChild(trafTable);
+
+    var quotaBox = makeEl("div", "quota-box");
+    var quotaHdr = makeEl("div", "quota-hdr");
+    quotaHdr.appendChild(makeEl("span", "", "Metered quota"));
+    var quotaTxt = makeEl("span", "mono", "Unmetered");
+    quotaHdr.appendChild(quotaTxt);
+    var quotaTrack = makeEl("div", "bar-track");
+    var quotaFill = makeEl("div", "bar-fill bar-fill-warn");
+    quotaTrack.appendChild(quotaFill);
+    quotaBox.appendChild(quotaHdr);
+    quotaBox.appendChild(quotaTrack);
+    colTraf.appendChild(quotaBox);
+    cols.appendChild(colTraf);
+
+    // Col 3: Policy
+    var colPol = makeEl("div", "drawer-col");
+    colPol.appendChild(makeEl("h4", "", "Policy"));
+    var pForm = makeEl("form", "policy-form");
+    var mkInput = function(lbl, type, val, step) {
+      var wrapF = makeEl("div", "field");
+      wrapF.appendChild(makeEl("span", "", lbl));
+      var inp = document.createElement("input");
+      inp.type = type;
+      if (type === "checkbox") inp.checked = Boolean(val);
+      else inp.value = String(val);
+      if (step) inp.setAttribute("step", step);
+      wrapF.appendChild(inp);
+      pForm.appendChild(wrapF);
+      return inp;
+    };
+    var inpMetered = mkInput("Metered", "checkbox", iface.metered);
+    var inpCap = mkInput("Cap (MB, 0=none)", "number", iface.metered_cap_mb || 0);
+    var inpCost = mkInput("Cost weight (>= 1)", "number", iface.cost_weight || 1.0, "0.1");
+    var inpMaxP = mkInput("Max peers", "number", iface.max_peers != null ? iface.max_peers : 64);
+    var inpTgtP = mkInput("Target peers", "number", iface.target_peers != null ? iface.target_peers : 16);
+    var inpOut = mkInput("Outbound only", "checkbox", iface.outbound_only);
+    var btnSave = makeEl("button", "btn btn-primary btn-sm", "Save policy");
+    btnSave.type = "button";
+    pForm.appendChild(btnSave);
+    colPol.appendChild(pForm);
+    cols.appendChild(colPol);
+
+    drawer.appendChild(cols);
+    wrap.appendChild(drawer);
+
+    var ref = {
+      root: wrap,
+      name: name,
+      swatch: swatch,
+      btnExpand: btnExpand,
+      typeEl: typeEl,
+      stBadge: stBadge,
+      dlEl: dlEl,
+      ulEl: ulEl,
+      rttEl: rttEl,
+      lossEl: lossEl,
+      scoreEl: scoreEl,
+      peersEl: peersEl,
+      useFill: useFill,
+      spark: spark,
+      btnToggle: btnToggle,
+      drawer: drawer,
+      kvIpv4: kvIpv4,
+      kvIpv6: kvIpv6,
+      kvGw: kvGw,
+      kvMark: kvMark,
+      kvMacMtu: kvMacMtu,
+      kvLink: kvLink,
+      kvTorrentTraffic: kvTorrentTraffic,
+      kvBgTraffic: kvBgTraffic,
+      kvTotals: kvTotals,
+      kvPeerBreakdown: kvPeerBreakdown,
+      kvBlockLat: kvBlockLat,
+      kvCapEst: kvCapEst,
+      quotaTxt: quotaTxt,
+      quotaFill: quotaFill,
+      inpMetered: inpMetered,
+      inpCap: inpCap,
+      inpCost: inpCost,
+      inpMaxP: inpMaxP,
+      inpTgtP: inpTgtP,
+      inpOut: inpOut,
+      btnSave: btnSave
+    };
+
+    var toggleExpand = function() {
+      var nextOpen = !state.expandedWans[name];
+      state.expandedWans[name] = nextOpen;
+      ref.drawer.classList.toggle("hidden", !nextOpen);
+      ref.btnExpand.textContent = nextOpen ? "▾" : "▸";
+      ref.btnExpand.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+    };
+    btnExpand.addEventListener("click", toggleExpand);
+    row.addEventListener("click", function(ev) {
+      if (ev.target === btnToggle || ev.target === btnExpand) return;
+      toggleExpand();
+    });
+    btnSave.addEventListener("click", function() {
+      handleSavePolicy(name, ref);
+    });
+
+    return ref;
+  }
+
+  function updateIfaceMatrixItem(ref, iface, idx) {
+    var name = iface.ifname || iface.name || ref.name;
+    var st = String(iface.state || "DOWN").toUpperCase();
+    var isDisabled = iface.enabled === false || st === "DISABLED_BY_USER";
+    var isDown = st === "DOWN" || isDisabled;
+
+    ref.swatch.style.background = wanColor(name, idx);
+    ref.typeEl.textContent = iface.type || "Unknown";
+    ref.stBadge.className = statePillClass(st);
+    ref.stBadge.textContent = st;
+
+    var rx = Number(iface.rx_bps) || 0;
+    var tx = Number(iface.tx_bps) || 0;
+    ref.dlEl.textContent = fmtBitRate(rx);
+    ref.ulEl.textContent = fmtBitRate(tx);
+    ref.rttEl.textContent = isDown ? "--" : ((Number(iface.ewma_rtt_ms) || 0).toFixed(1) + " / " + (Number(iface.ewma_jitter_ms) || 0).toFixed(1) + " ms");
+    ref.lossEl.textContent = isDown ? "--" : (((Number(iface.ewma_loss) || 0) * 100).toFixed(2) + "%");
+    ref.scoreEl.textContent = isDown ? "--" : (Number(iface.score) || 0).toFixed(1);
+    ref.peersEl.textContent = (iface.active_peers || 0) + " / " + (iface.max_peers != null ? iface.max_peers : 64);
+
+    var utilPct = Math.min(100, Math.max(0, (Number(iface.dl_utilization) || 0) * 100));
+    ref.useFill.style.width = utilPct.toFixed(1) + "%";
+    updateSparkline(ref.spark, state.ifaceHistory[name] || []);
+
+    var nextAction = isDisabled ? "enable" : "disable";
+    ref.btnToggle.setAttribute("data-action", nextAction);
+    ref.btnToggle.setAttribute("aria-label", (isDisabled ? "Enable " : "Disable ") + name);
+    ref.btnToggle.textContent = isDisabled ? "Enable" : "Disable";
+    ref.btnToggle.className = isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
+
+    var open = Boolean(state.expandedWans[name]);
+    ref.drawer.classList.toggle("hidden", !open);
+    ref.btnExpand.textContent = open ? "▾" : "▸";
+    ref.btnExpand.setAttribute("aria-expanded", open ? "true" : "false");
+
+    var v4 = Array.isArray(iface.ipv4_addrs) && iface.ipv4_addrs.length ? iface.ipv4_addrs.join(", ") : "--";
+    var v6 = Array.isArray(iface.ipv6_addrs) && iface.ipv6_addrs.length ? iface.ipv6_addrs.join(", ") : "--";
+    ref.kvIpv4.textContent = v4;
+    ref.kvIpv6.textContent = v6;
+    ref.kvGw.textContent = iface.gateway_v4 || iface.gateway_v6 || "--";
+    ref.kvMark.textContent = fmtHexMark(iface.fwmark) + " / " + (iface.table_id || 0);
+    ref.kvMacMtu.textContent = (iface.mac_addr || "--") + " / " + (iface.mtu || 0);
+    ref.kvLink.textContent = "admin " + (iface.admin_up ? "up" : "down") + ", carrier " + (iface.carrier_up ? "up" : "down");
+
+    ref.kvTorrentTraffic.textContent = "↓ " + fmtBitRate(iface.torrent_rx_bps || 0) + " ↑ " + fmtBitRate(iface.torrent_tx_bps || 0);
+    ref.kvBgTraffic.textContent = "↓ " + fmtBitRate(iface.background_rx_bps || 0) + " ↑ " + fmtBitRate(iface.background_tx_bps || 0);
+    ref.kvTotals.textContent = "↓ " + fmtBytes(iface.total_rx_bytes || 0) + " ↑ " + fmtBytes(iface.total_tx_bytes || 0);
+    ref.kvPeerBreakdown.textContent = (iface.established_peers || 0) + " established, " + (iface.connecting_peers || 0) + " connecting";
+    ref.kvBlockLat.textContent = (Number(iface.ewma_block_latency_ms) || 0).toFixed(0) + " ms";
+    ref.kvCapEst.textContent = "↓ " + (Number(iface.ewma_dl_capacity_mbps) || 0).toFixed(0) + " ↑ " + (Number(iface.ewma_ul_capacity_mbps) || 0).toFixed(0) + " Mbit/s";
+
+    var isMetered = Boolean(iface.metered || iface.is_metered);
+    var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
+    var usedBytes = Number(iface.metered_bytes_used) || 0;
+    if (!isMetered && limitBytes <= 0) {
+      ref.quotaTxt.textContent = "Unmetered";
+      ref.quotaFill.style.width = "0%";
+      ref.quotaFill.className = "bar-fill";
+    } else if (limitBytes > 0) {
+      var mPct = Math.min(100, (usedBytes / limitBytes) * 100);
+      ref.quotaTxt.textContent = fmtBytes(usedBytes) + " / " + fmtBytes(limitBytes) + (iface.metered_cap_reached ? " (CAP)" : "");
+      ref.quotaFill.style.width = mPct.toFixed(1) + "%";
+      ref.quotaFill.className = "bar-fill " + (iface.metered_cap_reached ? "bar-fill-err" : "bar-fill-warn");
+    } else {
+      ref.quotaTxt.textContent = "Metered: " + fmtBytes(usedBytes);
+      ref.quotaFill.style.width = "100%";
+      ref.quotaFill.className = "bar-fill bar-fill-warn";
+    }
+
+    if (!open) {
+      ref.inpMetered.checked = isMetered;
+      ref.inpCap.value = String(iface.metered_cap_mb || 0);
+      ref.inpCost.value = String(iface.cost_weight || 1.0);
+      ref.inpMaxP.value = String(iface.max_peers != null ? iface.max_peers : 64);
+      ref.inpTgtP.value = String(iface.target_peers != null ? iface.target_peers : 16);
+      ref.inpOut.checked = Boolean(iface.outbound_only);
+    }
+  }
+
+  function renderWanFilterChips() {
+    var box = $("wan-filter-chips");
+    if (!box) return;
+    box.innerHTML = "";
+    var allBtn = makeEl("button", "wan-filter-btn" + (state.filterWan === "ALL" ? " active" : ""), "All WANs");
+    allBtn.type = "button";
+    allBtn.addEventListener("click", function() {
+      state.filterWan = "ALL";
+      renderWanFilterChips();
+      renderInterfaces(state.interfaces);
+      renderTorrents(state.torrents);
+    });
+    box.appendChild(allBtn);
+
+    var activeIfaces = getActiveInterfaces(state.interfaces);
+    for (var i = 0; i < activeIfaces.length; i++) {
+      (function(inf, idx) {
+        var name = inf.ifname || inf.name || ("iface" + idx);
+        var btn = makeEl("button", "wan-filter-btn" + (state.filterWan === name ? " active" : ""));
+        btn.type = "button";
+        var sw = makeEl("span", "swatch");
+        sw.style.background = wanColor(name, idx);
+        btn.appendChild(sw);
+        btn.appendChild(document.createTextNode(name + " "));
+        btn.appendChild(makeEl("span", "muted-text", fmtBitRate(inf.rx_bps || 0)));
+        btn.addEventListener("click", function() {
+          toggleWanFilter(name);
+        });
+        box.appendChild(btn);
+      })(activeIfaces[i], i);
+    }
+  }
+
+  function toggleWanFilter(ifname) {
+    state.filterWan = state.filterWan === ifname ? "ALL" : ifname;
+    renderWanFilterChips();
+    syncActiveInterfaceViews();
+    renderTorrents(state.torrents);
+  }
+
+  function syncActiveInterfaceViews() {
+    var railList = $("wan-rail-list");
+    var grid = $("interfaces-grid");
+    var summary = $("iface-summary");
+    var railSummary = $("rail-summary");
+    var wanKpiSub = $("kpi-wans-summary");
+    var toggleInactiveBtn = $("btn-toggle-inactive-wans");
+
+    var activeList = getActiveInterfaces(state.interfaces);
+    var activeMap = Object.create(null);
+    var activeSigParts = [];
+    for (var a = 0; a < activeList.length; a++) {
+      var aName = activeList[a].ifname || activeList[a].name || ("iface" + a);
+      activeMap[aName] = true;
+      activeSigParts.push(aName);
+    }
+    state.lastActiveIfaceSig = activeSigParts.join("|");
+
+    if (state.filterWan !== "ALL" && !activeMap[state.filterWan]) {
+      state.filterWan = "ALL";
+    }
+
+    var healthyCount = 0;
+    var inactiveCount = 0;
+    var railSeen = Object.create(null);
+    var matSeen = Object.create(null);
+
+    if (state.interfaces.length === 0) {
+      if (railList) {
+        railList.innerHTML = "";
+        railList.appendChild(makeEl("div", "wan-rail-empty", "No active WAN ports used by torrents."));
+      }
+      if (grid) {
+        grid.innerHTML = "";
+        grid.appendChild(makeEl("div", "empty-cell", "No active WAN interfaces discovered."));
+      }
+      state.railNodes = Object.create(null);
+      state.matrixRefs = Object.create(null);
+      if (summary) summary.textContent = "0 active";
+      if (railSummary) railSummary.textContent = "0 active";
+      if (wanKpiSub) wanKpiSub.textContent = "0 active WANs";
+      if (toggleInactiveBtn) toggleInactiveBtn.classList.add("hidden");
+      renderWanFilterChips();
+      updateStackedCharts();
+      renderTrafficFlow();
+      return;
+    }
+
+    if (railList && !Object.keys(state.railNodes).length) railList.innerHTML = "";
+    if (grid && !Object.keys(state.matrixRefs).length) {
+      grid.innerHTML = "";
+      var hdr = makeEl("div", "wan-matrix-row wan-matrix-hdr");
+      var hdrCols = ["", "Interface", "Type", "State", "Down", "Up", "RTT / Jitter", "Loss", "Score", "Peers", "Link use", "Last 2 min", "Control"];
+      for (var hc = 0; hc < hdrCols.length; hc++) {
+        hdr.appendChild(makeEl("span", "", hdrCols[hc]));
+      }
+      grid.appendChild(hdr);
+    }
+
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var iface = state.interfaces[i];
+      var name = iface.ifname || iface.name || ("iface" + i);
+      var isActivePort = Boolean(activeMap[name]);
+      if (!isActivePort) inactiveCount++;
+      if (isActivePort && String(iface.state || "").toUpperCase() === "UP_HEALTHY") healthyCount++;
+
+      if (railList && isActivePort) {
+        railSeen[name] = true;
+        var railRef = state.railNodes[name];
+        if (!railRef) {
+          railRef = createWanRailNode(iface, i);
+          state.railNodes[name] = railRef;
+          railList.appendChild(railRef.root);
+        }
+        updateWanRailNode(railRef, iface, i);
+      }
+
+      if (grid && (isActivePort || state.showInactiveWans || state.sessionToggledWans[name])) {
+        matSeen[name] = true;
+        var matRef = state.matrixRefs[name];
+        if (!matRef) {
+          matRef = createIfaceMatrixItem(iface, i);
+          state.matrixRefs[name] = matRef;
+          grid.appendChild(matRef.root);
+        }
+        updateIfaceMatrixItem(matRef, iface, i);
+      }
+    }
+
+    var rKeys = Object.keys(state.railNodes);
+    for (var rk = 0; rk < rKeys.length; rk++) {
+      if (!railSeen[rKeys[rk]]) {
+        state.railNodes[rKeys[rk]].root.remove();
+        delete state.railNodes[rKeys[rk]];
+      }
+    }
+    if (railList && !Object.keys(state.railNodes).length) {
+      railList.innerHTML = "";
+      railList.appendChild(makeEl("div", "wan-rail-empty", "No active WAN ports used by torrents."));
+    }
+
+    var mKeys = Object.keys(state.matrixRefs);
+    for (var mk = 0; mk < mKeys.length; mk++) {
+      if (!matSeen[mKeys[mk]]) {
+        state.matrixRefs[mKeys[mk]].root.remove();
+        delete state.matrixRefs[mKeys[mk]];
+      }
+    }
+
+    if (summary) {
+      summary.textContent = activeList.length + " active" + (inactiveCount > 0 ? (" · " + inactiveCount + " unused hidden") : "");
+    }
+    if (railSummary) {
+      railSummary.textContent = activeList.length + " active";
+    }
+    if (wanKpiSub) {
+      wanKpiSub.textContent = healthyCount + " / " + activeList.length + " active WANs";
+    }
+    if (toggleInactiveBtn) {
+      if (inactiveCount > 0) {
+        toggleInactiveBtn.classList.remove("hidden");
+        toggleInactiveBtn.textContent = state.showInactiveWans
+          ? ("Hide inactive (" + inactiveCount + ")")
+          : ("Show inactive (" + inactiveCount + ")");
+        toggleInactiveBtn.classList.toggle("btn-active-toggle", state.showInactiveWans);
+      } else {
+        toggleInactiveBtn.classList.add("hidden");
+      }
+    }
+
+    renderWanFilterChips();
+    updateAlertIfaceOptions();
+    updateStackedCharts();
+    renderTrafficFlow();
+  }
+
+  function renderInterfaces(list) {
+    state.interfaces = Array.isArray(list) ? list : [];
+    assignWanSlots(state.interfaces);
+    pushWanHistorySample(state.interfaces);
+    syncActiveInterfaceViews();
+  }
+
+  async function handleToggleIface(name, btn) {
+    var action = btn.getAttribute("data-action") === "enable" ? "enable" : "disable";
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    btn.disabled = true;
+    try {
+      var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/" + action, "POST", {});
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      state.sessionToggledWans[name] = true;
+      if (updated) {
+        for (var i = 0; i < state.interfaces.length; i++) {
+          if ((state.interfaces[i].ifname || state.interfaces[i].name) === name) {
+            state.interfaces[i] = updated;
+            break;
+          }
+        }
+        renderInterfaces(state.interfaces);
+      }
+      toast("Interface " + name + " " + action + "d", "success");
+    } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      toast("Failed to " + action + " " + name + ": " + err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleSavePolicy(name, ref) {
+    var cost = Number(ref.inpCost.value);
+    var cap = Number(ref.inpCap.value);
+    var maxP = Number(ref.inpMaxP.value);
+    var tgtP = Number(ref.inpTgtP.value);
+    if (!isFinite(cost) || cost < 1.0) {
+      toast("cost_weight must be >= 1.0", "error");
+      return;
+    }
+    if (!isFinite(cap) || cap < 0) {
+      toast("metered_cap_mb must be >= 0", "error");
+      return;
+    }
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    ref.btnSave.disabled = true;
+    try {
+      var payload = {
+        metered: Boolean(ref.inpMetered.checked),
+        metered_cap_mb: Math.floor(cap),
+        cost_weight: cost,
+        max_peers: Math.max(0, Math.floor(maxP)),
+        target_peers: Math.max(0, Math.floor(tgtP)),
+        outbound_only: Boolean(ref.inpOut.checked)
+      };
+      var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/config", "POST", payload);
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      state.expandedWans[name] = false;
+      if (updated) {
+        for (var i = 0; i < state.interfaces.length; i++) {
+          if ((state.interfaces[i].ifname || state.interfaces[i].name) === name) {
+            state.interfaces[i] = updated;
+            break;
+          }
+        }
+        renderInterfaces(state.interfaces);
+      }
+      toast("Saved policy for " + name, "success");
+    } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      toast("Policy error on " + name + ": " + err.message, "error");
+    } finally {
+      ref.btnSave.disabled = false;
+    }
+  }
+
+  // ============================================================================
+  // Torrents: Classification, Filtering, Sorting, Table & Inspector
+  // ============================================================================
+
+  function classifyTorrent(t) {
+    var st = String(t.state || "").toLowerCase();
+    var prog = Number(t.progress) || 0;
+    var dl = Number(t.dl_rate) || 0;
+    var ul = Number(t.ul_rate) || 0;
+    var peers = Number(t.active_peers) || 0;
+    var isPaused = Boolean(t.paused) || st === "paused";
+    var isChecking = !isPaused && (st === "checking" || st === "checking_files" || st === "checking_resume_data");
+    var isErrored = st.indexOf("error") >= 0 || st.indexOf("fail") >= 0;
+    var isCompleted = prog >= 0.9999 || st === "seeding" || st === "finished" || st === "completed";
+    var isSeeding = !isPaused && !isChecking && !isErrored && (st === "seeding" || (isCompleted && st === "finished"));
+    var isDownloading = !isPaused && !isChecking && !isSeeding && !isErrored && (st === "downloading" || st === "downloading_metadata" || st === "stalled" || !isCompleted);
+    var isActive = dl > 0 || ul > 0;
+    var isInactive = !isActive;
+    var hasHashFails = (Number(t.hash_fail_count) || 0) > 0;
+
+    var label = "Downloading";
+    var pillCls = "pill pill-info";
+    if (isErrored) {
+      label = "Errored";
+      pillCls = "pill pill-err";
+    } else if (isPaused) {
+      label = "Paused";
+      pillCls = "pill";
+    } else if (isChecking) {
+      label = "Checking";
+      pillCls = "pill pill-warn";
+    } else if (st === "downloading_metadata") {
+      label = "Fetching metadata";
+      pillCls = "pill pill-violet";
+    } else if (isSeeding) {
+      label = "Seeding";
+      pillCls = "pill pill-live";
+    } else if (st === "finished" || st === "completed") {
+      label = "Completed";
+      pillCls = "pill pill-live";
+    } else if (st === "stalled" || (st === "downloading" && dl === 0 && peers === 0)) {
+      label = "Stalled";
+      pillCls = "pill pill-warn";
+    }
+
+    return {
+      paused: isPaused,
+      checking: isChecking,
+      errored: isErrored,
+      completed: isCompleted,
+      seeding: isSeeding,
+      downloading: isDownloading,
+      active: isActive,
+      inactive: isInactive,
+      hash_failures: hasHashFails,
+      label: label,
+      pillCls: pillCls
+    };
+  }
+
+  function updateSortIndicators() {
+    var keys = ["name", "size", "progress", "state", "dl", "ul", "eta", "peers"];
+    for (var i = 0; i < keys.length; i++) {
+      var el = $("sort-" + keys[i]);
+      if (!el) continue;
+      el.textContent = keys[i] === state.sortKey ? (state.sortAsc ? "▲" : "▼") : "";
+    }
+  }
+
+  function getFilteredSortedTorrents() {
+    var q = state.filterQuery.trim().toLowerCase();
+    var f = state.filterStatus;
+    var w = state.filterWan;
+    var out = [];
+    for (var i = 0; i < state.torrents.length; i++) {
+      var t = state.torrents[i];
+      var cls = classifyTorrent(t);
+      if (f !== "all" && !cls[f]) continue;
+      if (w !== "ALL") {
+        var pbw = t.peers_by_wan || {};
+        if (!(Number(pbw[w]) > 0)) continue;
+      }
+      if (q) {
+        var hay = (String(t.name || "") + " " + String(t.infohash || "") + " " + String(t.id || "")).toLowerCase();
+        if (hay.indexOf(q) === -1) continue;
+      }
+      out.push(t);
+    }
+    var dir = state.sortAsc ? 1 : -1;
+    var key = state.sortKey;
+    out.sort(function(a, b) {
+      var va, vb;
+      if (key === "name") {
+        va = String(a.name || a.id || "").toLowerCase();
+        vb = String(b.name || b.id || "").toLowerCase();
+        return va < vb ? -dir : (va > vb ? dir : 0);
+      }
+      if (key === "state") {
+        va = classifyTorrent(a).label.toLowerCase();
+        vb = classifyTorrent(b).label.toLowerCase();
+        return va < vb ? -dir : (va > vb ? dir : 0);
+      }
+      if (key === "size") { va = Number(a.total_bytes) || 0; vb = Number(b.total_bytes) || 0; }
+      else if (key === "progress") { va = Number(a.progress) || 0; vb = Number(b.progress) || 0; }
+      else if (key === "dl") { va = Number(a.dl_rate) || 0; vb = Number(b.dl_rate) || 0; }
+      else if (key === "ul") { va = Number(a.ul_rate) || 0; vb = Number(b.ul_rate) || 0; }
+      else if (key === "eta") {
+        va = Number(a.eta_sec); if (!isFinite(va) || va < 0) va = 1e15;
+        vb = Number(b.eta_sec); if (!isFinite(vb) || vb < 0) vb = 1e15;
+      } else {
+        va = Number(a.active_peers) || 0;
+        vb = Number(b.active_peers) || 0;
+      }
+      return (va - vb) * dir;
+    });
+    return out;
+  }
+
+  function updateSelectionSummary() {
+    var cnt = Object.keys(state.selectedIds).length;
+    var el = $("selection-count");
+    if (!el) return;
+    el.textContent = cnt + " selected";
+    el.classList.toggle("hidden", cnt === 0);
+  }
+
+  function recordTorrentHistories(list) {
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      var tid = t.id || t.infohash || "";
+      if (!tid) continue;
+      if (!state.torrentHistory[tid]) state.torrentHistory[tid] = [];
+      state.torrentHistory[tid].push({
+        dl: Number(t.dl_rate) || 0,
+        ul: Number(t.ul_rate) || 0
+      });
+      if (state.torrentHistory[tid].length > 60) state.torrentHistory[tid].shift();
+    }
+  }
+
+  function renderTorrents(list) {
+    state.torrents = Array.isArray(list) ? list : [];
+    recordTorrentHistories(state.torrents);
+
+    var counts = {
+      all: state.torrents.length,
+      downloading: 0,
+      seeding: 0,
+      completed: 0,
+      paused: 0,
+      checking: 0,
+      active: 0,
+      inactive: 0,
+      hash_failures: 0,
+      errored: 0
+    };
+    var presentIds = Object.create(null);
+    for (var c = 0; c < state.torrents.length; c++) {
+      var ct = state.torrents[c];
+      var cid = ct.id || ct.infohash || "";
+      if (cid) presentIds[cid] = true;
+      var cl = classifyTorrent(ct);
+      if (cl.downloading) counts.downloading++;
+      if (cl.seeding) counts.seeding++;
+      if (cl.completed) counts.completed++;
+      if (cl.paused) counts.paused++;
+      if (cl.checking) counts.checking++;
+      if (cl.active) counts.active++;
+      if (cl.inactive) counts.inactive++;
+      if (cl.hash_failures) counts.hash_failures++;
+      if (cl.errored) counts.errored++;
+    }
+
+    var selKeys = Object.keys(state.selectedIds);
+    for (var s = 0; s < selKeys.length; s++) {
+      if (!presentIds[selKeys[s]]) delete state.selectedIds[selKeys[s]];
+    }
+    updateSelectionSummary();
+
+    var cntKeys = Object.keys(counts);
+    for (var k = 0; k < cntKeys.length; k++) {
+      var cntEl = $("cnt-" + cntKeys[k]);
+      if (cntEl) cntEl.textContent = String(counts[cntKeys[k]]);
+    }
+    updateSortIndicators();
+
+    var view = getFilteredSortedTorrents();
+    var tbody = $("torrents-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (view.length === 0) {
+      if ($("chk-select-all")) $("chk-select-all").checked = false;
+      var emptyRow = document.createElement("tr");
+      var emptyTd = makeEl(
+        "td",
+        "empty-cell",
+        state.torrents.length === 0
+          ? "No active items. Click \"+ New Torrent\" to start."
+          : "No items match current filter."
+      );
+      emptyTd.setAttribute("colspan", "11");
+      emptyRow.appendChild(emptyTd);
+      tbody.appendChild(emptyRow);
+      return;
+    }
+
+    var allChecked = view.length > 0;
+    for (var i = 0; i < view.length; i++) {
+      (function(t) {
+        var tid = t.id || t.infohash || "";
+        var cls = classifyTorrent(t);
+        var tr = document.createElement("tr");
+        tr.className = "torrent-row" + (state.inspectorId === tid ? " selected-row" : "");
+        tr.addEventListener("click", function() { openInspector(tid); });
+
+        var tdChk = document.createElement("td");
+        var chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.setAttribute("aria-label", "Select " + (t.name || tid));
+        chk.checked = Boolean(state.selectedIds[tid]);
+        if (!chk.checked) allChecked = false;
+        chk.addEventListener("click", function(ev) { ev.stopPropagation(); });
+        chk.addEventListener("change", function() {
+          if (chk.checked) state.selectedIds[tid] = true;
+          else delete state.selectedIds[tid];
+          updateSelectionSummary();
+        });
+        tdChk.appendChild(chk);
+        tr.appendChild(tdChk);
+
+        var tdName = document.createElement("td");
+        tdName.appendChild(makeEl("div", "torrent-name", t.name || tid));
+        var subRow = makeEl("div", "torrent-sub");
+        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
+        if (t.hash_fail_count) {
+          subRow.appendChild(makeEl("span", "pill pill-err", "hash fails: " + t.hash_fail_count));
+        }
+        tdName.appendChild(subRow);
+        tr.appendChild(tdName);
+
+        tr.appendChild(makeEl("td", "mono num-cell", t.total_bytes ? fmtBytes(t.total_bytes) : "—"));
+
+        var tdProg = document.createElement("td");
+        var pct = Math.min(100, Math.max(0, (Number(t.progress) || 0) * 100));
+        tdProg.appendChild(makeEl("div", "mono num-cell", pct.toFixed(1) + "%"));
+        var pTrack = makeEl("div", "bar-track");
+        pTrack.style.marginTop = "3px";
+        var pFill = makeEl("div", "bar-fill" + (cls.seeding || cls.completed ? " bar-fill-ok" : (cls.checking ? " bar-fill-warn" : "")));
+        pFill.style.width = pct.toFixed(1) + "%";
+        pTrack.appendChild(pFill);
+        tdProg.appendChild(pTrack);
+        tr.appendChild(tdProg);
+
+        var tdState = document.createElement("td");
+        tdState.appendChild(makeEl("span", cls.pillCls, cls.label));
+        tr.appendChild(tdState);
+
+        tr.appendChild(makeEl("td", "mono num-cell", String(t.active_peers || 0)));
+        tr.appendChild(makeEl("td", "mono num-cell", Number(t.dl_rate) > 0 ? fmtRate(t.dl_rate) : ""));
+        tr.appendChild(makeEl("td", "mono num-cell", Number(t.ul_rate) > 0 ? fmtRate(t.ul_rate) : ""));
+        tr.appendChild(makeEl("td", "mono num-cell", (cls.seeding || cls.paused) ? "" : fmtEta(t.eta_sec)));
+
+        var tdWan = document.createElement("td");
+        var pMap = t.peers_by_wan || {};
+        var keys = Object.keys(pMap);
+        var totalWanPeers = 0;
+        for (var k = 0; k < keys.length; k++) totalWanPeers += (Number(pMap[keys[k]]) || 0);
+        if (keys.length && totalWanPeers > 0) {
+          var stack = makeEl("div", "wan-stack");
+          var badges = makeEl("div", "wan-badges");
+          for (var j = 0; j < keys.length; j++) {
+            var wk = keys[j];
+            var cnt = Number(pMap[wk]) || 0;
+            if (cnt <= 0) continue;
+            var col = wanColor(wk, j);
+            var seg = document.createElement("div");
+            seg.style.width = ((cnt / totalWanPeers) * 100).toFixed(1) + "%";
+            seg.style.background = col;
+            stack.appendChild(seg);
+            var chip = makeEl("span", "wan-chip");
+            var dot = makeEl("span", "swatch");
+            dot.style.width = "6px";
+            dot.style.height = "6px";
+            dot.style.background = col;
+            chip.appendChild(dot);
+            chip.appendChild(document.createTextNode(wk + ": " + cnt));
+            badges.appendChild(chip);
+          }
+          tdWan.appendChild(stack);
+          tdWan.appendChild(badges);
+        } else {
+          tdWan.appendChild(makeEl("span", "muted-text", "—"));
+        }
+        tr.appendChild(tdWan);
+
+        var tdAct = document.createElement("td");
+        tdAct.style.whiteSpace = "nowrap";
+        var btnPR = makeEl("button", "btn btn-sm", cls.paused ? "Resume" : "Pause");
+        btnPR.type = "button";
+        btnPR.style.marginRight = "4px";
+        btnPR.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          torrentAction(tid, cls.paused ? "resume" : "pause");
+        });
+        var btnRm = makeEl("button", "btn btn-sm btn-danger", "Remove");
+        btnRm.type = "button";
+        btnRm.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          openConfirmRemove([tid], t.name || tid);
+        });
+        tdAct.appendChild(btnPR);
+        tdAct.appendChild(btnRm);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      })(view[i]);
+    }
+    var selAll = $("chk-select-all");
+    if (selAll) selAll.checked = allChecked;
+
+    if (state.inspectorId && state.inspectorTab === "speed") {
+      renderInspectorSpeedChart(state.inspectorId);
+    }
+    if (state.inspectorId && state.inspectorTab === "wan_peers" && state.inspectorData) {
+      renderInspectorWanPeers(state.inspectorData);
+    }
+  }
+
+  async function torrentAction(id, action) {
+    try {
+      await apiJson("/api/v1/torrents/" + encodeURIComponent(id) + "/" + action, "POST", {});
+      toast("Item " + action + "d", "success");
+      refreshTorrents();
+      if (state.inspectorId === id) refreshInspector();
+    } catch (err) {
+      toast("Action " + action + " failed: " + err.message, "error");
+    }
+  }
+
+  async function runBulkAction(action, useAll, deleteFiles) {
+    var ids = Object.keys(state.selectedIds);
+    if (!useAll && ids.length === 0) {
+      toast("Select one or more rows first", "warn");
+      return;
+    }
+    try {
+      var payload = { action: action, all: Boolean(useAll), delete_files: Boolean(deleteFiles) };
+      if (!useAll) payload.ids = ids;
+      var res = await apiJson("/api/v1/torrents/bulk", "POST", payload);
+      if (action === "remove") {
+        for (var i = 0; i < ids.length; i++) delete state.selectedIds[ids[i]];
+        if (state.inspectorId && (useAll || ids.indexOf(state.inspectorId) >= 0)) closeInspector();
+      }
+      toast("Bulk " + action + ": " + ((res && res.affected) || 0) + " updated", "success");
+      refreshTorrents();
+    } catch (err) {
+      toast("Bulk " + action + " failed: " + err.message, "error");
+    }
+  }
+
+  function openConfirmRemove(ids, label) {
+    if (!ids || !ids.length) {
+      toast("Select one or more rows to remove", "warn");
+      return;
+    }
+    state.pendingRemoveIds = ids.slice();
+    if ($("confirm-delete-files")) $("confirm-delete-files").checked = false;
+    if ($("confirm-remove-msg")) {
+      $("confirm-remove-msg").textContent = ids.length === 1
+        ? ("Remove \"" + (label || ids[0]) + "\" from JumpUp?")
+        : ("Remove " + ids.length + " selected items from JumpUp?");
+    }
+    $("confirm-remove-modal").classList.remove("hidden");
+  }
+
+  function closeConfirmRemove() {
+    state.pendingRemoveIds = [];
+    $("confirm-remove-modal").classList.add("hidden");
+  }
+
+  async function confirmPendingRemove() {
+    var ids = state.pendingRemoveIds.slice();
+    var delFiles = Boolean($("confirm-delete-files") && $("confirm-delete-files").checked);
+    closeConfirmRemove();
+    if (!ids.length) return;
+    try {
+      if (ids.length === 1) {
+        await apiJson("/api/v1/torrents/" + encodeURIComponent(ids[0]) + "/remove", "POST", { delete_files: delFiles });
+      } else {
+        await apiJson("/api/v1/torrents/bulk", "POST", { action: "remove", ids: ids, delete_files: delFiles });
+      }
+      for (var i = 0; i < ids.length; i++) delete state.selectedIds[ids[i]];
+      if (ids.indexOf(state.inspectorId) >= 0) closeInspector();
+      toast("Removed " + ids.length + " item(s)" + (delFiles ? " (files deleted)" : ""), "success");
+      refreshTorrents();
+    } catch (err) {
+      toast("Remove failed: " + err.message, "error");
+    }
+  }
+
+  // ============================================================================
+  // Per-Torrent Inspector (General, WAN peers, Speed, Trackers, Peers, Content)
+  // ============================================================================
+
+  function switchInspectorTab(tab) {
+    state.inspectorTab = tab;
+    var panes = ["general", "wan_peers", "speed", "trackers", "peers", "content"];
+    for (var i = 0; i < panes.length; i++) {
+      var p = panes[i];
+      if ($("insp-pane-" + p)) $("insp-pane-" + p).classList.toggle("hidden", p !== tab);
+      if ($("insp-btn-" + p)) $("insp-btn-" + p).classList.toggle("active", p === tab);
+    }
+    if (tab === "speed" && state.inspectorId) {
+      renderInspectorSpeedChart(state.inspectorId);
+    }
+    if (tab === "wan_peers" && state.inspectorData) {
+      renderInspectorWanPeers(state.inspectorData);
+    }
+  }
+
+  function closeInspector() {
+    state.inspectorId = "";
+    state.inspectorData = null;
+    $("torrent-inspector").classList.add("hidden");
+    renderTorrents(state.torrents);
+  }
+
+  async function openInspector(id) {
+    if (!id) return;
+    state.inspectorId = id;
+    $("torrent-inspector").classList.remove("hidden");
+    renderTorrents(state.torrents);
+    await refreshInspector();
+  }
+
+  function findInterfaceByName(ifname) {
+    for (var i = 0; i < state.interfaces.length; i++) {
+      if ((state.interfaces[i].ifname || state.interfaces[i].name) === ifname) {
+        return state.interfaces[i];
+      }
+    }
+    return null;
+  }
+
+  function renderInspectorWanPeers(d) {
+    var tbody = $("insp-wan-peers-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    var sum = (d && d.summary) || {};
+    var pMap = sum.peers_by_wan || {};
+    var keys = Object.keys(pMap);
+    var totalPeers = 0;
+    for (var i = 0; i < keys.length; i++) totalPeers += Number(pMap[keys[i]]) || 0;
+
+    if (!keys.length || totalPeers === 0) {
+      var r0 = document.createElement("tr");
+      var d0 = makeEl("td", "empty-cell", "No active WAN peer distribution reported.");
+      d0.setAttribute("colspan", "7");
+      r0.appendChild(d0);
+      tbody.appendChild(r0);
+      return;
+    }
+
+    keys.sort(function(a, b) {
+      return (Number(pMap[b]) || 0) - (Number(pMap[a]) || 0);
+    });
+
+    for (var j = 0; j < keys.length; j++) {
+      var wk = keys[j];
+      var cnt = Number(pMap[wk]) || 0;
+      if (cnt <= 0) continue;
+      var iface = findInterfaceByName(wk);
+      var tr = document.createElement("tr");
+
+      var wanTd = document.createElement("td");
+      var wanWrap = makeEl("div", "wan-node-id");
+      var sw = makeEl("span", "swatch");
+      sw.style.background = wanColor(wk, j);
+      wanWrap.appendChild(sw);
+      wanWrap.appendChild(makeEl("strong", "mono", wk));
+      wanTd.appendChild(wanWrap);
+      tr.appendChild(wanTd);
+
+      tr.appendChild(makeEl("td", "", (iface && iface.type) || "Unknown"));
+      var stTd = document.createElement("td");
+      var stVal = (iface && iface.state) || "UNKNOWN";
+      stTd.appendChild(makeEl("span", statePillClass(stVal), stVal));
+      tr.appendChild(stTd);
+
+      tr.appendChild(makeEl("td", "mono", String(cnt)));
+
+      var shareTd = document.createElement("td");
+      var pct = totalPeers > 0 ? (cnt / totalPeers) * 100 : 0;
+      var track = makeEl("div", "bar-track");
+      track.style.width = "120px";
+      track.style.display = "inline-block";
+      track.style.verticalAlign = "middle";
+      track.style.marginRight = "8px";
+      var fill = makeEl("div", "bar-fill");
+      fill.style.width = pct.toFixed(1) + "%";
+      fill.style.background = wanColor(wk, j);
+      track.appendChild(fill);
+      shareTd.appendChild(track);
+      shareTd.appendChild(makeEl("span", "mono", pct.toFixed(0) + "%"));
+      tr.appendChild(shareTd);
+
+      tr.appendChild(makeEl("td", "mono", iface ? fmtBitRate(iface.rx_bps || 0) : "--"));
+      tr.appendChild(makeEl("td", "mono", iface ? fmtBitRate(iface.tx_bps || 0) : "--"));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderInspectorSpeedChart(tid) {
+    var hist = state.torrentHistory[tid] || [];
+    var dlCurEl = $("insp-speed-dl-cur");
+    var dlPeakEl = $("insp-speed-dl-peak");
+    var ulCurEl = $("insp-speed-ul-cur");
+    var ulPeakEl = $("insp-speed-ul-peak");
+    var dlAvgEl = $("insp-speed-dl-avg");
+    var ymaxEl = $("insp-speed-ymax");
+    var ymidEl = $("insp-speed-ymid");
+    var dlLine = $("insp-speed-dl-line");
+    var ulLine = $("insp-speed-ul-line");
+    var dlArea = $("insp-speed-dl-area");
+    if (!dlLine || !ulLine || !dlArea) return;
+
+    if (!hist.length) {
+      dlLine.setAttribute("points", "");
+      ulLine.setAttribute("points", "");
+      dlArea.setAttribute("points", "");
+      return;
+    }
+
+    var peakDl = 0;
+    var peakUl = 0;
+    var sumDl = 0;
+    for (var i = 0; i < hist.length; i++) {
+      if (hist[i].dl > peakDl) peakDl = hist[i].dl;
+      if (hist[i].ul > peakUl) peakUl = hist[i].ul;
+      sumDl += hist[i].dl;
+    }
+    var last = hist[hist.length - 1];
+    if (dlCurEl) dlCurEl.textContent = fmtRate(last.dl);
+    if (dlPeakEl) dlPeakEl.textContent = fmtRate(peakDl);
+    if (ulCurEl) ulCurEl.textContent = fmtRate(last.ul);
+    if (ulPeakEl) ulPeakEl.textContent = fmtRate(peakUl);
+    if (dlAvgEl) dlAvgEl.textContent = fmtRate(sumDl / hist.length);
+
+    var maxRate = Math.max(1024, peakDl * 1.15, peakUl * 1.15);
+    if (ymaxEl) ymaxEl.textContent = fmtRate(maxRate);
+    if (ymidEl) ymidEl.textContent = fmtRate(maxRate / 2);
+
+    var x0 = 60;
+    var w = 608;
+    var yBot = 142;
+    var h = 128;
+    var maxSlots = 60;
+    var n = hist.length;
+    var dlPts = [];
+    var ulPts = [];
+    for (var j = 0; j < n; j++) {
+      var slotIdx = maxSlots - n + j;
+      var x = x0 + (slotIdx / (maxSlots - 1)) * w;
+      var yDl = yBot - (hist[j].dl / maxRate) * h;
+      var yUl = yBot - (hist[j].ul / maxRate) * h;
+      dlPts.push(x.toFixed(1) + "," + yDl.toFixed(1));
+      ulPts.push(x.toFixed(1) + "," + yUl.toFixed(1));
+    }
+    var firstX = x0 + ((maxSlots - n) / (maxSlots - 1)) * w;
+    if (n === 1) {
+      var xRight = x0 + w;
+      var xLeft = Math.max(x0, xRight - 8);
+      firstX = xLeft;
+      var yDl0 = yBot - (hist[0].dl / maxRate) * h;
+      var yUl0 = yBot - (hist[0].ul / maxRate) * h;
+      dlPts = [xLeft.toFixed(1) + "," + yDl0.toFixed(1), xRight.toFixed(1) + "," + yDl0.toFixed(1)];
+      ulPts = [xLeft.toFixed(1) + "," + yUl0.toFixed(1), xRight.toFixed(1) + "," + yUl0.toFixed(1)];
+    }
+    dlLine.setAttribute("points", dlPts.join(" "));
+    ulLine.setAttribute("points", ulPts.join(" "));
+    dlArea.setAttribute("points", firstX.toFixed(1) + "," + yBot + " " + dlPts.join(" ") + " " + (x0 + w).toFixed(1) + "," + yBot);
+  }
+
+  function renderInspector(d) {
+    state.inspectorData = d;
+    var sum = (d && d.summary) || {};
+    var tid = sum.id || sum.infohash || state.inspectorId;
+    if ($("insp-title")) $("insp-title").textContent = sum.name || state.inspectorId;
+    if ($("insp-subtitle")) $("insp-subtitle").textContent = sum.infohash || "";
+
+    var gen = $("insp-pane-general");
+    if (gen) {
+      gen.innerHTML = "";
+      var grid = makeEl("div", "insp-grid");
+      var addKv = function(k, v) {
+        var box = makeEl("div", "insp-kv");
+        box.appendChild(makeEl("span", "", k));
+        box.appendChild(makeEl("strong", "", v));
+        grid.appendChild(box);
+      };
+      addKv("Infohash", sum.infohash || "--");
+      addKv("Save Directory", sum.save_dir || "--");
+      addKv("State", classifyTorrent(sum).label + " (" + (sum.state || "--") + ")");
+      addKv("Verified / Total", fmtBytes(sum.verified_bytes || 0) + " / " + fmtBytes(sum.total_bytes || 0));
+      addKv("Speeds (DL / UL)", fmtRate(sum.dl_rate || 0) + " / " + fmtRate(sum.ul_rate || 0));
+      addKv("Hash Fails / ETA", String(sum.hash_fail_count || 0) + " / " + fmtEta(sum.eta_sec));
+      gen.appendChild(grid);
+    }
+
+    renderInspectorWanPeers(d);
+    if (tid) renderInspectorSpeedChart(tid);
+
+    var trTb = $("insp-trackers-tbody");
+    if (trTb) {
+      trTb.innerHTML = "";
+      var trs = (d && d.trackers) || [];
+      if (!trs.length) {
+        var r0 = document.createElement("tr");
+        var d0 = makeEl("td", "empty-cell", "No trackers reported.");
+        d0.setAttribute("colspan", "6");
+        r0.appendChild(d0);
+        trTb.appendChild(r0);
+      }
+      for (var i = 0; i < trs.length; i++) {
+        var t = trs[i];
+        var tr = document.createElement("tr");
+        tr.appendChild(makeEl("td", "mono", t.url || ""));
+        tr.appendChild(makeEl("td", "mono", String(t.tier || 0)));
+        tr.appendChild(makeEl("td", "", t.status || ""));
+        tr.appendChild(makeEl("td", "mono", String(t.peers || 0)));
+        tr.appendChild(makeEl("td", "mono", fmtEta(t.next_announce_sec)));
+        tr.appendChild(makeEl("td", "", t.message || ""));
+        trTb.appendChild(tr);
+      }
+    }
+
+    var prTb = $("insp-peers-tbody");
+    if (prTb) {
+      prTb.innerHTML = "";
+      var prs = (d && d.peers) || [];
+      if (!prs.length) {
+        var pr0 = document.createElement("tr");
+        var pd0 = makeEl("td", "empty-cell", "No connected peers.");
+        pd0.setAttribute("colspan", "9");
+        pr0.appendChild(pd0);
+        prTb.appendChild(pr0);
+      }
+      for (var j = 0; j < prs.length; j++) {
+        var p = prs[j];
+        var ptr = document.createElement("tr");
+        ptr.appendChild(makeEl("td", "mono", p.remote_endpoint || ""));
+        ptr.appendChild(makeEl("td", "mono", p.local_endpoint || ""));
+        var wanTd = document.createElement("td");
+        var wBadge = makeEl("span", "wan-chip", p.wan_ifname || "unknown");
+        wBadge.style.borderColor = wanColor(p.wan_ifname || "unknown");
+        wanTd.appendChild(wBadge);
+        ptr.appendChild(wanTd);
+        ptr.appendChild(makeEl("td", "mono", String(p.proto || "tcp").toUpperCase()));
+        ptr.appendChild(makeEl("td", "", p.client || "--"));
+        ptr.appendChild(makeEl("td", "mono", p.flags || "--"));
+        ptr.appendChild(makeEl("td", "mono", fmtRate(p.dl_rate || 0)));
+        ptr.appendChild(makeEl("td", "mono", fmtRate(p.ul_rate || 0)));
+        ptr.appendChild(makeEl("td", "mono", ((Number(p.progress) || 0) * 100).toFixed(1) + "%"));
+        prTb.appendChild(ptr);
+      }
+    }
+
+    var flTb = $("insp-content-tbody");
+    if (flTb) {
+      flTb.innerHTML = "";
+      var fls = (d && d.files) || [];
+      if (!fls.length) {
+        var fl0 = document.createElement("tr");
+        var fd0 = makeEl("td", "empty-cell", "File metadata not yet available.");
+        fd0.setAttribute("colspan", "5");
+        fl0.appendChild(fd0);
+        flTb.appendChild(fl0);
+      }
+      for (var k = 0; k < fls.length; k++) {
+        (function(f) {
+          var ftr = document.createElement("tr");
+          ftr.appendChild(makeEl("td", "mono", String(f.index)));
+          ftr.appendChild(makeEl("td", "mono", f.path || ""));
+          ftr.appendChild(makeEl("td", "mono", fmtBytes(f.size_bytes || 0)));
+          var fpTd = document.createElement("td");
+          var fpct = Math.min(100, Math.max(0, (Number(f.progress) || 0) * 100));
+          fpTd.appendChild(makeEl("span", "mono", fpct.toFixed(1) + "%"));
+          ftr.appendChild(fpTd);
+          var prioTd = document.createElement("td");
+          var sel = document.createElement("select");
+          sel.style.width = "auto";
+          var opts = [
+            { v: 0, l: "Skip" },
+            { v: 1, l: "Normal" },
+            { v: 4, l: "High" },
+            { v: 7, l: "Max" }
+          ];
+          var curP = Number(f.priority);
+          var matched = false;
+          for (var o = 0; o < opts.length; o++) {
+            var opt = document.createElement("option");
+            opt.value = String(opts[o].v);
+            opt.textContent = opts[o].l;
+            if (curP === opts[o].v) {
+              opt.selected = true;
+              matched = true;
+            }
+            sel.appendChild(opt);
+          }
+          if (!matched) {
+            var cOpt = document.createElement("option");
+            cOpt.value = String(curP);
+            cOpt.textContent = "Priority " + curP;
+            cOpt.selected = true;
+            sel.appendChild(cOpt);
+          }
+          sel.value = String(curP);
+          sel.addEventListener("change", function() {
+            updateFilePriority(state.inspectorId, f.index, Number(sel.value));
+          });
+          prioTd.appendChild(sel);
+          ftr.appendChild(prioTd);
+          flTb.appendChild(ftr);
+        })(fls[k]);
+      }
+    }
+  }
+
+  async function refreshInspector() {
+    if (!state.inspectorId) return;
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    try {
+      var d = await apiJson("/api/v1/torrents/" + encodeURIComponent(state.inspectorId) + "/details", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      renderInspector(d);
+    } catch (_e) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      var fallback = null;
+      for (var i = 0; i < state.torrents.length; i++) {
+        var tid = state.torrents[i].id || state.torrents[i].infohash;
+        if (tid === state.inspectorId) {
+          fallback = state.torrents[i];
+          break;
+        }
+      }
+      if (fallback) renderInspector({ summary: fallback, trackers: [], peers: [], files: [] });
+    }
+  }
+
+  async function updateFilePriority(tid, fileIndex, priority) {
+    try {
+      await apiJson("/api/v1/torrents/" + encodeURIComponent(tid) + "/files", "POST", { index: fileIndex, priority: priority });
+      toast("Updated file #" + fileIndex + " priority", "success");
+    } catch (err) {
+      toast("File priority update failed: " + err.message, "error");
+    }
+  }
+
+  // ============================================================================
+  // Modals, Settings, MPTCP, Log & Diagnostics
+  // ============================================================================
+
+  function openAddModal() {
+    $("add-torrent-modal").classList.remove("hidden");
+  }
+
+  function closeAddModal() {
+    $("add-torrent-modal").classList.add("hidden");
+  }
+
+  function openSettingsModal() {
+    state.modSettingsDirty = false;
+    if (state.general) renderGeneralSettings(state.general);
+    $("settings-modal").classList.remove("hidden");
+  }
+
+  function closeSettingsModal() {
+    state.modSettingsDirty = false;
+    $("settings-modal").classList.add("hidden");
+  }
+
+  function handleSelectedFile(file) {
+    if (!file || typeof FileReader === "undefined") {
+      clearSelectedFile();
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function() {
+      var res = String(reader.result || "");
+      var comma = res.indexOf(",");
+      state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
+      state.selectedFileName = file.name || "selected.torrent";
+      if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
+      if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearSelectedFile() {
+    state.selectedBase64 = "";
+    state.selectedFileName = "";
+    if ($("file-picker")) $("file-picker").value = "";
+    if ($("file-chosen-name")) $("file-chosen-name").textContent = "";
+    if ($("btn-clear-file")) $("btn-clear-file").classList.add("hidden");
+  }
+
+  async function submitAddTorrent() {
+    if (state.addingTorrent) return;
+    var magEl = $("magnet-input");
+    var dirEl = $("save-dir-input");
+    var magnet = magEl ? magEl.value.trim() : "";
+    var saveDir = dirEl ? dirEl.value.trim() : "";
+    if (!magnet && !state.selectedBase64) {
+      toast("Enter a magnet URI or choose a .torrent file", "warn");
+      return;
+    }
+    if (magnet && state.selectedBase64) {
+      toast("Provide either a Magnet URI or a .torrent file, not both", "warn");
+      return;
+    }
+    var payload = magnet ? { magnet: magnet } : { torrent_base64: state.selectedBase64 };
+    if (saveDir) payload.save_dir = saveDir;
+    state.addingTorrent = true;
+    var btn = $("btn-add-torrent");
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/torrents", "POST", payload);
+      if (magEl) magEl.value = "";
+      clearSelectedFile();
+      closeAddModal();
+      toast("Added: " + ((res && (res.name || res.infohash)) || "OK"), "success");
+      refreshTorrents();
+    } catch (err) {
+      toast("Add failed: " + err.message, "error");
+    } finally {
+      state.addingTorrent = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveGeneralSettingsFrom(prefix, closeModalOnSuccess) {
+    var dlKib = Number($(prefix + "-max-dl-kib").value);
+    var ulKib = Number($(prefix + "-max-ul-kib").value);
+    var maxConn = Number($(prefix + "-max-conn").value);
+    var maxConnItem = Number($(prefix + "-max-conn-item").value);
+    var listenPort = Number($(prefix + "-listen-port").value);
+    var saveDir = $(prefix + "-save-dir").value.trim();
+    if (!isFinite(dlKib) || dlKib < 0 || !isFinite(ulKib) || ulKib < 0) {
+      toast("Rate limits must be >= 0", "error");
+      return;
+    }
+    if (!isFinite(maxConn) || maxConn < 0 || !isFinite(maxConnItem) || maxConnItem < 0) {
+      toast("Connection limits must be >= 0", "error");
+      return;
+    }
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    try {
+      var payload = {
+        max_download_rate_bps: Math.floor(dlKib) * 1024,
+        max_upload_rate_bps: Math.floor(ulKib) * 1024,
+        max_connections: Math.floor(maxConn),
+        max_connections_per_torrent: Math.floor(maxConnItem),
+        listen_port: Math.max(0, Math.min(65535, Math.floor(listenPort || 0))),
+        enable_tcp: Boolean($(prefix + "-enable-tcp").checked),
+        enable_utp: Boolean($(prefix + "-enable-utp").checked),
+        enable_dht: Boolean($(prefix + "-enable-dht").checked),
+        enable_pex: Boolean($(prefix + "-enable-pex").checked),
+        enable_lsd: Boolean($(prefix + "-enable-lsd").checked)
+      };
+      if (saveDir) payload.save_dir = saveDir;
+      var updated = await apiJson("/api/v1/settings", "POST", payload);
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      if (prefix === "mod") state.modSettingsDirty = false;
+      else state.tabSettingsDirty = false;
+      renderGeneralSettings(updated);
+      if (closeModalOnSuccess) closeSettingsModal();
+      toast("Settings saved", "success");
+    } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      toast("Settings save failed: " + err.message, "error");
+    }
+  }
+
+  function renderMptcp(m) {
+    if (!m) return;
+    state.mptcp = m;
+    var pill = $("mptcp-status-pill");
+    if (pill) {
+      pill.className = m.tunnel_active ? "pill pill-live" : (m.supported ? "pill pill-violet" : "pill");
+      pill.textContent = (m.supported ? "Supported" : "Unsupported") + " | " + (m.tunnel_active ? "Tunnel Active" : "Standby") + " | " + fmtHexMark(m.fwmark);
+    }
+    if (!state.mptcpDirty) {
+      if ($("mptcp-enabled")) $("mptcp-enabled").checked = Boolean(m.enabled);
+      if ($("mptcp-vps-host")) $("mptcp-vps-host").value = m.vps_host || "";
+      if ($("mptcp-vps-port")) $("mptcp-vps-port").value = String(m.vps_port || 0);
+      if ($("mptcp-path-mgr")) $("mptcp-path-mgr").value = m.path_manager || "kernel";
+    }
+  }
+
+  function updateAlertIfaceOptions() {
+    var sel = $("alert-iface-filter");
+    if (!sel) return;
+    var prev = sel.value || "ALL";
+    var seen = Object.create(null);
+    seen.ALL = true;
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var nm = state.interfaces[i].ifname || state.interfaces[i].name;
+      if (nm) seen[nm] = true;
+    }
+    for (var j = 0; j < state.alerts.length; j++) {
+      if (state.alerts[j].ifname) seen[state.alerts[j].ifname] = true;
+    }
+    sel.innerHTML = "";
+    var keys = Object.keys(seen);
+    for (var k = 0; k < keys.length; k++) {
+      var opt = document.createElement("option");
+      opt.value = keys[k];
+      opt.textContent = keys[k] === "ALL" ? "All Interfaces" : keys[k];
+      sel.appendChild(opt);
+    }
+    sel.value = Object.prototype.hasOwnProperty.call(seen, prev) ? prev : "ALL";
+  }
+
+  function renderAlerts(list) {
+    state.alerts = Array.isArray(list) ? list : [];
+    var cnt = $("alerts-count");
+    if (cnt) cnt.textContent = String(state.alerts.length);
+    updateAlertIfaceOptions();
+    var sevF = ($("alert-sev-filter") && $("alert-sev-filter").value) || "ALL";
+    var ifF = ($("alert-iface-filter") && $("alert-iface-filter").value) || "ALL";
+    var tbody = $("alerts-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    var filtered = [];
+    for (var i = state.alerts.length - 1; i >= 0; i--) {
+      var a = state.alerts[i];
+      if (sevF !== "ALL" && String(a.severity).toUpperCase() !== sevF) continue;
+      if (ifF !== "ALL" && String(a.ifname || "") !== ifF) continue;
+      filtered.push(a);
+    }
+    if (!filtered.length) {
+      var r = document.createElement("tr");
+      var d = makeEl("td", "empty-cell", "No log entries match current filter.");
+      d.setAttribute("colspan", "6");
+      r.appendChild(d);
+      tbody.appendChild(r);
+      return;
+    }
+    for (var j = 0; j < filtered.length; j++) {
+      var al = filtered[j];
+      var tr = document.createElement("tr");
+      tr.appendChild(makeEl("td", "mono", al.timestamp || String(al.timestamp_ms || "")));
+      var sevTd = document.createElement("td");
+      var sUpper = String(al.severity || "INFO").toUpperCase();
+      var sCls = (sUpper === "ERROR" || sUpper === "CRITICAL") ? "pill pill-err" : (sUpper === "WARNING" ? "pill pill-warn" : "pill pill-info");
+      sevTd.appendChild(makeEl("span", sCls, sUpper));
+      tr.appendChild(sevTd);
+      tr.appendChild(makeEl("td", "mono", al.component || "--"));
+      tr.appendChild(makeEl("td", "mono", al.ifname || "--"));
+      tr.appendChild(makeEl("td", "mono", al.code || "--"));
+      tr.appendChild(makeEl("td", "", al.message || ""));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderDiagnostics(d) {
+    if (!d) return;
+    state.diagnostics = d;
+    var sum = $("diag-summary-grid");
+    if (sum) {
+      sum.innerHTML = "";
+      var fw = d.firewall || {};
+      var addCell = function(lbl, val, sub) {
+        var c = makeEl("div", "diag-cell");
+        c.appendChild(makeEl("div", "hud-lbl", lbl));
+        c.appendChild(makeEl("div", "hud-val", val));
+        c.appendChild(makeEl("div", "hud-meta", sub));
+        sum.appendChild(c);
+      };
+      addCell("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
+      addCell("Anti-Leak Firewall", fw.enforced ? "ENFORCED" : (fw.active ? "ACTIVE" : "INACTIVE"), (fw.backend_name || "none") + (fw.detail ? (" - " + fw.detail) : ""));
+      addCell("Active Sockets", String((d.sockets || []).length), "Tracked peer/session sockets");
+      addCell("Quarantined IPs", String((d.quarantined_ips || []).length), "Peer strikes: " + String((d.peer_strikes || []).length));
+    }
+
+    var sockTb = $("diag-sockets-tbody");
+    if (sockTb) {
+      sockTb.innerHTML = "";
+      var socks = d.sockets || [];
+      if (!socks.length) {
+        var sr = document.createElement("tr");
+        var sd = makeEl("td", "empty-cell", "No active peer sockets reported.");
+        sd.setAttribute("colspan", "6");
+        sr.appendChild(sd);
+        sockTb.appendChild(sr);
+      }
+      for (var i = 0; i < socks.length; i++) {
+        var s = socks[i];
+        var tr = document.createElement("tr");
+        tr.appendChild(makeEl("td", "mono", s.proto || ""));
+        tr.appendChild(makeEl("td", "mono", s.state || ""));
+        tr.appendChild(makeEl("td", "mono", s.local_addr || ""));
+        tr.appendChild(makeEl("td", "mono", s.remote_addr || ""));
+        tr.appendChild(makeEl("td", "mono", fmtHexMark(s.fwmark)));
+        tr.appendChild(makeEl("td", "mono", s.process || ""));
+        sockTb.appendChild(tr);
+      }
+    }
+
+    var rtTb = $("diag-routes-tbody");
+    if (rtTb) {
+      rtTb.innerHTML = "";
+      var rts = d.route_statuses || [];
+      if (!rts.length) {
+        var rr = document.createElement("tr");
+        var rd = makeEl("td", "empty-cell", "No PBR route status entries (" + ((d.rules || []).length) + " rules, " + ((d.routes || []).length) + " routes).");
+        rd.setAttribute("colspan", "7");
+        rr.appendChild(rd);
+        rtTb.appendChild(rr);
+      }
+      for (var j = 0; j < rts.length; j++) {
+        var rt = rts[j];
+        var rtr = document.createElement("tr");
+        rtr.appendChild(makeEl("td", "mono", rt.native_id || ""));
+        rtr.appendChild(makeEl("td", "", rt.active ? "yes" : "no"));
+        rtr.appendChild(makeEl("td", "", rt.link_up ? "up" : "down"));
+        rtr.appendChild(makeEl("td", "mono", fmtHexMark(rt.fwmark)));
+        rtr.appendChild(makeEl("td", "mono", String(rt.table_id || 0)));
+        rtr.appendChild(makeEl("td", "mono", (rt.ipv4_rules || 0) + "v4/" + (rt.ipv6_rules || 0) + "v6 rules, " + (rt.ipv4_routes || 0) + "v4/" + (rt.ipv6_routes || 0) + "v6 routes"));
+        rtr.appendChild(makeEl("td", "", (rt.warnings || []).join("; ") || "--"));
+        rtTb.appendChild(rtr);
+      }
+    }
+
+    var extra = $("diag-extra-box");
+    if (extra) {
+      var parts = [];
+      if ((d.quarantined_ips || []).length) parts.push("Quarantined IPs: " + d.quarantined_ips.join(", "));
+      if ((d.warnings || []).length) parts.push("Warnings: " + d.warnings.join("; "));
+      var blk = d.wan_block_latency || [];
+      if (blk.length) {
+        parts.push("Block Latency: " + blk.map(function(b) {
+          return (b.ifname || "?") + " " + (Number(b.ewma_block_latency_ms) || 0).toFixed(1) + "ms";
+        }).join(", "));
+      }
+      var rec = d.wan_recovery || [];
+      if (rec.length) {
+        parts.push("Recovery: " + rec.map(function(w) {
+          return (w.ifname || "?") + "=" + (w.health_state || "?") + (w.in_warmup ? (" (warmup " + ((Number(w.current_warmup_factor) || 0) * 100).toFixed(0) + "%)") : "");
+        }).join(", "));
+      }
+      extra.textContent = parts.length ? parts.join(" | ") : "No quarantined IPs or diagnostic warnings.";
+    }
+  }
+
+  // ============================================================================
+  // Data Fetching, WebSocket & Simulated Demo Mode
+  // ============================================================================
+
+  async function refreshTorrents() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    try {
+      var d = await apiJson("/api/v1/torrents", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      renderTorrents(Array.isArray(d) ? d : (d && d.torrents) || []);
+    } catch (_e) {}
+  }
+
+  async function refreshAlerts() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    try {
+      var d = await apiJson("/api/v1/alerts?limit=200", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      renderAlerts((d && d.alerts) || []);
+    } catch (_e) {}
+  }
+
+  async function refreshSettings() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    try {
+      var g = await apiJson("/api/v1/settings", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      renderGeneralSettings(g);
+    } catch (_e) {}
+  }
+
+  async function refreshDiagnostics() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
+    try {
+      var d = await apiJson("/api/v1/diagnostics", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      renderDiagnostics(d);
+    } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      toast("Diagnostics fetch failed: " + err.message, "error");
+    }
+  }
+
+  async function fetchAllCore() {
+    if (state.demoMode) {
+      applySnapshot(buildDemoSnapshot());
+      return;
+    }
+    var epoch = state.modeEpoch;
+    var tasks = await Promise.allSettled([
+      apiJson("/api/v1/status", "GET"),
+      apiJson("/api/v1/interfaces", "GET"),
+      apiJson("/api/v1/torrents", "GET"),
+      apiJson("/api/v1/alerts?limit=100", "GET"),
+      apiJson("/api/v1/mptcp", "GET"),
+      apiJson("/api/v1/settings", "GET")
+    ]);
+    if (state.demoMode || epoch !== state.modeEpoch) return;
+    var anyOk = false;
+    if (tasks[0].status === "fulfilled" && tasks[0].value) { anyOk = true; renderStatus(tasks[0].value); }
+    if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
+    if (tasks[2].status === "fulfilled" && tasks[2].value) { anyOk = true; renderTorrents(tasks[2].value.torrents || tasks[2].value); }
+    if (tasks[3].status === "fulfilled" && tasks[3].value) { anyOk = true; renderAlerts(tasks[3].value.alerts || []); }
+    if (tasks[4].status === "fulfilled" && tasks[4].value) { anyOk = true; renderMptcp(tasks[4].value); }
+    if (tasks[5].status === "fulfilled" && tasks[5].value) { anyOk = true; renderGeneralSettings(tasks[5].value); }
+
+    if (!anyOk && !state.hadLiveSuccess) {
+      var offBanner = $("offline-banner");
+      if (offBanner) offBanner.classList.remove("hidden");
+    }
+  }
+
+  function applySnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    if (snap.status) renderStatus(snap.status);
+    if (snap.interfaces) renderInterfaces(snap.interfaces);
+    if (snap.torrents) renderTorrents(snap.torrents);
+    if (snap.alerts) renderAlerts(snap.alerts);
+    if (snap.mptcp) renderMptcp(snap.mptcp);
+    var txt = $("ws-status-text");
+    if (txt && snap.sequence !== undefined) {
+      txt.textContent = state.demoMode ? ("DEMO #" + snap.sequence) : ("LIVE #" + snap.sequence);
+    }
+  }
+
+  function connectWs() {
+    if (state.demoMode || state.ws || typeof WebSocket === "undefined") return;
+    if (typeof location !== "undefined" && location.protocol === "file:") return;
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    var wsUrl = proto + "//" + location.host + "/api/v1/ws";
+    var badge = $("ws-badge");
+    var txt = $("ws-status-text");
+    var epoch = state.modeEpoch;
+    var ws = new WebSocket(wsUrl);
+    state.ws = ws;
+    ws.onopen = function() {
+      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      state.wsBackoff = 1000;
+      if (badge) badge.className = "pill pill-live";
+      if (txt) txt.textContent = "LIVE";
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
+    };
+    ws.onmessage = function(ev) {
+      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      try {
+        applySnapshot(JSON.parse(ev.data));
+      } catch (_e) {}
+    };
+    ws.onclose = function() {
+      if (state.ws === ws) state.ws = null;
+      if (state.demoMode || epoch !== state.modeEpoch) return;
+      if (badge) badge.className = "pill pill-warn";
+      if (txt) txt.textContent = "RECONNECTING";
+      if (!state.pollTimer) state.pollTimer = setInterval(fetchAllCore, 2500);
+      var delay = state.wsBackoff;
+      state.wsBackoff = Math.min(15000, state.wsBackoff * 2);
+      if (state.wsTimer) clearTimeout(state.wsTimer);
+      state.wsTimer = setTimeout(connectWs, delay);
+    };
+    ws.onerror = function() {
+      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      try {
+        ws.close();
+      } catch (_e) {}
+    };
+  }
+
+  // Simulated Demo Data Engine
+  function seedDemoData() {
+    state.demoSeq = 100;
+    state.wanStackHistory = [];
+    state.ifaceHistory = Object.create(null);
+    state.torrentHistory = Object.create(null);
+    state.globalHistory = [];
+    state.general = {
+      save_dir: "/var/lib/jumpup/downloads",
+      log_level: "info",
+      log_dir: "/var/log/jumpup",
+      listen_port: 6881,
+      enable_tcp: true,
+      enable_utp: true,
+      enable_dht: true,
+      strict_unmarked: true,
+      block_dns_leaks: true,
+      max_download_rate_bps: 0,
+      max_upload_rate_bps: 0,
+      max_connections: 250,
+      max_connections_per_torrent: 50,
+      enable_pex: true,
+      enable_lsd: false
+    };
+    state.mptcp = {
+      supported: true,
+      enabled: false,
+      tunnel_active: false,
+      vps_host: "203.0.113.42",
+      vps_port: 19045,
+      path_manager: "kernel",
+      fwmark: 8192
+    };
+    state.interfaces = [
+      {
+        ifname: "enp3s0", name: "enp3s0", native_id: "enp3s0", ifindex: 2, type: "Ethernet",
+        mac_addr: "02:00:00:00:00:01", gateway_v4: "192.168.1.1", gateway_v6: "fe80::1",
+        ipv4_addrs: ["192.168.1.42/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
+        ewma_rtt_ms: 19.0, ewma_jitter_ms: 2.5, ewma_loss: 0.002, stability_score: 0.96,
+        rx_bps: 6362500, tx_bps: 318000, total_rx_bytes: 1840000000, total_tx_bytes: 94000000,
+        torrent_rx_bytes: 1760000000, torrent_tx_bytes: 89000000, torrent_rx_bps: 6150000, torrent_tx_bps: 302000,
+        background_rx_bps: 212500, background_tx_bps: 16000, ewma_dl_capacity_mbps: 100, ewma_ul_capacity_mbps: 20,
+        dl_utilization: 0.51, ul_utilization: 0.13, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.0, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 12, connecting_peers: 0, established_peers: 12, score: 83.0,
+        ewma_block_latency_ms: 92.0, fwmark: 0x101, table_id: 201
+      },
+      {
+        ifname: "enx00e04c681a2b", name: "enx00e04c681a2b", native_id: "enx00e04c681a2b", ifindex: 3, type: "Ethernet",
+        mac_addr: "00:e0:4c:68:1a:2b", gateway_v4: "", gateway_v6: "",
+        ipv4_addrs: [], ipv6_addrs: [], admin_up: true, carrier_up: false,
+        mtu: 1500, is_eligible_wan: true, enabled: false, state: "DISABLED_BY_USER",
+        ewma_rtt_ms: 0, ewma_jitter_ms: 0, ewma_loss: 0, stability_score: 0,
+        rx_bps: 0, tx_bps: 0, total_rx_bytes: 0, total_tx_bytes: 0,
+        torrent_rx_bytes: 0, torrent_tx_bytes: 0, torrent_rx_bps: 0, torrent_tx_bps: 0,
+        background_rx_bps: 0, background_tx_bps: 0, ewma_dl_capacity_mbps: 100, ewma_ul_capacity_mbps: 20,
+        dl_utilization: 0, ul_utilization: 0, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.0, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 0, connecting_peers: 0, established_peers: 0, score: 0,
+        ewma_block_latency_ms: 0, fwmark: 0x102, table_id: 202
+      },
+      {
+        ifname: "usb0", name: "usb0", native_id: "usb0", ifindex: 4, type: "UsbTether",
+        mac_addr: "02:00:00:00:00:02", gateway_v4: "10.172.20.1", gateway_v6: "",
+        ipv4_addrs: ["10.172.20.77/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
+        ewma_rtt_ms: 36.4, ewma_jitter_ms: 4.5, ewma_loss: 0.006, stability_score: 0.89,
+        rx_bps: 1862500, tx_bps: 93100, total_rx_bytes: 342000000, total_tx_bytes: 18500000,
+        torrent_rx_bytes: 325000000, torrent_tx_bytes: 17100000, torrent_rx_bps: 1790000, torrent_tx_bps: 87000,
+        background_rx_bps: 72500, background_tx_bps: 6100, ewma_dl_capacity_mbps: 45, ewma_ul_capacity_mbps: 12,
+        dl_utilization: 0.33, ul_utilization: 0.06, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.2, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 11, connecting_peers: 0, established_peers: 11, score: 69.0,
+        ewma_block_latency_ms: 145.0, fwmark: 0x103, table_id: 203
+      },
+      {
+        ifname: "wlan0", name: "wlan0", native_id: "wlan0", ifindex: 5, type: "WiFi",
+        mac_addr: "02:00:00:00:00:03", gateway_v4: "192.168.8.1", gateway_v6: "",
+        ipv4_addrs: ["192.168.8.114/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "DEGRADED",
+        ewma_rtt_ms: 96.2, ewma_jitter_ms: 18.0, ewma_loss: 0.024, stability_score: 0.64,
+        rx_bps: 2787500, tx_bps: 139000, total_rx_bytes: 512000000, total_tx_bytes: 27000000,
+        torrent_rx_bytes: 492000000, torrent_tx_bytes: 25400000, torrent_rx_bps: 2680000, torrent_tx_bps: 131000,
+        background_rx_bps: 107500, background_tx_bps: 8000, ewma_dl_capacity_mbps: 60, ewma_ul_capacity_mbps: 15,
+        dl_utilization: 0.37, ul_utilization: 0.07, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.5, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 11, connecting_peers: 1, established_peers: 10, score: 41.0,
+        ewma_block_latency_ms: 265.0, fwmark: 0x105, table_id: 205
+      },
+      {
+        ifname: "wwan0", name: "wwan0", native_id: "wwan0", ifindex: 6, type: "Cellular",
+        mac_addr: "02:00:00:00:00:04", gateway_v4: "192.168.4.1", gateway_v6: "",
+        ipv4_addrs: ["192.168.4.20/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
+        ewma_rtt_ms: 46.3, ewma_jitter_ms: 5.5, ewma_loss: 0.008, stability_score: 0.87,
+        rx_bps: 5550000, tx_bps: 277500, total_rx_bytes: 1480000000, total_tx_bytes: 78500000,
+        torrent_rx_bytes: 1435000000, torrent_tx_bytes: 73000000, torrent_rx_bps: 5450000, torrent_tx_bps: 263000,
+        background_rx_bps: 111000, background_tx_bps: 13900, ewma_dl_capacity_mbps: 80, ewma_ul_capacity_mbps: 20,
+        dl_utilization: 0.56, ul_utilization: 0.11, metered: true, is_metered: true,
+        metered_cap_mb: 5000, metered_limit_bytes: 5242880000, metered_bytes_used: 1481763840, metered_cap_reached: false,
+        cost_weight: 2.5, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 19, connecting_peers: 1, established_peers: 18, score: 62.0,
+        ewma_block_latency_ms: 200.0, fwmark: 0x104, table_id: 204
+      }
+    ];
+
+    state.torrents = [
+      { id: "t01", infohash: "a1b2c3d4e5f60101010101010101010101010101", name: "alpine-standard-3.21.0-x86_64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 209715200, verified_bytes: 209715200, dl_rate: 0, ul_rate: 32972, active_peers: 1, peers_by_wan: { wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t02", infohash: "b2c3d4e5f6010202020202020202020202020202", name: "archlinux-2026.12.01-x86_64.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.443, total_bytes: 1202590842, verified_bytes: 532747743, dl_rate: 2967470, ul_rate: 57651, active_peers: 8, peers_by_wan: { enp3s0: 3, usb0: 2, wwan0: 2, wlan0: 1 }, eta_sec: 225, paused: false, hash_fail_count: 0 },
+      { id: "t03", infohash: "c3d4e5f601030303030303030303030303030303", name: "debian-12.8.0-amd64-netinst.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 650117120, verified_bytes: 650117120, dl_rate: 0, ul_rate: 65843, active_peers: 4, peers_by_wan: { enp3s0: 2, wwan0: 1, wlan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t04", infohash: "d4e5f60104040404040404040404040404040404", name: "enwiki-20261101-pages-articles-multistream.xml.bz2", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.121, total_bytes: 24910810316, verified_bytes: 3014208048, dl_rate: 2967470, ul_rate: 57651, active_peers: 8, peers_by_wan: { enp3s0: 2, usb0: 2, wlan0: 2, wwan0: 2 }, eta_sec: 7320, paused: false, hash_fail_count: 1 },
+      { id: "t05", infohash: "e5f6010505050505050505050505050505050505", name: "fedora-workstation-live-x86_64-41.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.786, total_bytes: 2297807503, verified_bytes: 1806076697, dl_rate: 3963617, ul_rate: 76800, active_peers: 11, peers_by_wan: { enp3s0: 3, usb0: 3, wwan0: 3, wlan0: 2 }, eta_sec: 124, paused: false, hash_fail_count: 0 },
+      { id: "t06", infohash: "f601060606060606060606060606060606060606", name: "freebsd-14.2-RELEASE-amd64-dvd1.iso", state: "stalled", save_dir: "/var/lib/jumpup/downloads", progress: 0.120, total_bytes: 4595615006, verified_bytes: 551473800, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t07", infohash: "0107070707070707070707070707070707070707", name: "gentoo-minimal-amd64-20261201.iso", state: "checking_files", save_dir: "/var/lib/jumpup/downloads", progress: 0.340, total_bytes: 500170752, verified_bytes: 170058055, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t08", infohash: "0108080808080808080808080808080808080808", name: "kali-linux-2026.4-installer-amd64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 4101693767, verified_bytes: 4101693767, dl_rate: 0, ul_rate: 197632, active_peers: 8, peers_by_wan: { enp3s0: 3, usb0: 2, wwan0: 3 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t09", infohash: "0109090909090909090909090909090909090909", name: "LibreOffice_25.8.2_Linux_x86-64_deb.tar.gz", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 260046848, verified_bytes: 260046848, dl_rate: 0, ul_rate: 32972, active_peers: 1, peers_by_wan: { wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t10", infohash: "010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", name: "linuxmint-22-cinnamon-64bit.iso", state: "paused", save_dir: "/var/lib/jumpup/downloads", progress: 0.050, total_bytes: 2802466816, verified_bytes: 140123340, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: true, hash_fail_count: 0 },
+      { id: "t11", infohash: "010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", name: "nixos-gnome-24.11-x86_64-linux.iso", state: "downloading_metadata", save_dir: "/var/lib/jumpup/downloads", progress: 0.0, total_bytes: 0, verified_bytes: 0, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t12", infohash: "010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c", name: "opensuse-tumbleweed-dvd-x86_64-current.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.634, total_bytes: 4402341478, verified_bytes: 2791084497, dl_rate: 1981808, ul_rate: 38400, active_peers: 4, peers_by_wan: { enp3s0: 1, usb0: 1, wlan0: 1, wwan0: 1 }, eta_sec: 812, paused: false, hash_fail_count: 0 },
+      { id: "t13", infohash: "010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d", name: "sintel-4k-open-movie.mkv", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.918, total_bytes: 1095216660, verified_bytes: 1005408893, dl_rate: 990208, ul_rate: 19251, active_peers: 4, peers_by_wan: { enp3s0: 1, usb0: 1, wlan0: 1, wwan0: 1 }, eta_sec: 91, paused: false, hash_fail_count: 0 },
+      { id: "t14", infohash: "010e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", name: "tails-amd64-6.10.img", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.277, total_bytes: 1395864371, verified_bytes: 386654430, dl_rate: 990208, ul_rate: 19251, active_peers: 3, peers_by_wan: { enp3s0: 1, usb0: 1, wwan0: 1 }, eta_sec: 1022, paused: false, hash_fail_count: 0 },
+      { id: "t15", infohash: "010f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", name: "ubuntu-24.04.5-desktop-amd64.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.183, total_bytes: 6195490652, verified_bytes: 1133774789, dl_rate: 1981808, ul_rate: 38400, active_peers: 5, peers_by_wan: { wwan0: 2, enp3s0: 1, usb0: 1, wlan0: 1 }, eta_sec: 2557, paused: false, hash_fail_count: 0 },
+      { id: "t16", infohash: "0110101010101010101010101010101010101010", name: "ubuntu-server-24.04.5-live-server-amd64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 1997160448, verified_bytes: 1997160448, dl_rate: 0, ul_rate: 132096, active_peers: 4, peers_by_wan: { enp3s0: 2, usb0: 1, wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 }
+    ];
+
+    state.demoAlerts = [
+      { id: 1, timestamp_ms: Date.now() - 180000, timestamp: "2026-12-06T06:28:12.104Z", severity: "INFO", component: "net_discover", code: "WAN_DISCOVERED", message: "Eligible WAN interface discovered and bound to PBR table 201", ifname: "enp3s0" },
+      { id: 2, timestamp_ms: Date.now() - 140000, timestamp: "2026-12-06T06:28:52.411Z", severity: "INFO", component: "net_discover", code: "USB_TETHER_UP", message: "USB-tethered interface online at 10.172.20.77/24", ifname: "usb0" },
+      { id: 3, timestamp_ms: Date.now() - 95000, timestamp: "2026-12-06T06:29:37.800Z", severity: "WARNING", component: "health_mon", code: "WAN_DEGRADED", message: "EWMA RTT 96.2ms exceeds degraded threshold; peer target throttled", ifname: "wlan0" },
+      { id: 4, timestamp_ms: Date.now() - 52000, timestamp: "2026-12-06T06:30:20.044Z", severity: "INFO", component: "bw_meter", code: "METERED_QUOTA", message: "Metered usage at 28.3% of 5000 MiB monthly cap", ifname: "wwan0" },
+      { id: 5, timestamp_ms: Date.now() - 28000, timestamp: "2026-12-06T06:30:44.910Z", severity: "WARNING", component: "verifier", code: "HASH_MISMATCH", message: "Piece #4182 failed SHA-1 verification; peer 198.51.100.88 received strike 1/3", ifname: "wlan0" },
+      { id: 6, timestamp_ms: Date.now() - 12000, timestamp: "2026-12-06T06:31:00.312Z", severity: "INFO", component: "ui_server", code: "POLICY_APPLIED", message: "Interface enx00e04c681a2b disabled by operator policy", ifname: "enx00e04c681a2b" }
+    ];
+
+    state.demoDiagnostics = {
+      timestamp: new Date().toISOString(),
+      libtorrent_version: "2.1.3.0 (simulated)",
+      firewall: { available: true, active: true, enforced: true, backend_name: "nftables (demo)", detail: "Strict unmarked drop + DNS leak guard active" },
+      sockets: [
+        { proto: "tcp", state: "ESTAB", local_addr: "192.168.1.42:48210", remote_addr: "198.51.100.14:51413", fwmark: 0x101, process: "jumpup" },
+        { proto: "utp", state: "ESTAB", local_addr: "10.172.20.77:51842", remote_addr: "203.0.113.77:6881", fwmark: 0x103, process: "jumpup" },
+        { proto: "tcp", state: "ESTAB", local_addr: "192.168.4.20:39014", remote_addr: "192.0.2.99:51413", fwmark: 0x104, process: "jumpup" }
+      ],
+      route_statuses: [
+        { native_id: "enp3s0", active: true, link_up: true, fwmark: 0x101, table_id: 201, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] },
+        { native_id: "usb0", active: true, link_up: true, fwmark: 0x103, table_id: 203, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] },
+        { native_id: "wlan0", active: true, link_up: true, fwmark: 0x105, table_id: 205, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: ["Elevated EWMA RTT (96.2ms)"] },
+        { native_id: "wwan0", active: true, link_up: true, fwmark: 0x104, table_id: 204, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] }
+      ],
+      quarantined_ips: ["198.51.100.201"],
+      peer_strikes: [
+        { remote_ip: "198.51.100.88", strike_count: 1, ban_count: 0, quarantined: false },
+        { remote_ip: "198.51.100.201", strike_count: 3, ban_count: 1, quarantined: true }
+      ],
+      wan_block_latency: [
+        { ifname: "enp3s0", ewma_block_latency_ms: 92.0, completed_blocks: 14210, timed_out_blocks: 2, pending_blocks: 12, healthy: true },
+        { ifname: "usb0", ewma_block_latency_ms: 145.0, completed_blocks: 4980, timed_out_blocks: 4, pending_blocks: 8, healthy: true },
+        { ifname: "wlan0", ewma_block_latency_ms: 265.0, completed_blocks: 3210, timed_out_blocks: 19, pending_blocks: 7, healthy: false },
+        { ifname: "wwan0", ewma_block_latency_ms: 200.0, completed_blocks: 9820, timed_out_blocks: 6, pending_blocks: 14, healthy: true }
+      ],
+      wan_recovery: [
+        { ifname: "enp3s0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 },
+        { ifname: "usb0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 },
+        { ifname: "wlan0", health_state: "DEGRADED", in_warmup: false, current_warmup_factor: 0.6 },
+        { ifname: "wwan0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 }
+      ],
+      warnings: []
+    };
+
+    // Pre-seed 120 samples of realistic multi-WAN history and per-torrent history
+    for (var s = 0; s < 120; s++) {
+      var wave = Math.sin(s * 0.14) * 0.16 + Math.cos(s * 0.07) * 0.09;
+      var byIface = Object.create(null);
+      var dlTot = 0;
+      var ulTot = 0;
+      for (var w = 0; w < state.interfaces.length; w++) {
+        var inf = state.interfaces[w];
+        var nm = inf.ifname;
+        var rx = inf.enabled ? Math.max(0, inf.rx_bps * (1 + wave + ((w % 2 === 0 ? 1 : -1) * Math.sin(s * 0.25 + w) * 0.1))) : 0;
+        var tx = inf.enabled ? Math.max(0, inf.tx_bps * (1 + wave * 0.7)) : 0;
+        byIface[nm] = { rx: rx, tx: tx };
+        dlTot += rx;
+        ulTot += tx;
+        if (!state.ifaceHistory[nm]) state.ifaceHistory[nm] = [];
+        state.ifaceHistory[nm].push({ rx: rx, tx: tx });
+      }
+      state.wanStackHistory.push({ ts: Date.now() - (120 - s) * 1000, dlTotal: dlTot, ulTotal: ulTot, byIface: byIface });
+      if (s >= 60) {
+        for (var t = 0; t < state.torrents.length; t++) {
+          var tor = state.torrents[t];
+          if (!state.torrentHistory[tor.id]) state.torrentHistory[tor.id] = [];
+          state.torrentHistory[tor.id].push({
+            dl: tor.dl_rate > 0 ? Math.max(0, tor.dl_rate * (1 + wave * 0.8)) : 0,
+            ul: tor.ul_rate > 0 ? Math.max(0, tor.ul_rate * (1 + wave * 0.5)) : 0
+          });
+        }
+      }
+    }
+  }
+
+  function stepDemoTick() {
+    state.demoSeq++;
+    var phase = state.demoSeq * 0.18;
+    var anyHealthy = false;
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var inf = state.interfaces[i];
+      if (!inf.enabled) {
+        inf.rx_bps = 0;
+        inf.tx_bps = 0;
+        inf.torrent_rx_bps = 0;
+        inf.torrent_tx_bps = 0;
+        inf.background_rx_bps = 0;
+        inf.background_tx_bps = 0;
+        inf.dl_utilization = 0;
+        inf.active_peers = 0;
+        continue;
+      }
+      anyHealthy = true;
+      var baseRx = inf.ifname === "enp3s0" ? 6200000 : (inf.ifname === "wwan0" ? 5400000 : (inf.ifname === "wlan0" ? 2700000 : 1850000));
+      var jitter = 1 + 0.15 * Math.sin(phase + i * 1.1) + 0.07 * Math.cos(phase * 1.7 + i);
+      inf.rx_bps = Math.max(100000, Math.round(baseRx * jitter));
+      inf.tx_bps = Math.round(inf.rx_bps * 0.05);
+      inf.torrent_rx_bps = Math.round(inf.rx_bps * 0.96);
+      inf.torrent_tx_bps = Math.round(inf.tx_bps * 0.94);
+      inf.background_rx_bps = inf.rx_bps - inf.torrent_rx_bps;
+      inf.background_tx_bps = inf.tx_bps - inf.torrent_tx_bps;
+      inf.total_rx_bytes += inf.rx_bps;
+      inf.total_tx_bytes += inf.tx_bps;
+      if (inf.metered) inf.metered_bytes_used += inf.torrent_rx_bps;
+      inf.dl_utilization = Math.min(0.95, (inf.rx_bps * 8 / 1e6) / Math.max(1, inf.ewma_dl_capacity_mbps));
+    }
+
+    for (var t = 0; t < state.torrents.length; t++) {
+      var tor = state.torrents[t];
+      if (tor.paused || tor.state === "checking_files" || tor.state === "stalled" || tor.state === "downloading_metadata") continue;
+      if (!anyHealthy) {
+        tor.dl_rate = 0;
+        tor.ul_rate = 0;
+        continue;
+      }
+      if (tor.state === "downloading") {
+        var factor = 1 + 0.12 * Math.sin(phase + t * 0.7);
+        var baseDl = tor.id === "t05" ? 3900000 : (tor.id === "t02" || tor.id === "t04" ? 2900000 : (tor.id === "t12" || tor.id === "t15" ? 1950000 : 980000));
+        tor.dl_rate = Math.round(baseDl * factor);
+        tor.ul_rate = Math.round(tor.dl_rate * 0.02);
+        if (tor.total_bytes > 0 && tor.progress < 1) {
+          tor.verified_bytes = Math.min(tor.total_bytes, tor.verified_bytes + tor.dl_rate);
+          tor.progress = tor.verified_bytes / tor.total_bytes;
+          tor.eta_sec = tor.dl_rate > 0 ? Math.round((tor.total_bytes - tor.verified_bytes) / tor.dl_rate) : -1;
+          if (tor.progress >= 1) {
+            tor.progress = 1;
+            tor.state = "seeding";
+            tor.dl_rate = 0;
+            tor.eta_sec = -1;
+          }
+        }
+      } else if (tor.state === "seeding") {
+        tor.ul_rate = Math.round(Math.max(18000, tor.ul_rate * (0.96 + 0.08 * Math.random())));
+      }
+    }
+    applySnapshot(buildDemoSnapshot());
+  }
+
+  function buildDemoSnapshot() {
+    var totalDl = 0;
+    var totalUl = 0;
+    var activePeers = 0;
+    var activeTorrents = 0;
+    var verified = 0;
+    var totalRx = 0;
+    var totalTx = 0;
+    var anyWanUp = false;
+
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var inf = state.interfaces[i];
+      totalRx += inf.total_rx_bytes || 0;
+      totalTx += inf.total_tx_bytes || 0;
+      if (inf.enabled && inf.state !== "DOWN") anyWanUp = true;
+    }
+    for (var t = 0; t < state.torrents.length; t++) {
+      var tor = state.torrents[t];
+      totalDl += Number(tor.dl_rate) || 0;
+      totalUl += Number(tor.ul_rate) || 0;
+      activePeers += Number(tor.active_peers) || 0;
+      verified += Number(tor.verified_bytes) || 0;
+      if (!tor.paused) activeTorrents++;
+    }
+
+    return {
+      sequence: state.demoSeq,
+      status: {
+        platform: "linux",
+        capabilities: {
+          pbr_supported: true,
+          antileak_supported: true,
+          fwmark_supported: true,
+          mptcp_supported: true,
+          has_elevation: false
+        },
+        active_torrents: activeTorrents,
+        total_torrents: state.torrents.length,
+        active_peers: activePeers,
+        dl_rate: totalDl,
+        ul_rate: totalUl,
+        verified_bytes: verified,
+        total_rx_bytes: totalRx,
+        total_tx_bytes: totalTx,
+        all_wans_down_paused: !anyWanUp,
+        mptcp: state.mptcp,
+        general: state.general
+      },
+      interfaces: state.interfaces,
+      torrents: state.torrents,
+      alerts: state.demoAlerts,
+      mptcp: state.mptcp
+    };
+  }
+
+  function buildDemoDetails(tid) {
+    var sum = null;
+    for (var i = 0; i < state.torrents.length; i++) {
+      if (state.torrents[i].id === tid || state.torrents[i].infohash === tid) {
+        sum = state.torrents[i];
+        break;
+      }
+    }
+    if (!sum) sum = state.torrents[0] || {};
+    var peers = [];
+    var pbw = sum.peers_by_wan || {};
+    var wKeys = Object.keys(pbw);
+    for (var w = 0; w < wKeys.length; w++) {
+      var wk = wKeys[w];
+      var cnt = Number(pbw[wk]) || 0;
+      for (var p = 0; p < cnt; p++) {
+        peers.push({
+          remote_endpoint: "198.51." + (100 + w) + "." + (10 + p) + ":51413",
+          local_endpoint: "10.0." + w + ".2:" + (41000 + p),
+          wan_ifname: wk,
+          client: p % 2 === 0 ? "libtorrent 2.1" : "qBittorrent 5.0",
+          proto: p % 3 === 0 ? "utp" : "tcp",
+          flags: "I D",
+          dl_rate: sum.dl_rate ? Math.round(sum.dl_rate / Math.max(1, sum.active_peers)) : 0,
+          ul_rate: sum.ul_rate ? Math.round(sum.ul_rate / Math.max(1, sum.active_peers)) : 0,
+          progress: Math.min(1, sum.progress + 0.15)
+        });
+      }
+    }
+    return {
+      summary: sum,
+      trackers: [
+        { url: "https://tracker.linux.org:443/announce", tier: 0, status: "working", peers: Math.max(12, sum.active_peers * 4), next_announce_sec: 420, message: "ok" },
+        { url: "udp://tracker.opentrackr.org:1337/announce", tier: 1, status: "working", peers: Math.max(8, sum.active_peers * 3), next_announce_sec: 195, message: "ok" }
+      ],
+      peers: peers,
+      files: [
+        { index: 0, path: sum.name || "payload.iso", size_bytes: sum.total_bytes || 1048576, progress: sum.progress || 0, priority: 1 },
+        { index: 1, path: "SHA256SUMS", size_bytes: 4096, progress: 1.0, priority: 4 }
+      ]
+    };
+  }
+
+  function handleDemoApi(path, method, body) {
+    if (path === "/api/v1/status") return buildDemoSnapshot().status;
+    if (path === "/api/v1/interfaces") return { interfaces: state.interfaces };
+    if (path === "/api/v1/torrents" && method === "GET") return { torrents: state.torrents };
+    if (path === "/api/v1/torrents" && method === "POST") {
+      var id = "demo-" + Date.now();
+      var nm = body && body.magnet ? "demo-magnet-transfer.iso" : (state.selectedFileName || "uploaded.iso");
+      var newT = {
+        id: id, infohash: id, name: nm, state: "downloading", save_dir: (body && body.save_dir) || state.general.save_dir,
+        progress: 0.02, total_bytes: 1073741824, verified_bytes: 21474836, dl_rate: 1250000, ul_rate: 42000,
+        active_peers: 4, peers_by_wan: { enp3s0: 2, usb0: 1, wwan0: 1 }, eta_sec: 840, paused: false, hash_fail_count: 0
+      };
+      state.torrents.unshift(newT);
+      return { id: id, infohash: id, name: nm, save_dir: newT.save_dir, already_existed: false };
+    }
+    if (path === "/api/v1/torrents/bulk" && method === "POST") {
+      var act = body && body.action;
+      var ids = body && body.all ? state.torrents.map(function(t) { return t.id; }) : ((body && body.ids) || []);
+      var affected = 0;
+      for (var i = state.torrents.length - 1; i >= 0; i--) {
+        if (ids.indexOf(state.torrents[i].id) === -1) continue;
+        affected++;
+        if (act === "pause") {
+          state.torrents[i].paused = true;
+          state.torrents[i].state = "paused";
+          state.torrents[i].dl_rate = 0;
+          state.torrents[i].ul_rate = 0;
+        } else if (act === "resume") {
+          state.torrents[i].paused = false;
+          state.torrents[i].state = state.torrents[i].progress >= 1 ? "seeding" : "downloading";
+        } else if (act === "remove") {
+          state.torrents.splice(i, 1);
+        }
+      }
+      return { ok: true, affected: affected, errors: [] };
+    }
+    if (path.indexOf("/api/v1/torrents/") === 0) {
+      var rest = path.slice("/api/v1/torrents/".length).split("/");
+      var tid = decodeURIComponent(rest[0]);
+      var sub = rest[1] || "";
+      if (sub === "details") return buildDemoDetails(tid);
+      if (sub === "files") return { ok: true, id: tid, updated: 1 };
+      for (var k = 0; k < state.torrents.length; k++) {
+        if (state.torrents[k].id !== tid && state.torrents[k].infohash !== tid) continue;
+        if (sub === "pause") {
+          state.torrents[k].paused = true;
+          state.torrents[k].state = "paused";
+          state.torrents[k].dl_rate = 0;
+          state.torrents[k].ul_rate = 0;
+        } else if (sub === "resume") {
+          state.torrents[k].paused = false;
+          state.torrents[k].state = state.torrents[k].progress >= 1 ? "seeding" : "downloading";
+        } else if (sub === "remove") {
+          state.torrents.splice(k, 1);
+        }
+        break;
+      }
+      return { ok: true, id: tid };
+    }
+    if (path.indexOf("/api/v1/interfaces/") === 0) {
+      var iRest = path.slice("/api/v1/interfaces/".length).split("/");
+      var iName = decodeURIComponent(iRest[0]);
+      var iAct = iRest[1] || "";
+      var target = findInterfaceByName(iName);
+      if (!target) throw new Error("Interface not found");
+      if (iAct === "disable") {
+        target.enabled = false;
+        target.state = "DISABLED_BY_USER";
+        target.rx_bps = 0;
+        target.tx_bps = 0;
+      } else if (iAct === "enable") {
+        target.enabled = true;
+        target.state = target.ifname === "wlan0" ? "DEGRADED" : "UP_HEALTHY";
+      } else if (iAct === "config" && body) {
+        target.metered = Boolean(body.metered);
+        target.is_metered = target.metered;
+        target.metered_cap_mb = Number(body.metered_cap_mb) || 0;
+        target.metered_limit_bytes = target.metered_cap_mb * 1048576;
+        target.cost_weight = Number(body.cost_weight) || 1.0;
+        target.max_peers = Number(body.max_peers != null ? body.max_peers : 64);
+        target.target_peers = Number(body.target_peers != null ? body.target_peers : 16);
+        target.outbound_only = Boolean(body.outbound_only);
+      }
+      return target;
+    }
+    if (path.indexOf("/api/v1/alerts") === 0) return { alerts: state.demoAlerts };
+    if (path === "/api/v1/diagnostics") return state.demoDiagnostics;
+    if (path === "/api/v1/mptcp") {
+      if (method === "POST" && body) {
+        state.mptcp.enabled = Boolean(body.enabled);
+        state.mptcp.tunnel_active = Boolean(body.enabled && body.vps_host);
+        state.mptcp.vps_host = body.vps_host || "";
+        state.mptcp.vps_port = Number(body.vps_port) || 0;
+        state.mptcp.path_manager = body.path_manager || "kernel";
+      }
+      return state.mptcp;
+    }
+    if (path === "/api/v1/settings") {
+      if (method === "POST" && body) {
+        var bKeys = Object.keys(body);
+        for (var bk = 0; bk < bKeys.length; bk++) {
+          state.general[bKeys[bk]] = body[bKeys[bk]];
+        }
+      }
+      return state.general;
+    }
+    return {};
+  }
+
+  function enterDemoMode() {
+    if (state.demoMode) return;
+    state.demoMode = true;
+    state.modeEpoch++;
+    state.tabSettingsDirty = false;
+    state.modSettingsDirty = false;
+    state.mptcpDirty = false;
+    state.sessionToggledWans = Object.create(null);
+    state.lastActiveIfaceSig = "";
+    if (state.ws) {
+      var oldWs = state.ws;
+      state.ws = null;
+      oldWs.onopen = null;
+      oldWs.onmessage = null;
+      oldWs.onerror = null;
+      oldWs.onclose = null;
+      try { oldWs.close(); } catch (_e) {}
+    }
+    if (state.wsTimer) { clearTimeout(state.wsTimer); state.wsTimer = null; }
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+
+    var offBanner = $("offline-banner");
+    if (offBanner) offBanner.classList.add("hidden");
+    var demoBanner = $("demo-banner");
+    if (demoBanner) demoBanner.classList.remove("hidden");
+    var demoBtn = $("btn-demo-toggle");
+    if (demoBtn) {
+      demoBtn.setAttribute("aria-pressed", "true");
+      demoBtn.classList.add("btn-active-toggle");
+    }
+    var badge = $("ws-badge");
+    if (badge) badge.className = "pill pill-warn";
+
+    seedDemoData();
+    applySnapshot(buildDemoSnapshot());
+    state.demoTimer = setInterval(stepDemoTick, 1000);
+  }
+
+  function exitDemoMode() {
+    if (!state.demoMode) return;
+    state.demoMode = false;
+    state.modeEpoch++;
+    state.tabSettingsDirty = false;
+    state.modSettingsDirty = false;
+    state.mptcpDirty = false;
+    state.sessionToggledWans = Object.create(null);
+    state.lastActiveIfaceSig = "";
+    if (state.demoTimer) {
+      clearInterval(state.demoTimer);
+      state.demoTimer = null;
+    }
+    var demoBanner = $("demo-banner");
+    if (demoBanner) demoBanner.classList.add("hidden");
+    var demoBtn = $("btn-demo-toggle");
+    if (demoBtn) {
+      demoBtn.setAttribute("aria-pressed", "false");
+      demoBtn.classList.remove("btn-active-toggle");
+    }
+    state.wanStackHistory = [];
+    state.ifaceHistory = Object.create(null);
+    state.torrentHistory = Object.create(null);
+    state.globalHistory = [];
+    state.railNodes = Object.create(null);
+    state.matrixRefs = Object.create(null);
+    state.sessionToggledWans = Object.create(null);
+    state.lastActiveIfaceSig = "";
+    state.inspectorId = "";
+    if ($("torrent-inspector")) $("torrent-inspector").classList.add("hidden");
+    fetchAllCore();
+    connectWs();
+  }
+
+  // ============================================================================
+  // Event Binding & Boot
+  // ============================================================================
+
+  function bindEvents() {
+    $("btn-theme-toggle").addEventListener("click", function() {
+      var cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "dark" ? "light" : "dark");
+    });
+    $("btn-refresh-now").addEventListener("click", function() {
+      state.tabSettingsDirty = false;
+      state.modSettingsDirty = false;
+      state.mptcpDirty = false;
+      fetchAllCore();
+    });
+
+    $("btn-demo-toggle").addEventListener("click", function() {
+      if (state.demoMode) exitDemoMode();
+      else enterDemoMode();
+    });
+    $("btn-exit-demo").addEventListener("click", exitDemoMode);
+    $("btn-offline-demo").addEventListener("click", enterDemoMode);
+
+    $("tab-btn-torrents").addEventListener("click", function() { switchTab("torrents"); });
+    $("tab-btn-wans").addEventListener("click", function() { switchTab("wans"); });
+    $("tab-btn-settings").addEventListener("click", function() { switchTab("settings"); });
+    $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
+    $("tab-btn-diag").addEventListener("click", function() { switchTab("diagnostics"); });
+
+    var toggleInactiveBtn = $("btn-toggle-inactive-wans");
+    if (toggleInactiveBtn) {
+      toggleInactiveBtn.addEventListener("click", function() {
+        state.showInactiveWans = !state.showInactiveWans;
+        syncActiveInterfaceViews();
+      });
+    }
+
+    $("mc-mode-dl").addEventListener("click", function() {
+      state.mcChartMode = "dl";
+      $("mc-mode-dl").classList.add("active");
+      $("mc-mode-ul").classList.remove("active");
+      updateStackedCharts();
+    });
+    $("mc-mode-ul").addEventListener("click", function() {
+      state.mcChartMode = "ul";
+      $("mc-mode-ul").classList.add("active");
+      $("mc-mode-dl").classList.remove("active");
+      updateStackedCharts();
+    });
+    $("wans-mode-dl").addEventListener("click", function() {
+      state.wansChartMode = "dl";
+      $("wans-mode-dl").classList.add("active");
+      $("wans-mode-ul").classList.remove("active");
+      updateStackedCharts();
+    });
+    $("wans-mode-ul").addEventListener("click", function() {
+      state.wansChartMode = "ul";
+      $("wans-mode-ul").classList.add("active");
+      $("wans-mode-dl").classList.remove("active");
+      updateStackedCharts();
+    });
+
+    bindChartHover("mc-hover-overlay", "mc-chart-svg", 64, 604, 60, function(i) { state.mcHoverIdx = i; });
+    bindChartHover("wans-hover-overlay", "wans-chart-svg", 68, 878, 120, function(i) { state.wansHoverIdx = i; });
+
+    $("btn-open-new-modal").addEventListener("click", openAddModal);
+    $("btn-close-new-modal").addEventListener("click", closeAddModal);
+    $("btn-cancel-new-modal").addEventListener("click", closeAddModal);
+    $("btn-add-torrent").addEventListener("click", submitAddTorrent);
+    $("add-torrent-form").addEventListener("submit", function(ev) {
+      ev.preventDefault();
+      submitAddTorrent();
+    });
+    $("btn-clear-file").addEventListener("click", clearSelectedFile);
+    $("file-picker").addEventListener("change", function(ev) {
+      var files = ev.target && ev.target.files;
+      handleSelectedFile(files && files[0]);
+    });
+    var dz = $("drop-zone");
+    if (dz) {
+      dz.addEventListener("dragover", function(ev) { ev.preventDefault(); dz.classList.add("drag-over"); });
+      dz.addEventListener("dragleave", function() { dz.classList.remove("drag-over"); });
+      dz.addEventListener("drop", function(ev) {
+        ev.preventDefault();
+        dz.classList.remove("drag-over");
+        var files = ev && ev.dataTransfer && ev.dataTransfer.files;
+        handleSelectedFile(files && files[0]);
+      });
+    }
+
+    $("btn-bulk-resume").addEventListener("click", function() { runBulkAction("resume", false, false); });
+    $("btn-bulk-pause").addEventListener("click", function() { runBulkAction("pause", false, false); });
+    $("btn-bulk-remove").addEventListener("click", function() { openConfirmRemove(Object.keys(state.selectedIds)); });
+    $("btn-resume-all").addEventListener("click", function() { runBulkAction("resume", true, false); });
+    $("btn-pause-all").addEventListener("click", function() { runBulkAction("pause", true, false); });
+
+    $("btn-close-confirm-modal").addEventListener("click", closeConfirmRemove);
+    $("btn-cancel-remove").addEventListener("click", closeConfirmRemove);
+    $("btn-confirm-remove").addEventListener("click", confirmPendingRemove);
+
+    $("btn-open-settings-modal").addEventListener("click", openSettingsModal);
+    $("btn-dl-cap-pill").addEventListener("click", openSettingsModal);
+    $("btn-ul-cap-pill").addEventListener("click", openSettingsModal);
+    $("btn-close-settings-modal").addEventListener("click", closeSettingsModal);
+    $("btn-cancel-settings-modal").addEventListener("click", closeSettingsModal);
+    $("btn-save-modal-settings").addEventListener("click", function() { saveGeneralSettingsFrom("mod", true); });
+    $("btn-save-tab-settings").addEventListener("click", function() { saveGeneralSettingsFrom("tab", false); });
+
+    $("filter-query").addEventListener("input", function(ev) {
+      state.filterQuery = ev.target.value || "";
+      renderTorrents(state.torrents);
+    });
+    $("chk-select-all").addEventListener("change", function(ev) {
+      var chk = Boolean(ev.target.checked);
+      var view = getFilteredSortedTorrents();
+      for (var i = 0; i < view.length; i++) {
+        var tid = view[i].id || view[i].infohash || "";
+        if (!tid) continue;
+        if (chk) state.selectedIds[tid] = true;
+        else delete state.selectedIds[tid];
+      }
+      updateSelectionSummary();
+      renderTorrents(state.torrents);
+    });
+
+    var fltBtns = document.querySelectorAll(".filter-btn");
+    for (var f = 0; f < fltBtns.length; f++) {
+      (function(btn) {
+        btn.addEventListener("click", function() {
+          state.filterStatus = btn.getAttribute("data-filter") || "all";
+          for (var j = 0; j < fltBtns.length; j++) {
+            fltBtns[j].classList.toggle("active", fltBtns[j] === btn);
+          }
+          renderTorrents(state.torrents);
+        });
+      })(fltBtns[f]);
+    }
+
+    var sortThs = document.querySelectorAll("th.sortable");
+    for (var s = 0; s < sortThs.length; s++) {
+      (function(th) {
+        th.addEventListener("click", function() {
+          var key = th.getAttribute("data-sort") || "name";
+          if (state.sortKey === key) state.sortAsc = !state.sortAsc;
+          else {
+            state.sortKey = key;
+            state.sortAsc = true;
+          }
+          renderTorrents(state.torrents);
+        });
+      })(sortThs[s]);
+    }
+
+    var inspBtns = document.querySelectorAll(".insp-tab-btn");
+    for (var ib = 0; ib < inspBtns.length; ib++) {
+      (function(btn) {
+        btn.addEventListener("click", function() {
+          switchInspectorTab(btn.getAttribute("data-insp") || "general");
+        });
+      })(inspBtns[ib]);
+    }
+    $("btn-insp-refresh").addEventListener("click", refreshInspector);
+    $("btn-insp-close").addEventListener("click", closeInspector);
+
+    var markDirty = function(formEl, key) {
+      if (!formEl) return;
+      var setDirty = function() { state[key] = true; };
+      formEl.addEventListener("input", setDirty);
+      formEl.addEventListener("change", setDirty);
+    };
+    markDirty($("panel-settings-form"), "tabSettingsDirty");
+    markDirty($("modal-settings-form"), "modSettingsDirty");
+    markDirty($("mptcp-form"), "mptcpDirty");
+
+    $("btn-save-mptcp").addEventListener("click", async function() {
+      var btn = $("btn-save-mptcp");
+      var epoch = state.modeEpoch;
+      var wasDemo = state.demoMode;
+      btn.disabled = true;
+      try {
+        var payload = {
+          enabled: Boolean($("mptcp-enabled").checked),
+          vps_host: $("mptcp-vps-host").value.trim(),
+          vps_port: Number($("mptcp-vps-port").value) || 0,
+          path_manager: $("mptcp-path-mgr").value || "kernel"
+        };
+        var res = await apiJson("/api/v1/mptcp", "POST", payload);
+        if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+        state.mptcpDirty = false;
+        renderMptcp(res);
+        toast("MPTCP settings saved", "success");
+      } catch (err) {
+        if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+        toast("MPTCP save failed: " + err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("alert-sev-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
+    $("alert-iface-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
+    $("btn-refresh-alerts").addEventListener("click", refreshAlerts);
+    $("btn-refresh-diag").addEventListener("click", refreshDiagnostics);
+
+    document.addEventListener("keydown", function(ev) {
+      if (ev.key === "Escape") {
+        if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
+        else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
+        else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();
+        else if (state.inspectorId) closeInspector();
+      } else if (ev.key === "/") {
+        var active = typeof document !== "undefined" ? document.activeElement : null;
+        var tag = active && active.tagName ? active.tagName.toUpperCase() : "";
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          ev.preventDefault();
+          var fq = $("filter-query");
+          if (fq && typeof fq.focus === "function") fq.focus();
+        }
+      }
+    });
+  }
+
+  function boot() {
+    initTheme();
+    bindEvents();
+    var wantDemo = false;
+    if (typeof location !== "undefined" && typeof URLSearchParams !== "undefined") {
+      try {
+        var params = new URLSearchParams(location.search || "");
+        if (params.get("demo") === "1") wantDemo = true;
+      } catch (_e) {}
+    }
+    if (wantDemo || (typeof location !== "undefined" && location.protocol === "file:")) {
+      enterDemoMode();
+      return;
+    }
+    fetchAllCore();
+    connectWs();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();

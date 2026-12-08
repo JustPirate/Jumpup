@@ -1,0 +1,1377 @@
+#!/usr/bin/env node
+/**
+ * Automated Headless Brave (CDP) + Live UiServer Browser Verification for JumpUp.
+ * Uses ONLY Node.js v26+ stdlib (fetch, WebSocket, node:child_process, node:fs, etc.).
+ *
+ * Usage:
+ *   node tests/ui/verify_dashboard_browser.mjs [options]
+ *
+ * Options:
+ *   --screenshot-dir <dir>   Directory to write Light/Dark 1440x900 PNG screenshots
+ *   --harness <path>         Path to jumpup_ui_browser_harness executable
+ *   --brave <path>           Path to Brave browser executable (default: /opt/brave-bin/brave)
+ *   --url <http://host:port> Use an already-running UiServer URL instead of spawning harness
+ *   --run-spa-check          Also run tests/e2e_full/lib/spa_e2e_check.mjs against harness
+ *   --verbose                Print detailed step logs
+ *   -h, --help               Show usage
+ */
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+
+function usage() {
+  process.stdout.write(
+    [
+      "Usage: node tests/ui/verify_dashboard_browser.mjs [options]",
+      "",
+      "Options:",
+      "  --screenshot-dir <dir>   Output directory for Light/Dark PNG screenshots",
+      "  --harness <path>         Path to jumpup_ui_browser_harness binary",
+      "  --brave <path>           Path to Brave binary (default: /opt/brave-bin/brave)",
+      "  --url <http://host:port> Existing UiServer URL (skips spawning harness)",
+      "  --run-spa-check          Also execute tests/e2e_full/lib/spa_e2e_check.mjs",
+      "  --verbose                Enable verbose step logging",
+      "  -h, --help               Show usage",
+      "",
+    ].join("\n")
+  );
+}
+
+function parseArgs(argv) {
+  const opts = {
+    screenshotDir: "",
+    harness: "",
+    brave: "/opt/brave-bin/brave",
+    url: "",
+    runSpaCheck: false,
+    verbose: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--screenshot-dir" && i + 1 < argv.length) {
+      opts.screenshotDir = argv[++i];
+    } else if (a === "--harness" && i + 1 < argv.length) {
+      opts.harness = argv[++i];
+    } else if (a === "--brave" && i + 1 < argv.length) {
+      opts.brave = argv[++i];
+    } else if (a === "--url" && i + 1 < argv.length) {
+      opts.url = argv[++i].replace(/\/+$/, "");
+    } else if (a === "--run-spa-check") {
+      opts.runSpaCheck = true;
+    } else if (a === "--verbose") {
+      opts.verbose = true;
+    } else if (a === "-h" || a === "--help") {
+      usage();
+      process.exit(0);
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${a}`);
+    }
+  }
+  return opts;
+}
+
+function resolveHarnessPath(explicit) {
+  if (explicit) {
+    if (!fs.existsSync(explicit)) {
+      throw new Error(`Harness binary not found at ${explicit}`);
+    }
+    return explicit;
+  }
+  const candidates = [
+    path.resolve("build/tests/unit/jumpup_ui_browser_harness"),
+    path.resolve("build/jumpup_ui_browser_harness"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new Error(
+    `Could not locate jumpup_ui_browser_harness (tried: ${candidates.join(", ")}). Build with: cmake --build build --target jumpup_ui_browser_harness`
+  );
+}
+
+function assert(cond, msg) {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${msg}`);
+  }
+}
+
+async function sleep(ms) {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitFor(fn, timeoutMs = 8000, intervalMs = 80, label = "condition") {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const val = await fn();
+      if (val) return val;
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(intervalMs);
+  }
+  if (lastErr) {
+    throw new Error(`Timed out waiting for ${label}: ${lastErr.message}`);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+class CdpClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.ws = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      const onOpen = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (ev) => {
+        cleanup();
+        reject(new Error(`CDP WebSocket error: ${ev.message || "connect failed"}`));
+      };
+      const cleanup = () => {
+        this.ws.removeEventListener("open", onOpen);
+        this.ws.removeEventListener("error", onError);
+      };
+      this.ws.addEventListener("open", onOpen);
+      this.ws.addEventListener("error", onError);
+    });
+
+    this.ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id !== undefined) {
+        const entry = this.pending.get(msg.id);
+        if (entry) {
+          this.pending.delete(msg.id);
+          if (msg.error) {
+            entry.reject(new Error(`CDP ${entry.method} error: ${msg.error.message}`));
+          } else {
+            entry.resolve(msg.result || {});
+          }
+        }
+      } else if (msg.method) {
+        const list = this.listeners.get(msg.method);
+        if (list) {
+          for (const fn of list) fn(msg.params || {});
+        }
+      }
+    });
+  }
+
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(fn);
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expression) {
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      const desc =
+        res.exceptionDetails.exception?.description ||
+        res.exceptionDetails.text ||
+        "evaluation exception";
+      throw new Error(`JS evaluation error: ${desc}`);
+    }
+    return res.result ? res.result.value : undefined;
+  }
+
+  async close() {
+    if (this.ws && this.ws.readyState <= 1) {
+      this.ws.close();
+    }
+  }
+}
+
+async function startHarness(harnessPath, log) {
+  const child = spawn(harnessPath, [], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdoutBuf = "";
+  let stderrBuf = "";
+  let url = "";
+
+  child.stderr.on("data", (d) => {
+    stderrBuf += d.toString();
+  });
+
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Harness did not print URL within 8s. stderr: ${stderrBuf}`));
+    }, 8000);
+    child.on("exit", (code) => {
+      if (!url) {
+        clearTimeout(timer);
+        reject(new Error(`Harness exited early (${code}). stderr: ${stderrBuf}`));
+      }
+    });
+    child.stdout.on("data", (d) => {
+      stdoutBuf += d.toString();
+      const m = stdoutBuf.match(/URL=(http:\/\/[^\s]+)/);
+      if (m && !url) {
+        url = m[1];
+        clearTimeout(timer);
+        resolve(url);
+      }
+    });
+  });
+
+  const resolvedUrl = await ready;
+  log(`Harness started at ${resolvedUrl}`);
+  return { child, url: resolvedUrl };
+}
+
+async function startBrave(bravePath, userDataDir, log) {
+  if (!fs.existsSync(bravePath)) {
+    throw new Error(`Brave binary not found at ${bravePath}`);
+  }
+  const child = spawn(
+    bravePath,
+    [
+      "--headless",
+      "--remote-debugging-port=0",
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--no-first-run",
+      "--no-default-browser-check",
+      `--user-data-dir=${userDataDir}`,
+      "--window-size=1440,900",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] }
+  );
+
+  let stderrBuf = "";
+  let cdpPort = 0;
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Brave CDP did not listen within 10s. stderr: ${stderrBuf}`));
+    }, 10000);
+    child.on("exit", (code) => {
+      if (!cdpPort) {
+        clearTimeout(timer);
+        reject(new Error(`Brave exited early (${code}). stderr: ${stderrBuf}`));
+      }
+    });
+    child.stderr.on("data", (d) => {
+      stderrBuf += d.toString();
+      const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+      if (m && !cdpPort) {
+        cdpPort = Number.parseInt(m[1], 10);
+        clearTimeout(timer);
+        resolve(cdpPort);
+      }
+    });
+  });
+
+  const port = await ready;
+  const targetsRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+  const targets = await targetsRes.json();
+  const pageTarget = targets.find((t) => t.type === "page") || targets[0];
+  assert(pageTarget && pageTarget.webSocketDebuggerUrl, "No CDP page target found");
+  log(`Brave CDP listening on port ${port}`);
+  return { child, port, pageWsUrl: pageTarget.webSocketDebuggerUrl };
+}
+
+async function stopChild(child, closeStdin = false) {
+  if (!child || child.exitCode !== null) return;
+  if (closeStdin && child.stdin && !child.stdin.destroyed) {
+    try {
+      child.stdin.end();
+    } catch {
+      // ignore
+    }
+  } else {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
+  await Promise.race([
+    new Promise((resolve) => child.once("exit", resolve)),
+    sleep(1500),
+  ]);
+  if (child.exitCode === null) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function setViewport(cdp, width, height) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await sleep(120);
+}
+
+async function capturePng(cdp, outPath) {
+  await cdp.eval(`(() => {
+    for (const el of document.querySelectorAll(".toast-stack, .toast-box, #toast-box")) {
+      el.innerHTML = "";
+    }
+  })()`);
+  await sleep(60);
+  const { data } = await cdp.send("Page.captureScreenshot", {
+    format: "png",
+    fromSurface: true,
+  });
+  fs.writeFileSync(outPath, Buffer.from(data, "base64"));
+}
+
+async function clickBySelector(cdp, selector) {
+  const ok = await cdp.eval(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`);
+  assert(ok, `Element not found to click: ${selector}`);
+}
+
+async function setTheme(cdp, theme) {
+  const current = await cdp.eval(
+    `document.documentElement.getAttribute("data-theme") || ""`
+  );
+  if (current === theme) return;
+  const toggled = await cdp.eval(`(() => {
+    const btns = [...document.querySelectorAll("button, [role='button']")];
+    const btn = btns.find(b => {
+      const sig = (b.id + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
+      return sig.includes("theme") || sig.includes("dark") || sig.includes("light");
+    });
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  assert(toggled, "Could not locate theme toggle button");
+  await waitFor(
+    async () =>
+      (await cdp.eval(`document.documentElement.getAttribute("data-theme")`)) === theme,
+    3000,
+    50,
+    `data-theme=${theme}`
+  );
+  const stored = await cdp.eval(`localStorage.getItem("jumpup_theme")`);
+  assert(stored === theme, `localStorage jumpup_theme expected '${theme}', got '${stored}'`);
+}
+
+async function selectNavTab(cdp, labelPattern) {
+  const clicked = await cdp.eval(`(() => {
+    const re = new RegExp(${JSON.stringify(labelPattern)}, "i");
+    const btns = [...document.querySelectorAll("header button, nav button, [role='tab'], .nav-btn, .tab-btn")];
+    const target = btns.find(b => re.test((b.textContent || "") + " " + (b.getAttribute("aria-label") || "") + " " + (b.dataset.tab || "") + " " + (b.dataset.panel || "")));
+    if (!target) return false;
+    target.click();
+    return true;
+  })()`);
+  assert(clicked, `Could not find nav tab matching /${labelPattern}/i`);
+  await sleep(120);
+}
+
+async function checkLayoutGeometry(cdp, width, height, themeName) {
+  await setViewport(cdp, width, height);
+  await setTheme(cdp, themeName);
+  await selectNavTab(cdp, "mission|transfers");
+
+  const report = await cdp.eval(`(() => {
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const rectsOverlap = (a, b) => {
+      const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      return x > 2 && y > 2;
+    };
+
+    const docOverflow = document.documentElement.scrollWidth > window.innerWidth;
+    const header = document.querySelector("header");
+    const headerRect = header ? header.getBoundingClientRect() : null;
+
+    const navBtns = [...document.querySelectorAll("header button, nav button, [role='tab']")]
+      .filter(isVisible)
+      .map(el => ({ text: el.textContent.trim().slice(0, 30), rect: el.getBoundingClientRect().toJSON() }));
+
+    const overlaps = [];
+    for (let i = 0; i < navBtns.length; i++) {
+      for (let j = i + 1; j < navBtns.length; j++) {
+        if (rectsOverlap(navBtns[i].rect, navBtns[j].rect)) {
+          overlaps.push(navBtns[i].text + " <-> " + navBtns[j].text);
+        }
+      }
+      if (navBtns[i].rect.right > window.innerWidth + 1) {
+        overlaps.push("clipped-right:" + navBtns[i].text);
+      }
+    }
+
+    const panel = document.getElementById("panel-torrents");
+    const svgs = panel ? [...panel.querySelectorAll("svg")].filter(isVisible) : [];
+    const largeSvgs = svgs.filter(s => {
+      const r = s.getBoundingClientRect();
+      return r.width >= 180 && r.height >= 90;
+    }).map(s => s.getBoundingClientRect().toJSON());
+
+    const wanControls = [...document.querySelectorAll("[data-iface][data-action]")]
+      .filter(isVisible)
+      .map(el => ({
+        iface: el.getAttribute("data-iface"),
+        action: el.getAttribute("data-action"),
+        rect: el.getBoundingClientRect().toJSON(),
+      }));
+
+    for (let i = 0; i < wanControls.length; i++) {
+      if (wanControls[i].rect.right > window.innerWidth + 1) {
+        overlaps.push("wan-clipped-right:" + wanControls[i].iface);
+      }
+      for (let j = i + 1; j < wanControls.length; j++) {
+        if (rectsOverlap(wanControls[i].rect, wanControls[j].rect)) {
+          overlaps.push("wan-overlap:" + wanControls[i].iface + "<->" + wanControls[j].iface);
+        }
+      }
+    }
+
+    const kpiIds = ["kpi-dl-rate", "kpi-ul-rate", "kpi-torrents", "kpi-peers", "kpi-verified", "kpi-mptcp"];
+    const missingKpis = kpiIds.filter(id => !isVisible(document.getElementById(id)));
+    const truncatedKpis = ["kpi-dl-rate", "kpi-ul-rate"].filter(id => {
+      const el = document.getElementById(id);
+      return el && el.scrollWidth > el.clientWidth + 1;
+    });
+
+    return {
+      innerWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      docOverflow,
+      headerVisible: isVisible(header),
+      headerHeight: headerRect ? headerRect.height : 0,
+      largeSvgCount: largeSvgs.length,
+      wanControlCount: wanControls.length,
+      missingKpis,
+      truncatedKpis,
+      overlaps,
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+    };
+  })()`);
+
+  assert(
+    !report.docOverflow,
+    `[${width}x${height} ${themeName}] Horizontal overflow detected: scrollWidth=${report.scrollWidth} > innerWidth=${report.innerWidth}`
+  );
+  assert(report.headerVisible, `[${width}x${height} ${themeName}] Command header not visible`);
+  assert(
+    report.truncatedKpis.length === 0,
+    `[${width}x${height} ${themeName}] Truncated KPI readouts (scrollWidth > clientWidth + 1): ${report.truncatedKpis.join(", ")}`
+  );
+  assert(
+    report.largeSvgCount >= 2,
+    `[${width}x${height} ${themeName}] Expected >= 2 large telemetry SVGs (throughput chart + traffic flow), found ${report.largeSvgCount}`
+  );
+  assert(
+    report.wanControlCount >= 3,
+    `[${width}x${height} ${themeName}] Expected >= 3 visible active WAN rail controls, found ${report.wanControlCount}`
+  );
+  assert(
+    report.missingKpis.length === 0,
+    `[${width}x${height} ${themeName}] Missing/invisible HUD KPIs: ${report.missingKpis.join(", ")}`
+  );
+  assert(
+    report.overlaps.length === 0,
+    `[${width}x${height} ${themeName}] Control overlaps/clipping: ${report.overlaps.join("; ")}`
+  );
+
+  // Verify modals fit cleanly at 1024x768 as well
+  if (width === 1024) {
+    await clickBySelector(cdp, "#btn-open-new-modal");
+    await sleep(100);
+    const modalFit = await cdp.eval(`(() => {
+      const m = document.getElementById("add-torrent-modal");
+      if (!m) return { ok: false, reason: "missing" };
+      const box = m.querySelector(".modal-card, .modal, .modal-dialog, form") || m;
+      const r = box.getBoundingClientRect();
+      return {
+        ok: r.width > 0 && r.height > 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+        rect: r.toJSON(),
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      };
+    })()`);
+    assert(
+      modalFit.ok,
+      `[${width}x${height} ${themeName}] #add-torrent-modal clipped or invisible: ${JSON.stringify(modalFit)}`
+    );
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await sleep(80);
+  }
+
+  // Verify #panel-wans .wan-matrix-row column non-overlap and badge containment
+  await selectNavTab(cdp, "wan");
+  await sleep(120);
+  const wanReport = await cdp.eval(`(() => {
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const panel = document.getElementById("panel-wans");
+    if (!isVisible(panel)) return { ok: false, reason: "panel-wans not visible", issues: ["panel-wans hidden"] };
+    const docOverflow = document.documentElement.scrollWidth > window.innerWidth;
+    const rows = [...panel.querySelectorAll(".wan-matrix-row")].filter(isVisible);
+    const issues = [];
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const cells = [...rows[rIdx].children].filter(isVisible);
+      for (let cIdx = 0; cIdx < cells.length; cIdx++) {
+        const c1 = cells[cIdx].getBoundingClientRect();
+        if (cIdx + 1 < cells.length) {
+          const c2 = cells[cIdx + 1].getBoundingClientRect();
+          if (c1.right > c2.left + 1) {
+            issues.push("row" + rIdx + ":col" + cIdx + "->" + (cIdx + 1) + " overlap (" + c1.right.toFixed(1) + ">" + c2.left.toFixed(1) + ")");
+          }
+        }
+        const badges = [...cells[cIdx].querySelectorAll(".badge, .pill")].filter(isVisible);
+        for (const b of badges) {
+          const br = b.getBoundingClientRect();
+          if (br.right > c1.right + 1) {
+            issues.push("row" + rIdx + ":col" + cIdx + " badge overflow (" + br.right.toFixed(1) + ">" + c1.right.toFixed(1) + ")");
+          }
+        }
+      }
+    }
+    return { ok: !docOverflow && rows.length >= 2 && issues.length === 0, docOverflow, rowCount: rows.length, issues };
+  })()`);
+  assert(
+    !wanReport.docOverflow,
+    `[${width}x${height} ${themeName}] #panel-wans horizontal overflow`
+  );
+  assert(
+    wanReport.ok,
+    `[${width}x${height} ${themeName}] #panel-wans .wan-matrix-row geometry failure: ${JSON.stringify(wanReport)}`
+  );
+  await selectNavTab(cdp, "mission|transfers");
+
+  return report;
+}
+
+async function runSpaE2eScript(baseUrl, log) {
+  const scriptPath = path.resolve("tests/e2e_full/lib/spa_e2e_check.mjs");
+  const args = [
+    scriptPath,
+    "--url",
+    baseUrl,
+    "--check-ws",
+    "--test-controls",
+    "--iface",
+    "enp3s0",
+    "--torrent-magnet",
+    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=spa-check.iso",
+  ];
+  log(`Running: node ${args.join(" ")}`);
+  await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stderr.on("data", (d) => (err += d.toString()));
+    child.on("exit", (code) => {
+      if (code === 0) {
+        log(`spa_e2e_check passed: ${out.trim()}`);
+        resolve();
+      } else {
+        reject(new Error(`spa_e2e_check exited ${code}: ${err || out}`));
+      }
+    });
+  });
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const log = (...args) => {
+    if (opts.verbose) process.stderr.write(`[verify_dashboard_browser] ${args.join(" ")}\n`);
+  };
+
+  let ownedTempDir = "";
+  let screenshotDir = opts.screenshotDir;
+  if (!screenshotDir) {
+    ownedTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "jumpup-ui-shots-"));
+    screenshotDir = ownedTempDir;
+  } else {
+    fs.mkdirSync(screenshotDir, { recursive: true });
+  }
+
+  const braveProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), "jumpup-brave-prof-"));
+  let harnessProc = null;
+  let braveProc = null;
+  let cdp = null;
+
+  try {
+    let baseUrl = opts.url;
+    if (!baseUrl) {
+      const harnessPath = resolveHarnessPath(opts.harness);
+      const started = await startHarness(harnessPath, log);
+      harnessProc = started.child;
+      baseUrl = started.url;
+    }
+
+    const brave = await startBrave(opts.brave, braveProfileDir, log);
+    braveProc = brave.child;
+
+    cdp = new CdpClient(brave.pageWsUrl);
+    await cdp.connect();
+
+    const pageErrors = [];
+    const consoleErrors = [];
+
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Log.enable");
+    await cdp.send("DOM.enable");
+
+    cdp.on("Runtime.exceptionThrown", (params) => {
+      const txt =
+        params.exceptionDetails?.exception?.description ||
+        params.exceptionDetails?.text ||
+        JSON.stringify(params);
+      pageErrors.push(txt);
+    });
+    cdp.on("Runtime.consoleAPICalled", (params) => {
+      if (params.type === "error") {
+        const msg = (params.args || [])
+          .map((a) => a.value ?? a.description ?? "")
+          .join(" ");
+        consoleErrors.push(msg);
+      }
+    });
+    cdp.on("Log.entryAdded", (params) => {
+      const e = params.entry || {};
+      if (e.level === "error" && e.source !== "network") {
+        consoleErrors.push(`${e.source}: ${e.text}`);
+      }
+    });
+
+    await setViewport(cdp, 1440, 900);
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+
+    // 1. Wait for live WS telemetry & DOM hydration
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const dl = document.getElementById("kpi-dl-rate");
+          const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
+          const wanBtns = document.querySelectorAll("[data-iface][data-action]");
+          return dl && dl.textContent.trim() !== "" && dl.textContent.trim() !== "—" && rows.length >= 6 && wanBtns.length >= 4;
+        })()`),
+      8000,
+      100,
+      "initial live dashboard hydration"
+    );
+    log("Daemon mode initial hydration verified");
+
+    // Verify live WS updates progress rx total or sequence
+    const rxBefore = await cdp.eval(
+      `document.getElementById("kpi-rx-total")?.textContent?.trim() || ""`
+    );
+    await waitFor(
+      async () => {
+        const rxNow = await cdp.eval(
+          `document.getElementById("kpi-rx-total")?.textContent?.trim() || ""`
+        );
+        return rxNow !== "" && rxNow !== rxBefore;
+      },
+      4000,
+      150,
+      "live WS telemetry tick update"
+    );
+    log("Live WebSocket telemetry updates verified");
+
+    // 2. Capture Desktop (1440x900) Dark & Light Mission Control screenshots
+    await setTheme(cdp, "dark");
+    await sleep(250);
+    await capturePng(cdp, path.join(screenshotDir, "mission-control-dark.png"));
+
+    await setTheme(cdp, "light");
+    await sleep(250);
+    await capturePng(cdp, path.join(screenshotDir, "mission-control-light.png"));
+    await setTheme(cdp, "dark");
+
+    // 3. Add Magnet modal
+    await clickBySelector(cdp, "#btn-open-new-modal");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("add-torrent-modal");
+          return m && getComputedStyle(m).display !== "none" && !m.hidden;
+        })()`),
+      3000,
+      50,
+      "add-torrent-modal open"
+    );
+    const magnetUri =
+      "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98&dn=browser-test-distro.iso";
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("magnet-input");
+      inp.value = ${JSON.stringify(magnetUri)};
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      inp.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await clickBySelector(cdp, "#btn-add-torrent");
+    await waitFor(
+      async () =>
+        await cdp.eval(
+          `document.getElementById("panel-torrents").textContent.includes("browser-test-distro.iso")`
+        ),
+      5000,
+      80,
+      "added magnet torrent visible in list"
+    );
+    log("Add Magnet modal verified");
+
+    // 4. Search (#filter-query)
+    await cdp.eval(`(() => {
+      const q = document.getElementById("filter-query");
+      q.value = "ubuntu";
+      q.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await sleep(120);
+    const searchOk = await cdp.eval(`(() => {
+      const txt = document.getElementById("panel-torrents").textContent;
+      return txt.includes("ubuntu-26.04-desktop-amd64.iso") && !txt.includes("archlinux-2026.12.01-x86_64.iso");
+    })()`);
+    assert(searchOk, "Search filter #filter-query did not filter torrent rows");
+    await cdp.eval(`(() => {
+      const q = document.getElementById("filter-query");
+      q.value = "";
+      q.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await sleep(100);
+
+    // 5. Status filters & WAN filter chips & Sorting
+    for (const statusLabel of ["Paused", "Checking", "Hash fail", "Seeding", "Downloading", "All"]) {
+      const clicked = await cdp.eval(`(() => {
+        const re = new RegExp(${JSON.stringify(statusLabel)}, "i");
+        const btns = [...document.querySelectorAll("#panel-torrents button")];
+        const b = btns.find(el => re.test(el.textContent || "") && (el.dataset.status !== undefined || el.dataset.filter !== undefined || el.closest(".filter-bar, .status-pills, .filter-strip, [role='tablist']")));
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      assert(clicked, `Status filter '${statusLabel}' not found`);
+      await sleep(80);
+    }
+
+    const wanChipClicked = await cdp.eval(`(() => {
+      const btns = [...document.querySelectorAll("#panel-torrents button")];
+      const wlanChip = btns.find(b => (b.dataset.wan === "wlan0") || (/^wlan0\\b/i.test(b.textContent.trim()) && !b.dataset.action));
+      if (!wlanChip) return false;
+      wlanChip.click();
+      return true;
+    })()`);
+    assert(wanChipClicked, "WAN filter chip for wlan0 not found");
+    await sleep(100);
+    const wanFilteredOk = await cdp.eval(`(() => {
+      const txt = document.getElementById("panel-torrents").textContent;
+      return txt.includes("archlinux-2026.12.01-x86_64.iso") && !txt.includes("Fedora-Workstation-Live-x86_64-43.iso");
+    })()`);
+    assert(wanFilteredOk, "WAN filter chip wlan0 did not filter torrents by peers_by_wan");
+    await cdp.eval(`(() => {
+      const btns = [...document.querySelectorAll("#panel-torrents button")];
+      const allChip = btns.find(b => (b.dataset.wan === "ALL") || /all wans/i.test(b.textContent));
+      if (allChip) allChip.click();
+    })()`);
+    await sleep(100);
+
+    // Click sortable header (Name)
+    await cdp.eval(`(() => {
+      const th = [...document.querySelectorAll("#panel-torrents th, #panel-torrents [data-sort]")].find(el => /name/i.test(el.textContent || el.dataset.sort || ""));
+      if (th) th.click();
+    })()`);
+    await sleep(80);
+
+    // 6. Row selection + Bulk / Remove added test torrent via #confirm-remove-modal
+    const removedViaModal = await cdp.eval(`(() => {
+      const rows = [...document.querySelectorAll("#panel-torrents tr, #panel-torrents [data-torrent-id]")];
+      const targetRow = rows.find(r => r.textContent.includes("browser-test-distro.iso"));
+      if (!targetRow) return false;
+      const cb = targetRow.querySelector("input[type='checkbox']");
+      if (cb && !cb.checked) cb.click();
+      const remBtn = [...targetRow.querySelectorAll("button")].find(b => /remove/i.test(b.textContent + " " + (b.getAttribute("aria-label") || "")));
+      if (remBtn) { remBtn.click(); return true; }
+      const bulkRem = [...document.querySelectorAll("#panel-torrents button")].find(b => /remove selected/i.test(b.textContent));
+      if (bulkRem) { bulkRem.click(); return true; }
+      return false;
+    })()`);
+    assert(removedViaModal, "Could not trigger remove action on browser-test-distro.iso");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("confirm-remove-modal");
+          return m && getComputedStyle(m).display !== "none" && !m.hidden;
+        })()`),
+      3000,
+      50,
+      "confirm-remove-modal open"
+    );
+    await cdp.eval(`(() => {
+      const m = document.getElementById("confirm-remove-modal");
+      const btn = [...m.querySelectorAll("button")].find(b => /remove|confirm/i.test(b.textContent));
+      if (btn) btn.click();
+    })()`);
+    await waitFor(
+      async () =>
+        !(await cdp.eval(
+          `document.getElementById("panel-torrents").textContent.includes("browser-test-distro.iso")`
+        )),
+      4000,
+      80,
+      "removed magnet torrent disappears"
+    );
+    log("Search, filters, sorting, and remove modal verified");
+
+    // 7. Per-Torrent Inspector (#torrent-inspector) + screenshots
+    const rowClicked = await cdp.eval(`(() => {
+      const rows = [...document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]")];
+      const arch = rows.find(r => r.textContent.includes("archlinux-2026.12.01-x86_64.iso"));
+      if (!arch) return false;
+      arch.click();
+      return true;
+    })()`);
+    assert(rowClicked, "Could not click archlinux torrent row to open inspector");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const insp = document.getElementById("torrent-inspector");
+          return insp && getComputedStyle(insp).display !== "none" && !insp.hidden && insp.textContent.includes("a1b2c3d4");
+        })()`),
+      4000,
+      60,
+      "torrent-inspector open with General details"
+    );
+
+    await setTheme(cdp, "dark");
+    await cdp.eval(`document.getElementById("torrent-inspector")?.scrollIntoView({ block: "center", behavior: "instant" })`);
+    await sleep(150);
+    await capturePng(cdp, path.join(screenshotDir, "inspector-dark.png"));
+    await setTheme(cdp, "light");
+    await cdp.eval(`document.getElementById("torrent-inspector")?.scrollIntoView({ block: "center", behavior: "instant" })`);
+    await sleep(150);
+    await capturePng(cdp, path.join(screenshotDir, "inspector-light.png"));
+    await setTheme(cdp, "dark");
+
+    for (const tabLabel of ["WAN peers", "Speed", "Trackers", "Peers", "Content"]) {
+      const switched = await cdp.eval(`(() => {
+        const insp = document.getElementById("torrent-inspector");
+        const btns = [...insp.querySelectorAll("button")];
+        const b = btns.find(el => new RegExp(${JSON.stringify(tabLabel)}, "i").test(el.textContent || ""));
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      assert(switched, `Inspector tab '${tabLabel}' not found`);
+      await sleep(120);
+      if (tabLabel === "WAN peers") {
+        const hasNote = await cdp.eval(`document.getElementById("torrent-inspector").textContent.includes("enp3s0")`);
+        assert(hasNote, "Inspector WAN peers tab missing enp3s0");
+      } else if (tabLabel === "Speed") {
+        const hasSvg = await cdp.eval(`(() => {
+          const s = document.getElementById("torrent-inspector").querySelector("svg");
+          if (!s) return false;
+          const r = s.getBoundingClientRect();
+          return r.width > 100 && r.height > 40;
+        })()`);
+        assert(hasSvg, "Inspector Speed tab missing rendered SVG chart");
+      } else if (tabLabel === "Trackers") {
+        const ok = await cdp.eval(`document.getElementById("torrent-inspector").textContent.includes("archlinux.org")`);
+        assert(ok, "Inspector Trackers tab missing tracker URL");
+      } else if (tabLabel === "Peers") {
+        const ok = await cdp.eval(`document.getElementById("torrent-inspector").textContent.includes("198.51.100.24")`);
+        assert(ok, "Inspector Peers tab missing peer IP");
+      } else if (tabLabel === "Content") {
+        const changed = await cdp.eval(`(() => {
+          const sel = document.getElementById("torrent-inspector").querySelector("select");
+          if (!sel) return false;
+          sel.value = "7";
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          return true;
+        })()`);
+        assert(changed, "Inspector Content tab missing priority <select>");
+        await waitFor(async () => {
+          const detRes = await fetch(`${baseUrl}/api/v1/torrents/arch-2026-x86_64/details`);
+          const det = await detRes.json();
+          return det.files && det.files[0] && det.files[0].priority === 7;
+        }, 4000, 80, "file priority POST persistence");
+      }
+    }
+    log("Per-torrent inspector (all 6 tabs + file priority POST) verified");
+
+    // 8. WAN Interfaces view (#panel-wans) + screenshots
+    await selectNavTab(cdp, "wan");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const p = document.getElementById("panel-wans");
+          return p && getComputedStyle(p).display !== "none" && !p.hidden && p.textContent.includes("enp3s0");
+        })()`),
+      3000,
+      60,
+      "panel-wans visible"
+    );
+
+    await setTheme(cdp, "dark");
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    await sleep(200);
+    await capturePng(cdp, path.join(screenshotDir, "wans-dark.png"));
+    await setTheme(cdp, "light");
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    await sleep(200);
+    await capturePng(cdp, path.join(screenshotDir, "wans-light.png"));
+    await setTheme(cdp, "dark");
+
+    // Verify inactive/unused port (wwan0) is hidden by default and revealed via Show inactive toggle
+    const inactiveCheck = await cdp.eval(`(() => {
+      const rail = document.getElementById("wan-rail-list");
+      const grid = document.getElementById("interfaces-grid");
+      const btn = document.getElementById("btn-toggle-inactive-wans");
+      const hiddenInRail = !rail || !rail.querySelector("[data-iface='wwan0']");
+      const hiddenInGrid = !grid || !grid.querySelector("[data-iface='wwan0']");
+      if (btn) btn.click();
+      const shownAfterClick = Boolean(grid && grid.querySelector("[data-iface='wwan0']"));
+      if (btn) btn.click();
+      const hiddenAgain = !grid || !grid.querySelector("[data-iface='wwan0']");
+      return { hiddenInRail, hiddenInGrid, shownAfterClick, hiddenAgain };
+    })()`);
+    assert(
+      inactiveCheck.hiddenInRail &&
+        inactiveCheck.hiddenInGrid &&
+        inactiveCheck.shownAfterClick &&
+        inactiveCheck.hiddenAgain,
+      `Inactive port hiding/toggle check failed: ${JSON.stringify(inactiveCheck)}`
+    );
+
+    // Toggle Disable then Enable on wlan0
+    await cdp.eval(`(() => {
+      const p = document.getElementById("panel-wans");
+      const btn = p.querySelector("button[data-iface='wlan0'][data-action='disable']");
+      if (btn) btn.click();
+    })()`);
+    await waitFor(async () => {
+      const r = await (await fetch(`${baseUrl}/api/v1/interfaces/wlan0`)).json();
+      return r.enabled === false;
+    }, 4000, 80, "wlan0 disabled via panel-wans");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const p = document.getElementById("panel-wans");
+          const btn = p.querySelector("button[data-iface='wlan0'][data-action='enable']");
+          return Boolean(btn && !btn.disabled);
+        })()`),
+      4000,
+      40,
+      "wlan0 enable button ready"
+    );
+
+    await cdp.eval(`(() => {
+      const p = document.getElementById("panel-wans");
+      const btn = p.querySelector("button[data-iface='wlan0'][data-action='enable']");
+      if (btn) btn.click();
+    })()`);
+    await waitFor(async () => {
+      const r = await (await fetch(`${baseUrl}/api/v1/interfaces/wlan0`)).json();
+      return r.enabled === true;
+    }, 4000, 80, "wlan0 re-enabled via panel-wans");
+
+    // Expand Addressing/Traffic/Policy for enp0s20f0u2 and Save policy
+    const policyExpanded = await cdp.eval(`(() => {
+      const p = document.getElementById("panel-wans");
+      const item = p.querySelector("[data-iface='enp0s20f0u2']");
+      if (!item) return false;
+      const expandBtn = item.querySelector("button[aria-expanded]");
+      if (!expandBtn) return false;
+      if (expandBtn.getAttribute("aria-expanded") !== "true") expandBtn.click();
+      return true;
+    })()`);
+    assert(policyExpanded, "Could not locate expand trigger for enp0s20f0u2");
+    await sleep(150);
+    const hasBlockLatency = await cdp.eval(
+      `document.getElementById("panel-wans").textContent.toLowerCase().includes("block latency") && document.getElementById("panel-wans").textContent.includes("74")`
+    );
+    assert(hasBlockLatency, "WAN detail drawer missing block latency metric");
+    const savedBtnClicked = await cdp.eval(`(() => {
+      const p = document.getElementById("panel-wans");
+      const container = p.querySelector("[data-iface='enp0s20f0u2']");
+      if (!container) return false;
+      const costInp = [...container.querySelectorAll("input")].find(i => /cost/i.test(i.name + " " + i.id + " " + (i.dataset.field || "") + " " + (i.closest(".field, label")?.textContent || "")));
+      if (!costInp) return false;
+      costInp.value = "2.5";
+      costInp.dispatchEvent(new Event("input", { bubbles: true }));
+      costInp.dispatchEvent(new Event("change", { bubbles: true }));
+      const saveBtn = [...container.querySelectorAll("button")].find(b => /save policy/i.test(b.textContent));
+      if (!saveBtn) return false;
+      saveBtn.click();
+      return true;
+    })()`);
+    assert(savedBtnClicked, "Could not locate policy inputs / Save policy button in panel-wans");
+    await waitFor(async () => {
+      const r = await (await fetch(`${baseUrl}/api/v1/interfaces/enp0s20f0u2`)).json();
+      return Math.abs(r.cost_weight - 2.5) < 0.01;
+    }, 4000, 80, "WAN Save policy POST persistence");
+    log("WAN Interfaces view (toggle + detail drawer + Save policy) verified");
+
+    // 9. Settings & MPTCP (#panel-settings & #settings-modal)
+    await selectNavTab(cdp, "settings|mptcp");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const p = document.getElementById("panel-settings");
+          return p && getComputedStyle(p).display !== "none" && !p.hidden;
+        })()`),
+      3000,
+      60,
+      "panel-settings visible"
+    );
+    // Verify unsaved #mptcp-enabled checkbox state is preserved across live WS ticks (>1200ms)
+    const mptcpDirtyState = await cdp.eval(`(() => {
+      const cb = document.getElementById("mptcp-enabled");
+      if (!cb) return null;
+      const before = cb.checked;
+      cb.click();
+      return { before, expected: !before };
+    })()`);
+    assert(mptcpDirtyState !== null, "Could not find #mptcp-enabled checkbox");
+    await sleep(1300);
+    const mptcpAfterTick = await cdp.eval(`document.getElementById("mptcp-enabled")?.checked`);
+    assert(
+      mptcpAfterTick === mptcpDirtyState.expected,
+      `Unsaved #mptcp-enabled checkbox was clobbered across WS ticks (expected ${mptcpDirtyState.expected}, got ${mptcpAfterTick})`
+    );
+    // Restore #mptcp-enabled before explicit MPTCP host save
+    await cdp.eval(`(() => {
+      const cb = document.getElementById("mptcp-enabled");
+      if (cb && cb.checked !== ${JSON.stringify(mptcpDirtyState.before)}) cb.click();
+    })()`);
+
+    const settingsSaved = await cdp.eval(`(() => {
+      const p = document.getElementById("panel-settings");
+      const maxConn = p.querySelector("#tab-max-conn") || [...p.querySelectorAll("input")].find(i => /max[-_]conn(?!.*item)/i.test(i.name + " " + i.id + " " + (i.closest(".field, label")?.textContent || "")));
+      if (!maxConn) return false;
+      maxConn.value = "310";
+      maxConn.dispatchEvent(new Event("input", { bubbles: true }));
+      maxConn.dispatchEvent(new Event("change", { bubbles: true }));
+      const saveBt = p.querySelector("#btn-save-tab-settings") || [...p.querySelectorAll("button")].find(b => /save settings/i.test(b.textContent));
+      if (!saveBt) return false;
+      saveBt.click();
+      return true;
+    })()`);
+    assert(settingsSaved, "Could not find Save button in #panel-settings");
+    await waitFor(async () => {
+      const r = await (await fetch(`${baseUrl}/api/v1/settings`)).json();
+      return r.max_connections === 310;
+    }, 4000, 80, "POST /api/v1/settings persistence");
+
+    const mptcpSaved = await cdp.eval(`(() => {
+      const p = document.getElementById("panel-settings");
+      const hostInp = p.querySelector("#mptcp-vps-host") || [...p.querySelectorAll("input")].find(i => /vps[-_ ]?host/i.test(i.name + " " + i.id + " " + (i.closest(".field, label")?.textContent || "")));
+      if (!hostInp) return false;
+      hostInp.value = "198.51.100.55";
+      hostInp.dispatchEvent(new Event("input", { bubbles: true }));
+      hostInp.dispatchEvent(new Event("change", { bubbles: true }));
+      const mptcpSave = p.querySelector("#btn-save-mptcp") || [...p.querySelectorAll("button")].find(b => /save mptcp/i.test(b.textContent));
+      if (!mptcpSave) return false;
+      mptcpSave.click();
+      return true;
+    })()`);
+    assert(mptcpSaved, "Could not find MPTCP save button in #panel-settings");
+    await waitFor(async () => {
+      const r = await (await fetch(`${baseUrl}/api/v1/mptcp`)).json();
+      return r.vps_host === "198.51.100.55";
+    }, 4000, 80, "POST /api/v1/mptcp persistence");
+
+    // Also verify #settings-modal opens and closes via Escape
+    await clickBySelector(cdp, "#btn-open-settings-modal");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("settings-modal");
+          return m && getComputedStyle(m).display !== "none" && !m.hidden;
+        })()`),
+      3000,
+      50,
+      "settings-modal open"
+    );
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("settings-modal");
+          return !m || getComputedStyle(m).display === "none" || m.hidden;
+        })()`),
+      3000,
+      50,
+      "settings-modal closed via Escape"
+    );
+    log("Settings & MPTCP verified");
+
+    // 10. Log view (#panel-alerts)
+    await selectNavTab(cdp, "log|alerts");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const p = document.getElementById("panel-alerts");
+          return p && getComputedStyle(p).display !== "none" && !p.hidden && p.textContent.includes("ANTILEAK_DROP");
+        })()`),
+      3000,
+      60,
+      "panel-alerts visible with alerts"
+    );
+    await cdp.eval(`(() => {
+      const p = document.getElementById("panel-alerts");
+      const selects = [...p.querySelectorAll("select")];
+      if (selects[0]) {
+        selects[0].value = "CRITICAL";
+        selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    })()`);
+    await sleep(100);
+    await cdp.eval(`(() => {
+      const p = document.getElementById("panel-alerts");
+      const selects = [...p.querySelectorAll("select")];
+      if (selects[0]) {
+        selects[0].value = "ALL";
+        selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    })()`);
+    log("Log view verified");
+
+    // 11. Diagnostics view (#panel-diagnostics)
+    await selectNavTab(cdp, "diagnostics");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const p = document.getElementById("panel-diagnostics");
+          return p && getComputedStyle(p).display !== "none" && !p.hidden;
+        })()`),
+      3000,
+      60,
+      "panel-diagnostics visible"
+    );
+    await cdp.eval(`(() => {
+      const p = document.getElementById("panel-diagnostics");
+      const btn = [...p.querySelectorAll("button")].find(b => /collect|snapshot|refresh/i.test(b.textContent));
+      if (btn) btn.click();
+    })()`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const txt = document.getElementById("panel-diagnostics").textContent;
+          return txt.includes("2.1.3.0") && txt.includes("nftables-mock") && txt.includes("198.51.100.250");
+        })()`),
+      4000,
+      80,
+      "diagnostics snapshot rendered"
+    );
+    log("Diagnostics view verified");
+
+    // 12. Layout Geometry & Zero-Clipping checks at 1440x900 and 1024x768 in Dark & Light
+    for (const [w, h] of [[1440, 900], [1024, 768]]) {
+      for (const theme of ["dark", "light"]) {
+        const rep = await checkLayoutGeometry(cdp, w, h, theme);
+        log(`Layout check OK at ${w}x${h} (${theme}): svgs=${rep.largeSvgCount}, wans=${rep.wanControlCount}`);
+      }
+    }
+    await setViewport(cdp, 1440, 900);
+    await setTheme(cdp, "dark");
+
+    // 13. Simulated / Demo Mode verification (toggle + ?demo=1)
+    const demoToggled = await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll("header button")].find(b => /demo data|demo/i.test(b.textContent + " " + b.id));
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    assert(demoToggled, "Could not locate Demo data toggle button");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const b = document.getElementById("demo-banner");
+          const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
+          const wans = document.querySelectorAll("[data-iface][data-action]");
+          return b && getComputedStyle(b).display !== "none" && !b.hidden && rows.length >= 16 && wans.length >= 5;
+        })()`),
+      4000,
+      80,
+      "demo mode activated (5 WANs, 16 torrents)"
+    );
+    const demoRx0 = await cdp.eval(`document.getElementById("kpi-rx-total")?.textContent?.trim() || ""`);
+    await waitFor(
+      async () => {
+        const demoRx1 = await cdp.eval(`document.getElementById("kpi-rx-total")?.textContent?.trim() || ""`);
+        return demoRx1 !== "" && demoRx1 !== demoRx0;
+      },
+      3500,
+      150,
+      "demo mode live 1s tick update"
+    );
+
+    // Regression check: #offline-banner must stay .hidden while #demo-banner is visible
+    const demoOfflineState = await cdp.eval(`(() => {
+      const demo = document.getElementById("demo-banner");
+      const off = document.getElementById("offline-banner");
+      return {
+        demoVisible: Boolean(demo && !demo.classList.contains("hidden") && getComputedStyle(demo).display !== "none"),
+        offlineHidden: Boolean(!off || off.classList.contains("hidden") || getComputedStyle(off).display === "none"),
+      };
+    })()`);
+    assert(
+      demoOfflineState.demoVisible && demoOfflineState.offlineHidden,
+      `Demo/offline banner mutual exclusion failed: ${JSON.stringify(demoOfflineState)}`
+    );
+
+    // Regression check: unsaved #tab-enable-utp and #mptcp-enabled persist across 1200ms demo ticks
+    await selectNavTab(cdp, "settings|mptcp");
+    await sleep(100);
+    const demoDirty = await cdp.eval(`(() => {
+      const utp = document.getElementById("tab-enable-utp");
+      const mptcp = document.getElementById("mptcp-enabled");
+      if (!utp || !mptcp) return null;
+      const expUtp = !utp.checked;
+      const expMptcp = !mptcp.checked;
+      utp.click();
+      mptcp.click();
+      return { expUtp, expMptcp };
+    })()`);
+    assert(demoDirty !== null, "Could not locate #tab-enable-utp or #mptcp-enabled in Demo Mode");
+    await sleep(1300);
+    const demoDirtyAfter = await cdp.eval(`(() => ({
+      utp: document.getElementById("tab-enable-utp")?.checked,
+      mptcp: document.getElementById("mptcp-enabled")?.checked,
+    }))()`);
+    assert(
+      demoDirtyAfter.utp === demoDirty.expUtp && demoDirtyAfter.mptcp === demoDirty.expMptcp,
+      `Demo mode dirty-form preservation failed across 1.3s tick: expected=${JSON.stringify(demoDirty)}, actual=${JSON.stringify(demoDirtyAfter)}`
+    );
+    await selectNavTab(cdp, "mission|transfers");
+
+    await cdp.eval(`(() => {
+      const b = document.getElementById("demo-banner");
+      const exitBtn = [...b.querySelectorAll("button")].find(el => /exit/i.test(el.textContent));
+      if (exitBtn) exitBtn.click();
+    })()`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const b = document.getElementById("demo-banner");
+          return !b || getComputedStyle(b).display === "none" || b.hidden;
+        })()`),
+      3000,
+      80,
+      "exit demo mode"
+    );
+
+    // Also verify ?demo=1 URL boot + mutual exclusion across async fetch/demo transition
+    await cdp.send("Page.navigate", { url: `${baseUrl}/?demo=1` });
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const b = document.getElementById("demo-banner");
+          const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
+          return b && getComputedStyle(b).display !== "none" && !b.hidden && rows.length >= 16;
+        })()`),
+      5000,
+      80,
+      "?demo=1 URL boot"
+    );
+    await sleep(1200);
+    const urlDemoOffline = await cdp.eval(`(() => {
+      const demo = document.getElementById("demo-banner");
+      const off = document.getElementById("offline-banner");
+      return {
+        demoVisible: Boolean(demo && !demo.classList.contains("hidden") && getComputedStyle(demo).display !== "none"),
+        offlineHidden: Boolean(!off || off.classList.contains("hidden") || getComputedStyle(off).display === "none"),
+      };
+    })()`);
+    assert(
+      urlDemoOffline.demoVisible && urlDemoOffline.offlineHidden,
+      `?demo=1 demo/offline banner mutual exclusion failed: ${JSON.stringify(urlDemoOffline)}`
+    );
+    log("Simulated / Demo Mode verified");
+
+    assert(
+      consoleErrors.length === 0,
+      `Browser console errors observed: ${consoleErrors.join(" | ")}`
+    );
+    assert(
+      pageErrors.length === 0,
+      `Uncaught page exceptions observed: ${pageErrors.join(" | ")}`
+    );
+
+    if (opts.runSpaCheck) {
+      await runSpaE2eScript(baseUrl, log);
+    }
+
+    process.stdout.write(
+      JSON.stringify({
+        ok: true,
+        url: baseUrl,
+        screenshot_dir: screenshotDir,
+        screenshots: [
+          "mission-control-dark.png",
+          "mission-control-light.png",
+          "inspector-dark.png",
+          "inspector-light.png",
+          "wans-dark.png",
+          "wans-light.png",
+        ],
+        console_errors: 0,
+        page_errors: 0,
+        spa_e2e_check: opts.runSpaCheck ? "passed" : "not-run (pass --run-spa-check)",
+      }) + "\n"
+    );
+  } finally {
+    if (cdp) {
+      await cdp.close();
+    }
+    await stopChild(braveProc, false);
+    await stopChild(harnessProc, true);
+    fs.rmSync(braveProfileDir, { recursive: true, force: true });
+    if (ownedTempDir) {
+      // Preserve temp dir only if caller didn't pass --screenshot-dir? Clean up auto-temp dir.
+      fs.rmSync(ownedTempDir, { recursive: true, force: true });
+    }
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(`[verify_dashboard_browser:error] ${err && err.stack ? err.stack : String(err)}\n`);
+  process.exit(1);
+});

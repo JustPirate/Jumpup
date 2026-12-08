@@ -1,3 +1,6 @@
+// GENERATED FILE — DO NOT EDIT DIRECTLY.
+// Source: src/ui/assets/{index.html,dashboard.css,dashboard.js}
+// Sync command: python3 tools/sync_dashboard_assets.py
 #pragma once
 
 #include <array>
@@ -10,482 +13,2044 @@ namespace jumpup::ui {
 namespace detail {
 
 inline constexpr std::array<std::string_view, 16> kDashboardHtmlChunks = {
-    // Chunk 0: Document head & CSS theme variables + core layout
+    // Chunk 0 (13483 bytes)
     R"JUMPUP_HTML(<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JumpUp Multi-WAN BitTorrent Control Center</title>
+<title>JumpUp — Multi-WAN Mission Control</title>
 <style>
-:root {
-  --bg: #0b111e;
-  --bg-elev: #121a2b;
-  --bg-card: #162033;
-  --bg-input: #0e1626;
-  --bg-hover: #1c2942;
-  --bg-selected: rgba(56, 189, 248, 0.14);
-  --border: #25334d;
-  --text: #e6edf7;
-  --text-muted: #8fa3bf;
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --green: #34d399;
-  --green-soft: rgba(52, 211, 153, 0.15);
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.16);
-  --red: #f43f5e;
-  --red-soft: rgba(244, 63, 94, 0.16);
-  --violet: #a78bfa;
-  --violet-soft: rgba(167, 139, 250, 0.16);
-  --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  --radius: 10px;
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #17191C;
+  --bg-surface: #202327;
+  --bg-well: #141619;
+  --bg-hover: #2A2E32;
+  --bg-selected: #34332D;
+  --border: #34383B;
+  --border-strong: #484D50;
+  --text-primary: #E8E6E1;
+  --text-secondary: #A6AAA9;
+  --accent: #C5A46D;
+  --accent-ink: #17191C;
+  --accent-soft: rgba(197, 164, 109, 0.13);
+  --ok: #83B69A;
+  --ok-soft: rgba(131, 182, 154, 0.12);
+  --warn: #D1AD70;
+  --warn-soft: rgba(209, 173, 112, 0.13);
+  --err: #CF8580;
+  --err-soft: rgba(207, 133, 128, 0.13);
+  --violet: #A99AC8;
+  --violet-soft: rgba(169, 154, 200, 0.13);
+  --scrim: rgba(16, 18, 21, 0.68);
+  --shadow-overlay: 0 12px 32px rgba(12, 13, 15, 0.45);
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
+
 html[data-theme="light"] {
-  --bg: #f1f5f9;
-  --bg-elev: #ffffff;
-  --bg-card: #ffffff;
-  --bg-input: #f8fafc;
-  --bg-hover: #f1f5f9;
-  --bg-selected: rgba(2, 132, 199, 0.10);
-  --border: #cbd5e1;
-  --text: #0f172a;
-  --text-muted: #475569;
-  --accent: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.12);
-  --green: #059669;
-  --green-soft: rgba(5, 150, 105, 0.12);
-  --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.14);
-  --red: #e11d48;
-  --red-soft: rgba(225, 29, 72, 0.12);
-  --violet: #7c3aed;
-  --violet-soft: rgba(124, 58, 237, 0.12);
-  --shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  color-scheme: light;
+  --bg-canvas: #F4F2ED;
+  --bg-surface: #FFFFFF;
+  --bg-well: #EAE7E0;
+  --bg-hover: #EAE8E2;
+  --bg-selected: #EEE9DC;
+  --border: #DCD9D1;
+  --border-strong: #C5C1B7;
+  --text-primary: #252723;
+  --text-secondary: #65675F;
+  --accent: #876B3D;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(135, 107, 61, 0.10);
+  --ok: #397653;
+  --ok-soft: rgba(57, 118, 83, 0.10);
+  --warn: #95651E;
+  --warn-soft: rgba(149, 101, 30, 0.10);
+  --err: #A3423D;
+  --err-soft: rgba(163, 66, 61, 0.10);
+  --violet: #705A99;
+  --violet-soft: rgba(112, 90, 153, 0.10);
+  --scrim: rgba(37, 39, 35, 0.42);
+  --shadow-overlay: 0 10px 28px rgba(37, 39, 35, 0.12);
 }
-* { box-sizing: border-box; }
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+html {
+  font-size: 16px;
+  scrollbar-color: var(--border-strong) var(--bg-well);
+  scrollbar-width: thin;
+}
+
 body {
   margin: 0;
   font-family: var(--font-sans);
-  background: var(--bg);
-  color: var(--text);
-  line-height: 1.4;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  caret-color: var(--accent);
   -webkit-font-smoothing: antialiased;
 }
-.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.hidden { display: none !important; }
-.container { max-width: 1520px; margin: 0 auto; padding: 14px 18px 40px; }
-.topbar {
-  background: var(--bg-elev);
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-well);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid var(--bg-well);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.muted-text {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.ico {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* Command Header & Integrated Telemetry HUD Strip */
+.cmd-bar {
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
   z-index: 40;
 }
-.topbar-inner {
-  max-width: 1520px;
+
+.cmd-bar-main {
+  max-width: 1580px;
   margin: 0 auto;
-  padding: 10px 18px;
+  padding: 10px 20px;
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
   flex-wrap: wrap;
+}
+
+.cmd-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.brand-mark {
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.brand-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.cap-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cmd-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 7px 11px;
+  border-radius: 4px 4px 0 0;
+  font-size: 0.81rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.tab-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.tab-btn.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+
+.nav-badge {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.7rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+}
+
+.cmd-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-box .ico {
+  position: absolute;
+  left: 9px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 220px;
+  padding: 5px 9px 5px 28px !important;
+  font-size: 0.8rem !important;
+}
+
+/* Flat Hairline-Divided Telemetry HUD Strip (Non-Card Instrument Bar) */
+.hud-strip {
+  max-width: 1580px;
+  margin: 0 auto;
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 1.35fr 1.35fr 0.85fr 0.95fr 0.9fr 1fr;
+  background: var(--bg-well);
+}
+
+.hud-cell {
+  padding: 7px 14px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hud-cell:last-child {
+  border-right: none;
+}
+
+.hud-lbl {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+}
+
+.hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hud-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.12rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.hud-val-dl {
+  color: var(--text-primary);
+}
+
+.hud-val-ul {
+  color: var(--text-primary);
+}
+
+.hud-meta {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Pills & Buttons */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.pill-btn {
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 3px 9px;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.pill-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.pill-live {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: transparent;
+}
+
+.pill-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: transparent;
+}
+
+.pill-err {
+  background: var(--err-soft);
+  color: var(--err);
+  border-color: transparent;
+}
+
+.pill-info {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.pill-violet {
+  background: var(--violet-soft);
+  color: var(--violet);
+  border-color: transparent;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.btn-danger {
+  background: transparent;
+  color: var(--err);
+  border-color: var(--border);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--err-soft);
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.btn-success {
+  background: transparent;
+  color: var(--ok);
+  border-color: var(--border);
+}
+
+.btn-success:hover:not(:disabled) {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.btn-active-toggle {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.btn-sm {
+  padding: 4px 9px;
+  font-size: 0.75rem;
+}
+
+/* Workspace & Banners */
+.workspace {
+  max-width: 1580px;
+  margin: 0 auto;
+  padding: 12px 18px 40px;
+}
+
+.banner {
+  margin-bottom: 12px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.83rem;
+  font-weight: 500;
+  flex-wrap: wrap;
+}
+
+.banner-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.banner-demo {
+  background: var(--bg-selected);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.banner-danger {
+  background: var(--err-soft);
+  border-color: var(--err);
+  color: var(--text-primary);
+}
+
+.banner-danger .pill-err {
+  background: var(--bg-canvas);
+  border-color: var(--err);
+}
+
+.banner-offline {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* Mission Control Grid */
+.mc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  gap: 14px;
+  align-items: start;
+}
+
+.mc-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Central Telemetry Stage (Open Canvas Band, Non-Card Focal Point) */
+.telemetry-stage {
+  display: grid;
+  grid-template-columns: 7fr 5fr;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 14px;
+}
+
+.stage-chart-pane,
+.stage-flow-pane {
+  padding: 6px 16px 6px 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-flow-pane {
+  padding: 6px 0 6px 16px;
+}
+
+.stage-chart-pane {
+  border-right: 1px solid var(--border);
+}
+
+.pane-hdr {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand-logo {
-  width: 34px; height: 34px; border-radius: 9px;
-  background: linear-gradient(135deg, var(--accent), var(--green));
-  display: flex; align-items: center; justify-content: center;
-  color: #06121e; font-weight: 800; flex-shrink: 0;
-}
-.brand h1 { margin: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: -0.01em; }
-.brand-sub { font-size: 0.76rem; color: var(--text-muted); }
-.topbar-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.cap-pills { display: flex; gap: 5px; flex-wrap: wrap; }
-.pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 9px; border-radius: 999px;
-  font-size: 0.72rem; font-weight: 600;
-  border: 1px solid var(--border); background: var(--bg-card); color: var(--text-muted);
-}
-.pill-btn { cursor: pointer; }
-.pill-btn:hover { border-color: var(--accent); color: var(--text); }
-.pill-live { background: var(--green-soft); color: var(--green); border-color: rgba(52,211,153,0.35); }
-.pill-warn { background: var(--amber-soft); color: var(--amber); border-color: rgba(245,158,11,0.35); }
-.pill-err { background: var(--red-soft); color: var(--red); border-color: rgba(244,63,94,0.35); }
-.pill-info { background: var(--accent-soft); color: var(--accent); border-color: rgba(56,189,248,0.35); }
-.pill-violet { background: var(--violet-soft); color: var(--violet); border-color: rgba(167,139,250,0.35); }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
-.banner {
-  margin-top: 12px; padding: 10px 14px; border-radius: var(--radius);
-  border: 1px solid; display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; font-size: 0.88rem; font-weight: 500;
-}
-.banner-danger { background: var(--red-soft); border-color: var(--red); color: var(--red); }
-)JUMPUP_HTML",
 
-    // Chunk 1: Remaining CSS styles (tabs, qBittorrent split workspace, inspector, modals, charts, toasts)
-    R"JUMPUP_HTML(.tabs {
-  display: flex; gap: 6px; margin: 12px 0; border-bottom: 1px solid var(--border); padding-bottom: 8px; flex-wrap: wrap;
+.pane-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.tab-btn {
-  background: transparent; color: var(--text-muted); border: 1px solid transparent;
-  padding: 6px 13px; border-radius: 8px; font-size: 0.86rem; font-weight: 600; cursor: pointer;
+
+.pane-hdr h2,
+.rail-hdr h2,
+.section-hdr h2 {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
-.tab-btn:hover { background: var(--bg-card); color: var(--text); }
-.tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(56,189,248,0.35); }
-.btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  padding: 6px 12px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;
-  border: 1px solid var(--border); background: var(--bg-card); color: var(--text);
-  cursor: pointer; transition: opacity 0.15s, border-color 0.15s, background 0.15s;
+
+.pane-sub {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
 }
-.btn:hover:not(:disabled) { border-color: var(--accent); }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-primary { background: var(--accent); color: #06121e; border-color: var(--accent); }
-.btn-danger { background: var(--red-soft); color: var(--red); border-color: rgba(244,63,94,0.4); }
-.btn-success { background: var(--green-soft); color: var(--green); border-color: rgba(52,211,153,0.4); }
-.btn-sm { padding: 4px 9px; font-size: 0.76rem; }
-.kpi-bar {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-  gap: 10px; margin-bottom: 12px;
+
+.pane-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.card {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow);
+
+.pane-stat {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
 }
-.kpi-card { padding: 10px 13px; }
-.kpi-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 2px; }
-.kpi-val { font-size: 1.2rem; font-weight: 700; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.kpi-sub { font-size: 0.73rem; color: var(--text-muted); margin-top: 2px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.toolbar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 8px; padding: 10px 12px; margin-bottom: 12px;
+
+.pane-stat strong {
+  color: var(--text-primary);
+  margin-left: 3px;
 }
-.toolbar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.search-input { min-width: 220px; max-width: 300px; }
-.qb-shell {
-  display: grid; grid-template-columns: 205px minmax(0, 1fr); gap: 12px; align-items: start;
+
+.seg-group {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px;
 }
-.sidebar { padding: 10px; }
-.sidebar-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 4px 8px 8px; font-weight: 700; }
+
+.seg-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.seg-btn.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.chart-well,
+.flow-well {
+  position: relative;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 2px 0;
+  overflow: hidden;
+}
+
+.stage-svg {
+  width: 100%;
+  height: 204px;
+  display: block;
+}
+
+.wans-svg {
+  width: 100%;
+  height: 224px;
+  display: block;
+}
+
+.flow-svg {
+  width: 100%;
+  height: 236px;
+  display: block;
+}
+
+.insp-speed-svg {
+  width: 100%;
+  height: 165px;
+  display: block;
+}
+
+.chart-tooltip {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 0.73rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: var(--shadow-overlay);
+  z-index: 10;
+  min-width: 160px;
+}
+
+.tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tooltip-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.legend-item strong {
+  color: var(--text-primary);
+}
+
+.swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Flow diagram animation */
+)JUMPUP_HTML",
+    // Chunk 1 (13471 bytes)
+    R"JUMPUP_HTML(@keyframes flowDash {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.flow-stream-anim {
+  stroke-dasharray: 7 5;
+  animation: flowDash 1.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-stream-anim {
+    animation: none;
+    stroke-dasharray: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* WAN Link Rail (Hairline-Divided Right Flank, Non-Card) */
+.wan-rail {
+  border-left: 1px solid var(--border);
+  padding: 4px 0 4px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rail-hdr {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.wan-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.wan-rail-empty {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  padding: 10px 4px;
+}
+
+.wan-node {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 11px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: background-color 0.15s ease;
+}
+
+.wan-node:last-child {
+  border-bottom: none;
+}
+
+.wan-node:hover {
+  background: var(--bg-hover);
+}
+
+.wan-node.wan-node-filtered {
+  background: var(--bg-selected);
+  border-radius: 4px;
+  padding: 11px 8px;
+}
+
+.wan-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.wan-node-id {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wan-node-name {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wan-node-rates {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.77rem;
+  color: var(--text-primary);
+}
+
+.wan-node-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.wan-node-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.wan-node-actions .btn-group {
+  display: flex;
+  gap: 4px;
+}
+
+/* Integrated Transfer Deck (Open Hairline List) */
+.transfer-deck {
+  padding-top: 2px;
+}
+
+.deck-controls {
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.status-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .filter-btn {
-  width: 100%; display: flex; align-items: center; justify-content: space-between;
-  padding: 7px 10px; border-radius: 8px; border: 1px solid transparent;
-  background: transparent; color: var(--text-muted); font-size: 0.83rem; font-weight: 600; cursor: pointer;
-  margin-bottom: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.77rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.filter-btn:hover { background: var(--bg-hover); color: var(--text); }
-.filter-btn.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(56,189,248,0.35); }
-.filter-count { font-family: var(--font-mono); font-size: 0.75rem; padding: 1px 7px; border-radius: 999px; background: var(--bg-input); border: 1px solid var(--border); }
-.main-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.section-hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 10px; flex-wrap: wrap; }
-.section-hdr h2 { margin: 0; font-size: 1.04rem; font-weight: 700; }
-.chart-wrap { width: 100%; overflow: hidden; }
-.chart-svg { width: 100%; height: 180px; display: block; }
-.spark-svg { width: 100%; height: 40px; display: block; margin: 6px 0; }
-.ifaces-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap: 12px;
-}
-.iface-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
-.iface-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.iface-name { font-size: 1.02rem; font-weight: 700; font-family: var(--font-mono); }
-.iface-meta { font-size: 0.76rem; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
-.metrics-row {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
-  padding: 7px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
-  margin: 7px 0; font-size: 0.76rem;
-}
-.metric-box span { display: block; color: var(--text-muted); font-size: 0.7rem; }
-.metric-box strong { font-family: var(--font-mono); font-size: 0.83rem; }
-.bar-wrap { margin: 7px 0; }
-.bar-label { display: flex; justify-content: space-between; font-size: 0.74rem; color: var(--text-muted); margin-bottom: 3px; }
-.bar-track { height: 7px; border-radius: 999px; background: var(--bg-input); overflow: hidden; border: 1px solid var(--border); }
-.bar-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.25s; }
-.bar-fill-ul { background: var(--green); }
-.bar-fill-warn { background: var(--amber); }
-.bar-fill-err { background: var(--red); }
-)JUMPUP_HTML",
 
-    // Chunk 2: Additional CSS (forms, tables, inspector, modals, responsive)
-    R"JUMPUP_HTML(details.policy-box { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
-details.policy-box summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--accent); user-select: none; }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
-.field { display: flex; flex-direction: column; gap: 4px; font-size: 0.76rem; color: var(--text-muted); }
-.field-row { display: flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--text); cursor: pointer; }
-input[type="text"], input[type="number"], select {
-  background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
-  border-radius: 7px; padding: 6px 9px; font-size: 0.83rem; width: 100%;
+.filter-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
-input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
-th, td { text-align: left; padding: 8px 7px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-th { color: var(--text-muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
-th.sortable { cursor: pointer; user-select: none; }
-th.sortable:hover { color: var(--accent); }
-tbody tr.torrent-row { cursor: pointer; }
-tbody tr.torrent-row:hover { background: var(--bg-hover); }
-tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
-.wan-stack { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--bg-input); min-width: 90px; margin-bottom: 3px; }
-.wan-badges { display: flex; flex-wrap: wrap; gap: 3px; }
-.wan-chip { font-size: 0.68rem; padding: 1px 6px; border-radius: 5px; font-family: var(--font-mono); border: 1px solid var(--border); }
-.inspector { padding: 12px 14px; }
-.inspector-hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-.inspector-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-.insp-tab-btn { background: transparent; color: var(--text-muted); border: 1px solid var(--border); padding: 4px 10px; border-radius: 7px; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
-.insp-tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(56,189,248,0.4); }
-.insp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; font-size: 0.81rem; }
-.insp-kv { background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
-.insp-kv span { display: block; font-size: 0.71rem; color: var(--text-muted); }
-.insp-kv strong { font-family: var(--font-mono); word-break: break-all; }
-.mptcp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+
+.filter-btn.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.filter-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.71rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.deck-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wan-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.wan-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wan-filter-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.wan-filter-btn.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.v-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 3px;
+}
+
+/* Tables & Progress Bars */
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.num-cell {
+  white-space: nowrap;
+}
+
+th {
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  background: transparent;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+th.sortable:hover {
+  color: var(--text-primary);
+}
+
+tbody tr.torrent-row {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+tbody tr.torrent-row:hover {
+  background: var(--bg-hover);
+}
+
+tbody tr.torrent-row.selected-row {
+  background: var(--bg-selected);
+}
+
+.torrent-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.torrent-sub {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.empty-cell {
+  color: var(--text-secondary);
+  padding: 18px 12px;
+  text-align: center;
+}
+
+.bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.bar-fill-ok {
+  background: var(--ok);
+}
+
+.bar-fill-warn {
+  background: var(--warn);
+}
+
+.bar-fill-err {
+  background: var(--err);
+}
+
+.wan-stack {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  min-width: 96px;
+  margin-bottom: 4px;
+}
+
+.wan-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.wan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.68rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* Docked Per-Torrent Inspector */
+.inspector {
+  margin-top: 14px;
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-well);
+  padding: 14px 16px;
+}
+
+.inspector-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.insp-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.insp-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inspector-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.insp-tab-btn {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.insp-tab-btn:hover {
+  color: var(--text-primary);
+}
+
+.insp-tab-btn.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.insp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 6px 18px;
+}
+
+.insp-kv {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 7px 2px;
+}
+
+.insp-kv span {
+  display: block;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+.insp-kv strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+.insp-note {
+  margin: 8px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.insp-speed-hdr {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.insp-speed-hdr strong {
+  color: var(--text-primary);
+}
+
+/* Secondary Panels (Open Editorial Sections, Non-Card) */
+.surface-block {
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 22px;
+  margin-bottom: 22px;
+}
+
+.surface-block:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+.section-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 12px;
+  flex-wrap: wrap;
+}
+
+.block-title {
+  margin: 0 0 10px;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* WAN Interfaces Matrix & Expandable 3-Column Drawer */
+.wans-matrix {
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+}
+
+.wan-matrix-item {
+  border-bottom: 1px solid var(--border);
+}
+
+.wan-matrix-item:last-child {
+  border-bottom: none;
+}
+
+.wan-matrix-row {
+  display: grid;
+  grid-template-columns: 28px minmax(120px, 1.15fr) 84px 162px 94px 94px 112px 62px 54px 68px 92px 128px 80px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  transition: background-color 0.12s ease;
+}
+
+.wan-matrix-row > * {
+  min-width: 0;
+}
+
+.wan-matrix-row .pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wan-matrix-row:hover {
+  background: var(--bg-hover);
+}
+
+.wan-matrix-hdr {
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.wan-matrix-hdr:hover {
+  background: transparent;
+}
+
+.wan-expand-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.wan-expand-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.spark-svg {
+  width: 120px;
+  height: 28px;
+  display: block;
+}
+
+.wan-drawer {
+  background: var(--bg-well);
+  border-top: 1px solid var(--border);
+  padding: 14px 16px;
+}
+
+.wan-drawer-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.drawer-col h4 {
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+}
+
+.kv-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kv-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.78rem;
+}
+
+.kv-line span {
+  color: var(--text-secondary);
+}
+
+.kv-line strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  word-break: break-all;
+}
+
+.quota-box {
+  margin-top: 8px;
+}
+
+.quota-hdr {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.policy-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 10px;
+  align-items: end;
+}
+
+/* Diagnostics Strip */
+.diag-hud-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--bg-well);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+}
+
+.diag-cell {
+  padding: 11px 14px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.diag-cell:last-child {
+  border-right: none;
+}
+
+/* Forms */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.mptcp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.81rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+input[type="text"],
+input[type="number"],
+select {
+  background: var(--bg-well);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  width: 100%;
+}
+
+input::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.9;
+}
+
+input[type="text"]:focus,
+input[type="number"]:focus,
+select:focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Modals & Toasts */
 .modal-backdrop {
-  position: fixed; inset: 0; z-index: 80; background: rgba(4, 8, 16, 0.72);
-  display: flex; align-items: center; justify-content: center; padding: 16px;
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
 }
+
 .modal-card {
-  width: 100%; max-width: 560px; background: var(--bg-elev); border: 1px solid var(--border);
-  border-radius: 12px; padding: 18px; box-shadow: var(--shadow); max-height: 90vh; overflow-y: auto;
+  width: 100%;
+  max-width: 560px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 18px;
+)JUMPUP_HTML",
+    // Chunk 2 (13322 bytes)
+    R"JUMPUP_HTML(  box-shadow: var(--shadow-overlay);
+  max-height: 90vh;
+  overflow-y: auto;
 }
-.modal-hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.modal-hdr h3 { margin: 0; font-size: 1.02rem; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+
+.modal-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-hdr h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+
 .drop-zone {
-  margin-top: 10px; padding: 14px; border: 2px dashed var(--border); border-radius: 10px;
-  text-align: center; background: var(--bg-input); color: var(--text-muted); font-size: 0.82rem;
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  text-align: center;
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-size: 0.81rem;
 }
-.drop-zone.drag-over { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
-.toast-box { position: fixed; right: 16px; bottom: 16px; z-index: 95; display: flex; flex-direction: column; gap: 8px; max-width: 380px; }
+
+.drop-zone.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.toast-box {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 340px;
+}
+
 .toast {
-  padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
-  background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow); font-size: 0.83rem;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-overlay);
+  font-size: 0.8rem;
 }
-.toast-success { border-color: var(--green); }
-.toast-error { border-color: var(--red); }
-.toast-warn { border-color: var(--amber); }
-@media (max-width: 920px) {
-  .qb-shell { grid-template-columns: 1fr; }
-  .ifaces-grid { grid-template-columns: 1fr; }
-  .metrics-row { grid-template-columns: repeat(2, 1fr); }
+
+.toast-success {
+  border-color: var(--ok);
+}
+
+.toast-error {
+  border-color: var(--err);
+}
+
+.toast-warn {
+  border-color: var(--warn);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1320px) {
+  .wans-matrix {
+    overflow-x: auto;
+  }
+  .wan-matrix-item,
+  .wan-matrix-hdr {
+    min-width: 1240px;
+  }
+}
+
+@media (max-width: 1199px) {
+  .mc-grid {
+    grid-template-columns: 1fr;
+  }
+  .wan-rail {
+    border-left: none;
+    border-top: 1px solid var(--border);
+    padding: 14px 0 0;
+  }
+  .wan-rail-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
+    gap: 10px 18px;
+  }
+  .hud-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .hud-cell {
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 960px) {
+  .telemetry-stage {
+    grid-template-columns: 1fr;
+  }
+  .stage-chart-pane {
+    padding: 6px 0 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .stage-flow-pane {
+    padding: 12px 0 6px;
+  }
+  .wan-drawer-cols {
+    grid-template-columns: 1fr;
+  }
+  .diag-hud-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .diag-cell {
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 767px) {
+  .workspace {
+    padding: 10px 12px 32px;
+  }
+  .cmd-bar-main {
+    padding: 8px 12px;
+  }
+  .hud-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .search-input {
+    width: 170px;
+  }
+  .diag-hud-strip {
+    grid-template-columns: 1fr;
+  }
+  .modal-card {
+    max-width: calc(100vw - 24px);
+    padding: 14px;
+  }
 }
 </style>
 </head>
-)JUMPUP_HTML",
+<body>
+<header class="cmd-bar">
+  <div class="cmd-bar-main">
+    <div class="cmd-brand">
+      <svg class="brand-mark" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 20L14 14L24 20" opacity="0.55"></path>
+        <path d="M4 14L14 9L24 14" opacity="0.8"></path>
+        <path d="M14 4V24"></path>
+        <path d="M9.5 8.5L14 4L18.5 8.5"></path>
+        <circle cx="4" cy="20" r="1.5" fill="currentColor" stroke="none"></circle>
+        <circle cx="24" cy="20" r="1.5" fill="currentColor" stroke="none"></circle>
+        <circle cx="14" cy="24" r="1.5" fill="currentColor" stroke="none"></circle>
+      </svg>
+      <h1 class="brand-title">JumpUp</h1>
+      <span id="ws-badge" class="pill pill-warn"><span class="dot"></span><span id="ws-status-text">CONNECTING</span></span>
+      <div id="cap-pills" class="cap-pills" aria-label="Platform capabilities"></div>
+    </div>
 
-    // Chunk 3: Topbar, Banner, Navigation Tabs, and Torrents Tab (KPI bar, Toolbar, Sidebar, Table)
-    R"JUMPUP_HTML(<body>
-<header class="topbar">
-  <div class="topbar-inner">
-    <div class="brand">
-      <div class="brand-logo" aria-hidden="true">JU</div>
-      <div>
-        <h1>JumpUp</h1>
-        <div class="brand-sub">Multi-WAN BitTorrent Control Center</div>
+    <nav class="cmd-nav" aria-label="Dashboard sections">
+      <button id="tab-btn-torrents" type="button" class="tab-btn active" data-tab="torrents">Mission Control</button>
+      <button id="tab-btn-wans" type="button" class="tab-btn" data-tab="wans">WAN Interfaces</button>
+      <button id="tab-btn-settings" type="button" class="tab-btn" data-tab="settings">Settings &amp; MPTCP</button>
+      <button id="tab-btn-alerts" type="button" class="tab-btn" data-tab="alerts">Log <span id="alerts-count" class="nav-badge">0</span></button>
+      <button id="tab-btn-diag" type="button" class="tab-btn" data-tab="diagnostics">Diagnostics</button>
+    </nav>
+
+    <div class="cmd-actions">
+      <div class="search-box">
+        <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.75"></circle>
+          <path d="M10.5 10.5L14 14"></path>
+        </svg>
+        <input id="filter-query" name="filter_query" class="search-input" type="text" placeholder="Search by name or hash (/)" aria-label="Filter items" autocomplete="off">
+      </div>
+      <button id="btn-open-new-modal" type="button" class="btn btn-primary btn-sm">+ New Torrent</button>
+      <button id="btn-demo-toggle" type="button" class="btn btn-sm" aria-pressed="false">Demo data</button>
+      <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
+      <button id="btn-refresh-now" type="button" class="btn btn-sm" aria-label="Refresh telemetry">Refresh</button>
+      <button id="btn-theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Light Theme</button>
+    </div>
+  </div>
+
+  <div class="hud-strip" aria-label="Live global telemetry">
+    <div class="hud-cell">
+      <div class="hud-lbl">Download</div>
+      <div class="hud-row">
+        <strong id="kpi-dl-rate" class="hud-val hud-val-dl">0 B/s</strong>
+      </div>
+      <div class="hud-sub-row">
+        <span id="kpi-rx-total" class="hud-meta">Rx: 0 B</span>
+        <button id="btn-dl-cap-pill" type="button" class="pill pill-btn">DL Cap: Unlimited</button>
       </div>
     </div>
-    <div class="topbar-right">
-      <div id="cap-pills" class="cap-pills"></div>
-      <span id="ws-badge" class="pill pill-warn"><span class="dot"></span><span id="ws-status-text">CONNECTING</span></span>
-      <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
-      <button id="btn-refresh-now" type="button" class="btn btn-sm">Refresh</button>
-      <button id="btn-theme-toggle" type="button" class="btn btn-sm">Light Theme</button>
+    <div class="hud-cell">
+      <div class="hud-lbl">Upload</div>
+      <div class="hud-row">
+        <strong id="kpi-ul-rate" class="hud-val hud-val-ul">0 B/s</strong>
+      </div>
+      <div class="hud-sub-row">
+        <span id="kpi-tx-total" class="hud-meta">Tx: 0 B</span>
+        <button id="btn-ul-cap-pill" type="button" class="pill pill-btn">UL Cap: Unlimited</button>
+      </div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Active Items</div>
+      <div class="hud-row">
+        <strong id="kpi-torrents" class="hud-val">0 / 0</strong>
+      </div>
+      <div class="hud-meta">Running / Total</div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Swarm Peers</div>
+      <div class="hud-row">
+        <strong id="kpi-peers" class="hud-val">0</strong>
+      </div>
+      <div id="kpi-wans-summary" class="hud-meta">0 / 0 WANs healthy</div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">Verified Data</div>
+      <div class="hud-row">
+        <strong id="kpi-verified" class="hud-val">0 B</strong>
+      </div>
+      <div class="hud-meta">SHA-1 / SHA-256</div>
+    </div>
+    <div class="hud-cell">
+      <div class="hud-lbl">MPTCP Tunnel</div>
+      <div class="hud-row">
+        <strong id="kpi-mptcp" class="hud-val">Standby</strong>
+      </div>
+      <div id="kpi-mptcp-sub" class="hud-meta">Direct PBR mode</div>
     </div>
   </div>
 </header>
 
-<main class="container">
-  <div id="all-down-banner" class="banner banner-danger hidden">
-    <span><strong>ANTI-LEAK PAUSE ACTIVE</strong> — All WAN interfaces are unavailable or disabled; traffic is paused to prevent default-route leaks.</span>
-    <span class="pill pill-err">PAUSED</span>
+<main class="workspace">
+  <div id="demo-banner" class="banner banner-demo hidden" role="status">
+    <div class="banner-body">
+      <span class="pill pill-warn">DEMO DATA</span>
+      <span>Simulated by this page. Nothing shown here is real telemetry, and no daemon is being controlled.</span>
+    </div>
+    <button id="btn-exit-demo" type="button" class="btn btn-sm">Exit demo</button>
   </div>
 
-  <nav class="tabs" aria-label="Dashboard sections">
-    <button id="tab-btn-torrents" type="button" class="tab-btn active" data-tab="torrents">Torrents</button>
-    <button id="tab-btn-wans" type="button" class="tab-btn" data-tab="wans">WAN Interfaces</button>
-    <button id="tab-btn-settings" type="button" class="tab-btn" data-tab="settings">MPTCP &amp; Settings</button>
-    <button id="tab-btn-alerts" type="button" class="tab-btn" data-tab="alerts">Alerts (<span id="alerts-count">0</span>)</button>
-    <button id="tab-btn-diag" type="button" class="tab-btn" data-tab="diagnostics">Diagnostics</button>
-  </nav>
+  <div id="all-down-banner" class="banner banner-danger hidden" role="alert">
+    <div class="banner-body">
+      <span class="pill pill-err">PAUSED</span>
+      <span><strong>ANTI-LEAK PAUSE ACTIVE</strong> — All WAN interfaces are unavailable or disabled; traffic is paused to prevent default-route leaks.</span>
+    </div>
+  </div>
+
+  <div id="offline-banner" class="banner banner-offline hidden" role="status">
+    <div class="banner-body">
+      <span class="pill">OFFLINE</span>
+      <span id="offline-msg">Unable to reach JumpUp daemon telemetry API.</span>
+    </div>
+    <button id="btn-offline-demo" type="button" class="btn btn-primary btn-sm">Load demo data</button>
+  </div>
 
   <section id="panel-torrents">
-    <div class="kpi-bar">
-      <div class="card kpi-card">
-        <div class="kpi-label">Download Rate</div>
-        <div id="kpi-dl-rate" class="kpi-val">0 B/s</div>
-        <div class="kpi-sub">
-          <span id="kpi-rx-total">Rx: 0 B</span>
-          <button id="btn-dl-cap-pill" type="button" class="pill pill-btn">DL Cap: Unlimited</button>
-        </div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-label">Upload Rate</div>
-        <div id="kpi-ul-rate" class="kpi-val">0 B/s</div>
-        <div class="kpi-sub">
-          <span id="kpi-tx-total">Tx: 0 B</span>
-          <button id="btn-ul-cap-pill" type="button" class="pill pill-btn">UL Cap: Unlimited</button>
-        </div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-label">Active Items</div>
-        <div id="kpi-torrents" class="kpi-val">0 / 0</div>
-        <div class="kpi-sub">Running / Total</div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-label">Active Peers</div>
-        <div id="kpi-peers" class="kpi-val">0</div>
-        <div id="kpi-wans-summary" class="kpi-sub">Across healthy WANs</div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-label">Verified Data</div>
-        <div id="kpi-verified" class="kpi-val">0 B</div>
-        <div class="kpi-sub">SHA-1 / SHA-256 verified</div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-label">MPTCP Tunnel</div>
-        <div id="kpi-mptcp" class="kpi-val">Standby</div>
-        <div id="kpi-mptcp-sub" class="kpi-sub">Direct PBR mode</div>
-      </div>
-    </div>
-
-    <div class="card toolbar">
-      <div class="toolbar-group">
-        <button id="btn-open-new-modal" type="button" class="btn btn-primary btn-sm">+ New Torrent</button>
-        <button id="btn-bulk-resume" type="button" class="btn btn-sm">Resume Selected</button>
-        <button id="btn-bulk-pause" type="button" class="btn btn-sm">Pause Selected</button>
-        <button id="btn-bulk-remove" type="button" class="btn btn-sm btn-danger">Remove Selected</button>
-        <button id="btn-resume-all" type="button" class="btn btn-sm btn-success">Resume All</button>
-        <button id="btn-pause-all" type="button" class="btn btn-sm">Pause All</button>
-      </div>
-      <div class="toolbar-group">
-        <input id="filter-query" name="filter_query" class="search-input" type="text" placeholder="Search by name or hash..." aria-label="Filter items" autocomplete="off">
-      </div>
-    </div>
-
-    <div class="qb-shell">
-      <aside class="card sidebar" aria-label="Status filters">
-        <div class="sidebar-title">Status</div>
-        <button id="flt-all" type="button" class="filter-btn active" data-filter="all"><span>All</span><span id="cnt-all" class="filter-count">0</span></button>
-        <button id="flt-downloading" type="button" class="filter-btn" data-filter="downloading"><span>Downloading</span><span id="cnt-downloading" class="filter-count">0</span></button>
-        <button id="flt-seeding" type="button" class="filter-btn" data-filter="seeding"><span>Seeding</span><span id="cnt-seeding" class="filter-count">0</span></button>
-        <button id="flt-paused" type="button" class="filter-btn" data-filter="paused"><span>Paused</span><span id="cnt-paused" class="filter-count">0</span></button>
-        <button id="flt-completed" type="button" class="filter-btn" data-filter="completed"><span>Completed</span><span id="cnt-completed" class="filter-count">0</span></button>
-        <button id="flt-errored" type="button" class="filter-btn" data-filter="errored"><span>Errored</span><span id="cnt-errored" class="filter-count">0</span></button>
-      </aside>
-)JUMPUP_HTML",
-
-    // Chunk 4: Torrent Table, Detail Inspector, WAN Interfaces Tab, MPTCP & Settings Tab
-    R"JUMPUP_HTML(      <div class="main-col">
-        <div class="card table-wrap" style="padding:10px;">
-          <table>
-            <thead>
-              <tr>
-                <th style="width:28px;"><input id="chk-select-all" type="checkbox" aria-label="Select all rows"></th>
-                <th class="sortable" data-sort="name">Name <span id="sort-name"></span></th>
-                <th class="sortable" data-sort="size">Size <span id="sort-size"></span></th>
-                <th class="sortable" data-sort="progress">Progress <span id="sort-progress"></span></th>
-                <th class="sortable" data-sort="state">State <span id="sort-state"></span></th>
-                <th class="sortable" data-sort="dl">DL <span id="sort-dl"></span></th>
-                <th class="sortable" data-sort="ul">UL <span id="sort-ul"></span></th>
-                <th class="sortable" data-sort="eta">ETA <span id="sort-eta"></span></th>
-                <th class="sortable" data-sort="peers">Peers <span id="sort-peers"></span></th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="torrents-tbody">
-              <tr><td colspan="10" style="color:var(--text-muted);">No active torrents.</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <section id="torrent-inspector" class="card inspector hidden" aria-label="Torrent details">
-          <div class="inspector-hdr">
-            <div>
-              <strong id="insp-title">Select a torrent</strong>
-              <span id="insp-subtitle" class="brand-sub mono" style="margin-left:8px;"></span>
-            </div>
-            <div class="toolbar-group">
-              <div class="inspector-tabs">
-                <button id="insp-btn-general" type="button" class="insp-tab-btn active" data-insp="general">General</button>
-                <button id="insp-btn-trackers" type="button" class="insp-tab-btn" data-insp="trackers">Trackers</button>
-                <button id="insp-btn-peers" type="button" class="insp-tab-btn" data-insp="peers">Peers</button>
-                <button id="insp-btn-content" type="button" class="insp-tab-btn" data-insp="content">Content</button>
+    <div class="mc-grid">
+      <div class="mc-main">
+        <section class="telemetry-stage" aria-label="Multi-WAN live telemetry and traffic flow">
+          <div class="stage-chart-pane">
+            <div class="pane-hdr">
+              <div class="pane-title-group">
+                <h2>Multi-WAN Throughput</h2>
+                <span class="pane-sub">Rolling 60s · bits/s</span>
               </div>
-              <button id="btn-insp-refresh" type="button" class="btn btn-sm">Refresh</button>
-              <button id="btn-insp-close" type="button" class="btn btn-sm">Close</button>
+              <div class="pane-controls">
+                <div class="seg-group" role="group" aria-label="Chart direction">
+                  <button id="mc-mode-dl" type="button" class="seg-btn active">Download</button>
+                  <button id="mc-mode-ul" type="button" class="seg-btn">Upload</button>
+                </div>
+                <span class="pane-stat">Total <strong id="mc-chart-total" class="mono">0 bit/s</strong></span>
+                <span class="pane-stat">Peak <strong id="mc-chart-peak" class="mono">0 bit/s</strong></span>
+              </div>
             </div>
+            <div class="chart-well">
+              <svg id="mc-chart-svg" class="stage-svg" viewBox="0 0 680 210" preserveAspectRatio="none" role="img" aria-label="Live Multi-WAN stacked throughput chart">
+                <line x1="64" y1="16" x2="668" y2="16" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                <line x1="64" y1="98" x2="668" y2="98" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                <line x1="64" y1="180" x2="668" y2="180" stroke="var(--border)"></line>
+                <text id="mc-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 Mbit/s</text>
+                <text id="mc-y-mid" x="4" y="102" fill="var(--text-secondary)" font-size="11">500 kbit/s</text>
+                <text x="4" y="183" fill="var(--text-secondary)" font-size="11">0 bit/s</text>
+                <text x="64" y="200" fill="var(--text-secondary)" font-size="11">-60s</text>
+                <text x="358" y="200" fill="var(--text-secondary)" font-size="11">-30s</text>
+                <text x="646" y="200" fill="var(--text-secondary)" font-size="11">now</text>
+                <g id="mc-stacked-layers"></g>
+                <polyline id="mc-total-line" fill="none" stroke="var(--text-primary)" stroke-width="1.6" stroke-opacity="0.7" points=""></polyline>
+                <line id="mc-crosshair" x1="0" y1="16" x2="0" y2="180" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" class="hidden"></line>
+                <rect id="mc-hover-overlay" x="64" y="12" width="604" height="170" fill="transparent" style="cursor:crosshair;"></rect>
+              </svg>
+              <div id="mc-chart-tooltip" class="chart-tooltip hidden"></div>
+            </div>
+            <div id="mc-chart-legend" class="chart-legend"></div>
           </div>
-          <div id="insp-pane-general"></div>
-          <div id="insp-pane-trackers" class="hidden table-wrap">
-            <table>
-              <thead><tr><th>URL</th><th>Tier</th><th>Status</th><th>Peers</th><th>Next Announce</th><th>Message</th></tr></thead>
-              <tbody id="insp-trackers-tbody"></tbody>
-            </table>
-          </div>
-          <div id="insp-pane-peers" class="hidden table-wrap">
-            <table>
-              <thead><tr><th>Remote</th><th>Local</th><th>WAN Interface</th><th>Proto</th><th>Client</th><th>Flags</th><th>DL</th><th>UL</th><th>Progress</th></tr></thead>
-              <tbody id="insp-peers-tbody"></tbody>
-            </table>
-          </div>
-          <div id="insp-pane-content" class="hidden table-wrap">
-            <table>
-              <thead><tr><th>#</th><th>File Path</th><th>Size</th><th>Progress</th><th>Priority</th></tr></thead>
-              <tbody id="insp-content-tbody"></tbody>
-            </table>
+
+          <div class="stage-flow-pane">
+            <div class="pane-hdr">
+              <div class="pane-title-group">
+                <h2>Live Traffic Flow</h2>
+                <span id="flow-summary" class="pane-sub">Swarm → WAN Gates → Engine</span>
+              </div>
+            </div>
+            <div class="flow-well">
+              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
+            </div>
           </div>
         </section>
+
+        <section class="transfer-deck" aria-label="Torrent transfers">
+          <div class="deck-controls">
+            <div class="status-pills" role="group" aria-label="Status filters">
+              <button id="flt-all" type="button" class="filter-btn active" data-filter="all"><span>All</span><span id="cnt-all" class="filter-count">0</span></button>
+              <button id="flt-downloading" type="button" class="filter-btn" data-filter="downloading"><span>Downloading</span><span id="cnt-downloading" class="filter-count">0</span></button>
+              <button id="flt-seeding" type="button" class="filter-btn" data-filter="seeding"><span>Seeding</span><span id="cnt-seeding" class="filter-count">0</span></button>
+              <button id="flt-completed" type="button" class="filter-btn" data-filter="completed"><span>Completed</span><span id="cnt-completed" class="filter-count">0</span></button>
+              <button id="flt-paused" type="button" class="filter-btn" data-filter="paused"><span>Paused</span><span id="cnt-paused" class="filter-count">0</span></button>
+              <button id="flt-checking" type="button" class="filter-btn" data-filter="checking"><span>Checking</span><span id="cnt-checking" class="filter-count">0</span></button>
+              <button id="flt-active" type="button" class="filter-btn" data-filter="active"><span>Active</span><span id="cnt-active" class="filter-count">0</span></button>
+)JUMPUP_HTML",
+    // Chunk 3 (13494 bytes)
+    R"JUMPUP_HTML(              <button id="flt-inactive" type="button" class="filter-btn" data-filter="inactive"><span>Inactive</span><span id="cnt-inactive" class="filter-count">0</span></button>
+              <button id="flt-hash_failures" type="button" class="filter-btn" data-filter="hash_failures"><span>Hash failures</span><span id="cnt-hash_failures" class="filter-count">0</span></button>
+              <button id="flt-errored" type="button" class="filter-btn" data-filter="errored"><span>Errored</span><span id="cnt-errored" class="filter-count">0</span></button>
+            </div>
+
+            <div class="deck-subbar">
+              <div id="wan-filter-chips" class="wan-filter-chips" aria-label="Filter transfers by WAN interface"></div>
+              <div class="bulk-actions">
+                <span id="selection-count" class="hud-meta hidden">0 selected</span>
+                <button id="btn-bulk-resume" type="button" class="btn btn-sm">Resume Selected</button>
+                <button id="btn-bulk-pause" type="button" class="btn btn-sm">Pause Selected</button>
+                <button id="btn-bulk-remove" type="button" class="btn btn-sm btn-danger">Remove Selected</button>
+                <span class="v-sep" aria-hidden="true"></span>
+                <button id="btn-resume-all" type="button" class="btn btn-sm btn-success">Resume All</button>
+                <button id="btn-pause-all" type="button" class="btn btn-sm">Pause All</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:32px;"><input id="chk-select-all" type="checkbox" aria-label="Select all rows"></th>
+                  <th class="sortable" data-sort="name">Name <span id="sort-name"></span></th>
+                  <th class="sortable" data-sort="size">Size <span id="sort-size"></span></th>
+                  <th class="sortable" data-sort="progress">Progress <span id="sort-progress"></span></th>
+                  <th class="sortable" data-sort="state">Status <span id="sort-state"></span></th>
+                  <th class="sortable" data-sort="peers">Peers <span id="sort-peers"></span></th>
+                  <th class="sortable" data-sort="dl">Down Speed <span id="sort-dl"></span></th>
+                  <th class="sortable" data-sort="ul">Up Speed <span id="sort-ul"></span></th>
+                  <th class="sortable" data-sort="eta">ETA <span id="sort-eta"></span></th>
+                  <th>WAN split</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="torrents-tbody">
+                <tr><td colspan="11" class="empty-cell">No active items. Click "+ New Torrent" to start.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <section id="torrent-inspector" class="inspector hidden" aria-label="Torrent details">
+            <div class="inspector-hdr">
+              <div class="insp-title-wrap">
+                <strong id="insp-title">Select an item</strong>
+                <span id="insp-subtitle" class="mono muted-text"></span>
+              </div>
+              <div class="insp-controls">
+                <div class="inspector-tabs">
+                  <button id="insp-btn-general" type="button" class="insp-tab-btn active" data-insp="general">General</button>
+                  <button id="insp-btn-wan_peers" type="button" class="insp-tab-btn" data-insp="wan_peers">WAN peers</button>
+                  <button id="insp-btn-speed" type="button" class="insp-tab-btn" data-insp="speed">Speed</button>
+                  <button id="insp-btn-trackers" type="button" class="insp-tab-btn" data-insp="trackers">Trackers</button>
+                  <button id="insp-btn-peers" type="button" class="insp-tab-btn" data-insp="peers">Peers</button>
+                  <button id="insp-btn-content" type="button" class="insp-tab-btn" data-insp="content">Content</button>
+                </div>
+                <button id="btn-insp-refresh" type="button" class="btn btn-sm">Refresh</button>
+                <button id="btn-insp-close" type="button" class="btn btn-sm">Close</button>
+              </div>
+            </div>
+
+            <div id="insp-pane-general"></div>
+
+            <div id="insp-pane-wan_peers" class="hidden table-wrap">
+              <table>
+                <thead>
+                  <tr><th>WAN</th><th>Type</th><th>State</th><th>Peers</th><th>Share of this torrent</th><th>Link down</th><th>Link up</th></tr>
+                </thead>
+                <tbody id="insp-wan-peers-tbody"></tbody>
+              </table>
+              <p class="insp-note">Peer counts come from the engine; link rates are the whole interface, including other torrents and background traffic.</p>
+            </div>
+
+            <div id="insp-pane-speed" class="hidden">
+              <div class="insp-speed-hdr">
+                <span>Download: <strong id="insp-speed-dl-cur" class="mono">0 B/s</strong> (Peak <strong id="insp-speed-dl-peak" class="mono">0 B/s</strong>)</span>
+                <span>Upload: <strong id="insp-speed-ul-cur" class="mono">0 B/s</strong> (Peak <strong id="insp-speed-ul-peak" class="mono">0 B/s</strong>)</span>
+                <span>Avg DL: <strong id="insp-speed-dl-avg" class="mono">0 B/s</strong></span>
+              </div>
+              <div class="chart-well">
+                <svg id="insp-speed-svg" class="insp-speed-svg" viewBox="0 0 680 165" preserveAspectRatio="none" role="img" aria-label="Per-torrent speed history chart">
+                  <line x1="60" y1="14" x2="668" y2="14" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                  <line x1="60" y1="78" x2="668" y2="78" stroke="var(--border)" stroke-dasharray="3 3"></line>
+                  <line x1="60" y1="142" x2="668" y2="142" stroke="var(--border)"></line>
+                  <text id="insp-speed-ymax" x="4" y="18" fill="var(--text-secondary)" font-size="11">1 KB/s</text>
+                  <text id="insp-speed-ymid" x="4" y="82" fill="var(--text-secondary)" font-size="11">512 B/s</text>
+                  <text x="4" y="145" fill="var(--text-secondary)" font-size="11">0 B/s</text>
+                  <text x="60" y="159" fill="var(--text-secondary)" font-size="11">-60s</text>
+                  <text x="358" y="159" fill="var(--text-secondary)" font-size="11">-30s</text>
+                  <text x="646" y="159" fill="var(--text-secondary)" font-size="11">now</text>
+                  <polygon id="insp-speed-dl-area" fill="var(--bg-hover)" points=""></polygon>
+                  <polyline id="insp-speed-dl-line" fill="none" stroke="var(--text-primary)" stroke-width="1.8" points=""></polyline>
+                  <polyline id="insp-speed-ul-line" fill="none" stroke="var(--ok)" stroke-width="1.6" points=""></polyline>
+                </svg>
+              </div>
+            </div>
+
+            <div id="insp-pane-trackers" class="hidden table-wrap">
+              <table>
+                <thead><tr><th>URL</th><th>Tier</th><th>Status</th><th>Peers</th><th>Next Announce</th><th>Message</th></tr></thead>
+                <tbody id="insp-trackers-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="insp-pane-peers" class="hidden table-wrap">
+              <table>
+                <thead><tr><th>Remote</th><th>Local</th><th>WAN Interface</th><th>Proto</th><th>Client</th><th>Flags</th><th>DL</th><th>UL</th><th>Progress</th></tr></thead>
+                <tbody id="insp-peers-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="insp-pane-content" class="hidden table-wrap">
+              <table>
+                <thead><tr><th>#</th><th>File Path</th><th>Size</th><th>Progress</th><th>Priority</th></tr></thead>
+                <tbody id="insp-content-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
       </div>
+
+      <aside id="wan-rail" class="wan-rail" aria-label="WAN link telemetry rail">
+        <div class="rail-hdr">
+          <h2>WAN Links</h2>
+          <span id="rail-summary" class="pane-sub">0 healthy</span>
+        </div>
+        <div id="wan-rail-list" class="wan-rail-list">
+          <div class="wan-rail-empty">Discovering WAN interfaces...</div>
+        </div>
+      </aside>
     </div>
   </section>
 
   <section id="panel-wans" class="hidden">
-    <div class="card" style="margin-bottom:14px;">
-      <div class="section-hdr" style="margin-top:0;margin-bottom:8px;">
-        <h2>Aggregate Throughput (Last 60s)</h2>
-        <div style="display:flex;gap:12px;font-size:0.78rem;">
-          <span style="color:var(--accent);">Download: <strong id="chart-dl-cur" class="mono">0 B/s</strong></span>
-          <span style="color:var(--green);">Upload: <strong id="chart-ul-cur" class="mono">0 B/s</strong></span>
-          <span style="color:var(--text-muted);">Peak: <strong id="chart-peak" class="mono">0 B/s</strong></span>
+    <div class="surface-block">
+      <div class="pane-hdr">
+        <div class="pane-title-group">
+          <h2>Throughput by WAN</h2>
+          <div class="seg-group" role="group" aria-label="WAN chart direction">
+            <button id="wans-mode-dl" type="button" class="seg-btn active">Download</button>
+            <button id="wans-mode-ul" type="button" class="seg-btn">Upload</button>
+          </div>
+          <span class="pane-stat">Total <strong id="wans-chart-total" class="mono">0 bit/s</strong></span>
         </div>
+        <span class="pane-sub">Interface rates come from kernel byte counters, shown in bits per second.</span>
       </div>
-      <div class="chart-wrap">
-        <svg id="global-chart-svg" class="chart-svg" viewBox="0 0 720 180" preserveAspectRatio="none">
-          <line x1="60" y1="16" x2="708" y2="16" stroke="var(--border)" stroke-dasharray="3 3" />
-          <line x1="60" y1="84" x2="708" y2="84" stroke="var(--border)" stroke-dasharray="3 3" />
-          <line x1="60" y1="152" x2="708" y2="152" stroke="var(--border)" />
-          <text id="chart-y-max" x="4" y="20" fill="var(--text-muted)" font-size="11">1 KB/s</text>
-          <text id="chart-y-mid" x="4" y="88" fill="var(--text-muted)" font-size="11">512 B/s</text>
-          <text x="4" y="155" fill="var(--text-muted)" font-size="11">0 B/s</text>
-          <text x="60" y="172" fill="var(--text-muted)" font-size="11">-60s</text>
-          <text x="372" y="172" fill="var(--text-muted)" font-size="11">-30s</text>
-          <text x="684" y="172" fill="var(--text-muted)" font-size="11">Now</text>
-          <polygon id="chart-dl-area" fill="rgba(56,189,248,0.16)" points="" />
-          <polyline id="chart-dl-line" fill="none" stroke="var(--accent)" stroke-width="2.2" points="" />
-          <polyline id="chart-ul-line" fill="none" stroke="var(--green)" stroke-width="2" points="" />
+      <div class="chart-well">
+        <svg id="wans-chart-svg" class="wans-svg" viewBox="0 0 960 220" preserveAspectRatio="none" role="img" aria-label="Throughput by WAN stacked chart">
+          <line x1="68" y1="16" x2="946" y2="16" stroke="var(--border)" stroke-dasharray="3 3"></line>
+          <line x1="68" y1="102" x2="946" y2="102" stroke="var(--border)" stroke-dasharray="3 3"></line>
+          <line x1="68" y1="188" x2="946" y2="188" stroke="var(--border)"></line>
+          <text id="wans-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 Mbit/s</text>
+          <text id="wans-y-mid" x="4" y="106" fill="var(--text-secondary)" font-size="11">500 kbit/s</text>
+          <text x="4" y="191" fill="var(--text-secondary)" font-size="11">0 bit/s</text>
+          <text x="68" y="209" fill="var(--text-secondary)" font-size="11">-2 min</text>
+          <text x="500" y="209" fill="var(--text-secondary)" font-size="11">-1 min</text>
+          <text x="922" y="209" fill="var(--text-secondary)" font-size="11">now</text>
+          <g id="wans-stacked-layers"></g>
+          <polyline id="wans-total-line" fill="none" stroke="var(--text-primary)" stroke-width="1.6" stroke-opacity="0.7" points=""></polyline>
+          <line id="wans-crosshair" x1="0" y1="16" x2="0" y2="188" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" class="hidden"></line>
+          <rect id="wans-hover-overlay" x="68" y="12" width="878" height="178" fill="transparent" style="cursor:crosshair;"></rect>
         </svg>
+        <div id="wans-chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+      <div id="wans-chart-legend" class="chart-legend"></div>
+    </div>
+
+    <div class="section-hdr">
+      <h2>WAN Interfaces</h2>
+      <div class="toolbar-group">
+        <span id="iface-summary" class="pane-sub">0 interfaces active</span>
+        <button id="btn-toggle-inactive-wans" type="button" class="btn btn-sm hidden">Show inactive</button>
       </div>
     </div>
-    <div class="section-hdr" style="margin-top:0;">
-      <h2>WAN Interfaces</h2>
-      <span id="iface-summary" class="brand-sub">0 interfaces discovered</span>
-    </div>
-    <div id="interfaces-grid" class="ifaces-grid">
-      <div class="card">Loading network interfaces...</div>
+    <div id="interfaces-grid" class="wans-matrix">
+      <div class="empty-cell">Loading network interfaces...</div>
     </div>
   </section>
-)JUMPUP_HTML",
 
-    // Chunk 5: MPTCP & Settings Tab, Alerts Tab, Diagnostics Tab, Modals (Add, Settings, Confirm Remove)
-    R"JUMPUP_HTML(  <section id="panel-settings" class="hidden">
-    <div class="section-hdr" style="margin-top:0;">
-      <h2>MPTCP &amp; Optional VPS Tunnel</h2>
-      <span id="mptcp-status-pill" class="pill">Checking...</span>
-    </div>
-    <div class="card" style="margin-bottom:14px;">
+  <section id="panel-settings" class="hidden">
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+        <span id="mptcp-status-pill" class="pill">Checking...</span>
+      </div>
       <form id="mptcp-form" class="mptcp-grid">
         <label class="field-row">
           <input id="mptcp-enabled" type="checkbox"> Enable MPTCP Tunnel
@@ -505,14 +2070,16 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
             <option value="userspace">userspace</option>
           </select>
         </div>
-        <button id="btn-save-mptcp" type="button" class="btn btn-primary">Save MPTCP</button>
+        <div style="display:flex;align-items:end;">
+          <button id="btn-save-mptcp" type="button" class="btn btn-primary">Save MPTCP</button>
+        </div>
       </form>
     </div>
 
-    <div class="section-hdr">
-      <h2>Global BitTorrent &amp; Speed Limit Settings</h2>
-    </div>
-    <div class="card">
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <h2>Global BitTorrent &amp; Speed Limit Settings</h2>
+      </div>
       <form id="panel-settings-form" class="form-grid">
         <div class="field">
           <label for="tab-max-dl-kib">Max Download Rate (KiB/s, 0=unlimited)</label>
@@ -530,7 +2097,9 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
           <label for="tab-max-conn-item">Max Connections per Swarm (0=unlimited)</label>
           <input id="tab-max-conn-item" type="number" min="0" value="50">
         </div>
-        <div class="field">
+)JUMPUP_HTML",
+    // Chunk 4 (13474 bytes)
+    R"JUMPUP_HTML(        <div class="field">
           <label for="tab-listen-port">Listen Port</label>
           <input id="tab-listen-port" type="number" min="0" max="65535" value="6881">
         </div>
@@ -551,31 +2120,33 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
   </section>
 
   <section id="panel-alerts" class="hidden">
-    <div class="section-hdr" style="margin-top:0;">
-      <h2>System Alerts</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <select id="alert-sev-filter" style="width:auto;">
-          <option value="ALL">All Severities</option>
-          <option value="INFO">INFO</option>
-          <option value="WARNING">WARNING</option>
-          <option value="ERROR">ERROR</option>
-          <option value="CRITICAL">CRITICAL</option>
-        </select>
-        <select id="alert-iface-filter" style="width:auto;">
-          <option value="ALL">All Interfaces</option>
-        </select>
-        <button id="btn-refresh-alerts" type="button" class="btn btn-sm">Refresh Alerts</button>
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <h2>System Log</h2>
+        <div class="toolbar-group">
+          <select id="alert-sev-filter" aria-label="Filter log by severity" style="width:auto;">
+            <option value="ALL">All Severities</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+            <option value="CRITICAL">CRITICAL</option>
+          </select>
+          <select id="alert-iface-filter" aria-label="Filter log by interface" style="width:auto;">
+            <option value="ALL">All Interfaces</option>
+          </select>
+          <button id="btn-refresh-alerts" type="button" class="btn btn-sm">Refresh Log</button>
+        </div>
       </div>
-    </div>
-    <div class="card table-wrap">
-      <table>
-        <thead>
-          <tr><th>Time</th><th>Severity</th><th>Component</th><th>Interface</th><th>Code</th><th>Message</th></tr>
-        </thead>
-        <tbody id="alerts-tbody">
-          <tr><td colspan="6" style="color:var(--text-muted);">No alerts recorded.</td></tr>
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Severity</th><th>Component</th><th>Interface</th><th>Code</th><th>Message</th></tr>
+          </thead>
+          <tbody id="alerts-tbody">
+            <tr><td colspan="6" class="empty-cell">No log entries recorded.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </section>
 
@@ -584,42 +2155,52 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       <h2>System &amp; Anti-Leak Diagnostics</h2>
       <button id="btn-refresh-diag" type="button" class="btn btn-sm">Collect Snapshot</button>
     </div>
-    <div id="diag-summary-grid" class="kpi-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:14px;"></div>
-    <div class="card table-wrap" style="margin-bottom:14px;">
-      <h3 style="margin:0 0 10px;font-size:0.95rem;">Active Peer Sockets</h3>
-      <table>
-        <thead><tr><th>Proto</th><th>State</th><th>Local</th><th>Remote</th><th>fwmark</th><th>Process</th></tr></thead>
-        <tbody id="diag-sockets-tbody"></tbody>
-      </table>
+
+    <div id="diag-summary-grid" class="diag-hud-strip"></div>
+
+    <div class="surface-block">
+      <h3 class="block-title">Active Peer Sockets</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Proto</th><th>State</th><th>Local</th><th>Remote</th><th>fwmark</th><th>Process</th></tr></thead>
+          <tbody id="diag-sockets-tbody">
+            <tr><td colspan="6" class="empty-cell">Click "Collect Snapshot" to query /api/v1/diagnostics.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
-    <div class="card table-wrap" style="margin-bottom:14px;">
-      <h3 style="margin:0 0 10px;font-size:0.95rem;">PBR Rules &amp; Route Status</h3>
-      <table>
-        <thead><tr><th>Interface</th><th>Active</th><th>Link</th><th>fwmark</th><th>Table</th><th>Rules / Routes</th><th>Warnings</th></tr></thead>
-        <tbody id="diag-routes-tbody"></tbody>
-      </table>
+
+    <div class="surface-block">
+      <h3 class="block-title">PBR Rules &amp; Route Status</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Interface</th><th>Active</th><th>Link</th><th>fwmark</th><th>Table</th><th>Rules / Routes</th><th>Warnings</th></tr></thead>
+          <tbody id="diag-routes-tbody">
+            <tr><td colspan="7" class="empty-cell">Click "Collect Snapshot" to query /api/v1/diagnostics.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
-    <div class="card table-wrap">
-      <h3 style="margin:0 0 10px;font-size:0.95rem;">Quarantined IPs, Strikes &amp; Block Latency</h3>
-      <div id="diag-extra-box" class="brand-sub">Click "Collect Snapshot" to query /api/v1/diagnostics.</div>
+
+    <div class="surface-block">
+      <h3 class="block-title">Quarantined IPs, Strikes &amp; Block Latency</h3>
+      <div id="diag-extra-box" class="pane-sub">Click "Collect Snapshot" to query /api/v1/diagnostics.</div>
     </div>
   </section>
 </main>
-)JUMPUP_HTML",
 
-    // Chunk 6: Modals (Add Torrent, Confirm Remove, Global BT Settings) + Toast Container + Script start
-    R"JUMPUP_HTML(<div id="add-torrent-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
+<div id="add-torrent-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
   <div class="modal-card">
     <div class="modal-hdr">
       <h3 id="add-modal-title">New Torrent</h3>
       <button id="btn-close-new-modal" type="button" class="btn btn-sm">Close</button>
     </div>
     <form id="add-torrent-form">
-      <div class="field" style="margin-bottom:10px;">
+      <div class="field" style="margin-bottom:12px;">
         <label for="magnet-input">Magnet URI</label>
         <input id="magnet-input" name="magnet" type="text" placeholder="magnet:?xt=urn:btih:... (paste magnet URI)" autocomplete="off">
       </div>
-      <div class="field" style="margin-bottom:10px;">
+      <div class="field" style="margin-bottom:12px;">
         <label for="save-dir-input">Save Directory (optional)</label>
         <input id="save-dir-input" name="save_dir" type="text" placeholder="/path/to/downloads">
       </div>
@@ -645,7 +2226,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       <h3 id="confirm-modal-title">Confirm Removal</h3>
       <button id="btn-close-confirm-modal" type="button" class="btn btn-sm">Close</button>
     </div>
-    <p id="confirm-remove-msg" style="margin:0 0 12px;font-size:0.88rem;">Remove selected item(s)?</p>
+    <p id="confirm-remove-msg" style="margin:0 0 12px;font-size:0.86rem;">Remove selected item(s)?</p>
     <label class="field-row">
       <input id="confirm-delete-files" type="checkbox"> Delete downloaded files from disk
     </label>
@@ -700,13 +2281,26 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
   </div>
 </div>
 
-<div id="toast-box" class="toast-box"></div>
+<div id="toast-box" class="toast-box" aria-live="polite"></div>
 <script>
 (function() {
   "use strict";
+
   var API_BASE = "/api/v1/";
-  var WAN_COLORS = ["#38bdf8", "#34d399", "#a78bfa", "#f59e0b", "#fb7185", "#2dd4bf"];
+  var WAN_PALETTE_DARK = ["#83B69A", "#C5A46D", "#7FA4BA", "#CF8580", "#A99AC8", "#95A87D"];
+  var WAN_PALETTE_LIGHT = ["#397653", "#876B3D", "#3B6B85", "#A3423D", "#705A99", "#5B7542"];
+
   var state = {
+    theme: "dark",
+    demoMode: false,
+    modeEpoch: 0,
+    demoTimer: null,
+    demoSeq: 100,
+    demoAlerts: [],
+    demoDiagnostics: null,
+    tabSettingsDirty: false,
+    modSettingsDirty: false,
+    mptcpDirty: false,
     status: null,
     general: null,
     interfaces: [],
@@ -715,13 +2309,26 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     mptcp: null,
     diagnostics: null,
     globalHistory: [],
+    wanStackHistory: [],
     ifaceHistory: Object.create(null),
-    ifaceRefs: Object.create(null),
+    torrentHistory: Object.create(null),
+    wanColorSlot: Object.create(null),
+    railNodes: Object.create(null),
+    matrixRefs: Object.create(null),
+    expandedWans: Object.create(null),
+    showInactiveWans: false,
+    sessionToggledWans: Object.create(null),
+    lastActiveIfaceSig: "",
+    mcChartMode: "dl",
+    wansChartMode: "dl",
+    mcHoverIdx: -1,
+    wansHoverIdx: -1,
     selectedBase64: "",
     selectedFileName: "",
     addingTorrent: false,
     activeTab: "torrents",
     filterStatus: "all",
+    filterWan: "ALL",
     filterQuery: "",
     sortKey: "name",
     sortAsc: true,
@@ -733,49 +2340,122 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     ws: null,
     wsBackoff: 1000,
     wsTimer: null,
-    pollTimer: null
+    pollTimer: null,
+    hadLiveSuccess: false
   };
-)JUMPUP_HTML",
 
-    // Chunk 7: Core utilities, theme, tabs, chart & status rendering
-    R"JUMPUP_HTML(  function $(id) { return document.getElementById(id); }
-  function escHtml(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+  function $(id) {
+    return document.getElementById(id);
   }
+
+  function makeEl(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function makeSvgEl(tag, attrs) {
+    var ns = "http:" + "//www.w3.org/2000/svg";
+    var el = typeof document.createElementNS === "function"
+      ? document.createElementNS(ns, tag)
+      : document.createElement(tag);
+    if (attrs) {
+      var keys = Object.keys(attrs);
+      for (var i = 0; i < keys.length; i++) {
+        el.setAttribute(keys[i], String(attrs[keys[i]]));
+      }
+    }
+    return el;
+  }
+
   function fmtBytes(b) {
     var v = Number(b) || 0;
     if (v < 1024) return v.toFixed(0) + " B";
-    var u = ["KB", "MB", "GB", "TB"];
+    var units = ["KiB", "MiB", "GiB", "TiB"];
     var idx = -1;
-    while (v >= 1024 && idx + 1 < u.length) { v /= 1024; idx++; }
-    return v.toFixed(v >= 100 ? 1 : 2) + " " + u[idx];
+    while (v >= 1024 && idx + 1 < units.length) {
+      v /= 1024;
+      idx++;
+    }
+    return v.toFixed(v >= 100 ? 0 : (v >= 10 ? 1 : 2)) + " " + units[idx];
   }
-  function fmtRate(bps) { return fmtBytes(bps) + "/s"; }
+
+  function fmtRate(bps) {
+    return fmtBytes(bps) + "/s";
+  }
+
+  function fmtBitRate(bytesPerSec) {
+    var bits = Math.max(0, Number(bytesPerSec) || 0) * 8;
+    if (bits < 1000) return bits.toFixed(0) + " bit/s";
+    var units = ["kbit/s", "Mbit/s", "Gbit/s"];
+    var idx = -1;
+    while (bits >= 1000 && idx + 1 < units.length) {
+      bits /= 1000;
+      idx++;
+    }
+    return bits.toFixed(bits >= 100 ? 0 : (bits >= 10 ? 1 : 2)) + " " + units[idx];
+  }
+
   function fmtEta(sec) {
     var s = Number(sec);
-    if (!isFinite(s) || s < 0) return "--";
+    if (!isFinite(s) || s < 0) return "∞";
     if (s < 60) return Math.round(s) + "s";
     var m = Math.floor(s / 60);
     var rem = Math.round(s % 60);
     if (m < 60) return m + "m " + rem + "s";
     var h = Math.floor(m / 60);
-    return h + "h " + (m % 60) + "m";
+    if (h < 48) return h + "h " + (m % 60) + "m";
+    var d = Math.floor(h / 24);
+    return d + "d " + (h % 24) + "h";
   }
+
   function fmtHexMark(m) {
     var n = Number(m) || 0;
     return n > 0 ? "0x" + n.toString(16) : "0x0";
   }
-  function wanColor(name, idx) {
-    var h = 0;
-    var str = String(name || "");
-    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
-    return WAN_COLORS[(typeof idx === "number" ? idx : h) % WAN_COLORS.length];
+
+  function getWanPalette() {
+    return state.theme === "light" ? WAN_PALETTE_LIGHT : WAN_PALETTE_DARK;
   }
+
+  function assignWanSlots(ifaces) {
+    var palLen = WAN_PALETTE_DARK.length;
+    var used = Object.create(null);
+    var keys = Object.keys(state.wanColorSlot);
+    for (var k = 0; k < keys.length; k++) {
+      used[state.wanColorSlot[keys[k]]] = true;
+    }
+    for (var i = 0; i < ifaces.length; i++) {
+      var name = ifaces[i].ifname || ifaces[i].name;
+      if (!name || state.wanColorSlot[name] !== undefined) continue;
+      var h = 0;
+      for (var c = 0; c < name.length; c++) h = (h * 31 + name.charCodeAt(c)) >>> 0;
+      var slot = h % palLen;
+      var tries = 0;
+      while (used[slot] && tries < palLen) {
+        slot = (slot + 1) % palLen;
+        tries++;
+      }
+      state.wanColorSlot[name] = slot;
+      used[slot] = true;
+    }
+  }
+
+  function wanColor(name, idxHint) {
+    var pal = getWanPalette();
+    var str = String(name || "");
+    if (state.wanColorSlot[str] !== undefined) {
+      return pal[state.wanColorSlot[str] % pal.length];
+    }
+    var h = 0;
+    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+)JUMPUP_HTML",
+    // Chunk 5 (13479 bytes)
+    R"JUMPUP_HTML(    var slot = typeof idxHint === "number" ? idxHint : h;
+    return pal[slot % pal.length];
+  }
+
   function statePillClass(st) {
     var s = String(st || "").toUpperCase();
     if (s === "UP_HEALTHY") return "pill pill-live";
@@ -783,53 +2463,63 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     if (s === "DOWN") return "pill pill-err";
     return "pill";
   }
-  function makeEl(tag, cls, text) {
-    var el = document.createElement(tag);
-    if (cls) el.className = cls;
-    if (text !== undefined) el.textContent = String(text);
-    return el;
-  }
+
   function toast(msg, kind) {
     var box = $("toast-box");
     if (!box) return;
     var el = makeEl("div", "toast" + (kind ? " toast-" + kind : ""), msg);
     box.appendChild(el);
-    setTimeout(function() { el.remove(); }, 4200);
+    setTimeout(function() {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 4200);
   }
-  async function apiJson(relPath, method, body) {
-    var url = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
-    var init = { method: method || "GET", headers: {} };
-    if (body !== undefined) {
-      init.headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    var resp = await fetch(url, init);
-    var txt = await resp.text();
-    var data = null;
-    try { data = txt ? JSON.parse(txt) : null; } catch (_e) { data = null; }
-    if (!resp.ok) {
-      var errMsg = (data && data.error) ? data.error : ("HTTP " + resp.status);
-      throw new Error(errMsg);
-    }
-    return data;
-  }
+
   function applyTheme(theme) {
     var t = theme === "light" ? "light" : "dark";
+    state.theme = t;
     document.documentElement.setAttribute("data-theme", t);
     var btn = $("btn-theme-toggle");
     if (btn) btn.textContent = t === "dark" ? "Light Theme" : "Dark Theme";
-    try { localStorage.setItem("jumpup_theme", t); } catch (_e) {}
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem("jumpup_theme", t);
+      } catch (_e) {}
+    }
+    renderInterfaces(state.interfaces);
+    renderTorrents(state.torrents);
+    updateStackedCharts();
+    renderTrafficFlow();
+    if (state.inspectorId && state.inspectorTab === "speed") {
+      renderInspectorSpeedChart(state.inspectorId);
+    }
+
+    if (state.interfaces.length > 0) {
+      var actNow = getActiveInterfaces(state.interfaces);
+      var sigParts = [];
+      for (var ai = 0; ai < actNow.length; ai++) {
+        sigParts.push(actNow[ai].ifname || actNow[ai].name || ("iface" + ai));
+      }
+      if (sigParts.join("|") !== state.lastActiveIfaceSig) {
+        syncActiveInterfaceViews();
+      }
+    }
   }
+
   function initTheme() {
     var saved = "";
-    try { saved = localStorage.getItem("jumpup_theme") || ""; } catch (_e) {}
-    if (!saved && typeof window.matchMedia === "function") {
+    if (typeof localStorage !== "undefined") {
+      try {
+        saved = localStorage.getItem("jumpup_theme") || "";
+      } catch (_e) {}
+    }
+    if (!saved && typeof window !== "undefined" && typeof window.matchMedia === "function") {
       try {
         if (window.matchMedia("(prefers-color-scheme: light)").matches) saved = "light";
       } catch (_e) {}
     }
     applyTheme(saved || "dark");
   }
+
   function switchTab(tab) {
     state.activeTab = tab;
     var tabs = [
@@ -845,43 +2535,561 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       if (p) p.classList.toggle("hidden", tabs[i].id !== tab);
       if (b) b.classList.toggle("active", tabs[i].id === tab);
     }
+    if (tab === "wans") updateStackedCharts();
     if (tab === "diagnostics") refreshDiagnostics();
     if (tab === "alerts") refreshAlerts();
     if (tab === "settings") refreshSettings();
   }
-)JUMPUP_HTML",
 
-    // Chunk 8: Charts, Status, and Settings rendering
-    R"JUMPUP_HTML(  function updateGlobalChart() {
-    var hist = state.globalHistory;
-    if (!hist.length) return;
-    var maxRate = 1024;
-    for (var i = 0; i < hist.length; i++) {
-      if (hist[i].dl > maxRate) maxRate = hist[i].dl;
-      if (hist[i].ul > maxRate) maxRate = hist[i].ul;
+  async function apiJson(relPath, method, body) {
+    var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
+    if (state.demoMode) {
+      return handleDemoApi(cleanPath, method || "GET", body);
     }
-    maxRate *= 1.15;
-    var x0 = 60, w = 648, yTop = 16, h = 136, yBot = yTop + h;
-    var n = hist.length;
-    var dlPts = [], ulPts = [];
-    for (var j = 0; j < n; j++) {
-      var x = n === 1 ? (x0 + w) : (x0 + (j / (n - 1)) * w);
-      var yDl = yBot - (hist[j].dl / maxRate) * h;
-      var yUl = yBot - (hist[j].ul / maxRate) * h;
-      dlPts.push(x.toFixed(1) + "," + yDl.toFixed(1));
-      ulPts.push(x.toFixed(1) + "," + yUl.toFixed(1));
+    var url = cleanPath;
+    var init = { method: method || "GET", headers: {} };
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
     }
-    var last = hist[n - 1];
-    $("chart-dl-cur").textContent = fmtRate(last.dl);
-    $("chart-ul-cur").textContent = fmtRate(last.ul);
-    $("chart-peak").textContent = fmtRate(maxRate / 1.15);
-    $("chart-y-max").textContent = fmtRate(maxRate);
-    $("chart-y-mid").textContent = fmtRate(maxRate / 2);
-    $("chart-dl-line").setAttribute("points", dlPts.join(" "));
-    $("chart-ul-line").setAttribute("points", ulPts.join(" "));
-    var firstX = n === 1 ? (x0 + w) : x0;
-    $("chart-dl-area").setAttribute("points", firstX.toFixed(1) + "," + yBot + " " + dlPts.join(" ") + " " + (x0 + w) + "," + yBot);
+    var resp = await fetch(url, init);
+    var txt = await resp.text();
+    var data = null;
+    try {
+      data = txt ? JSON.parse(txt) : null;
+    } catch (_e) {
+      data = null;
+    }
+    if (!resp.ok) {
+      var errMsg = (data && data.error) ? data.error : ("HTTP " + resp.status);
+      throw new Error(errMsg);
+    }
+    state.hadLiveSuccess = true;
+    var offBanner = $("offline-banner");
+    if (offBanner) offBanner.classList.add("hidden");
+    return data;
   }
+
+  // ============================================================================
+  // Multi-WAN Stacked Throughput Charts (Mission Control + WAN Interfaces)
+  // ============================================================================
+
+  function pushWanHistorySample(ifaces) {
+    var entry = {
+      ts: Date.now(),
+      dlTotal: 0,
+      ulTotal: 0,
+      byIface: Object.create(null)
+    };
+    for (var i = 0; i < ifaces.length; i++) {
+      var iface = ifaces[i];
+      var name = iface.ifname || iface.name || ("iface" + i);
+      var rx = Math.max(0, Number(iface.rx_bps) || 0);
+      var tx = Math.max(0, Number(iface.tx_bps) || 0);
+      entry.byIface[name] = { rx: rx, tx: tx };
+      entry.dlTotal += rx;
+      entry.ulTotal += tx;
+      if (!state.ifaceHistory[name]) state.ifaceHistory[name] = [];
+      state.ifaceHistory[name].push({ rx: rx, tx: tx });
+      if (state.ifaceHistory[name].length > 120) state.ifaceHistory[name].shift();
+    }
+    state.wanStackHistory.push(entry);
+    if (state.wanStackHistory.length > 120) state.wanStackHistory.shift();
+  }
+
+  function getActiveInterfaces(allList) {
+    var list = Array.isArray(allList) ? allList : [];
+    var hasActiveTorrents = false;
+    var torrentPeersByWan = Object.create(null);
+    for (var tIdx = 0; tIdx < state.torrents.length; tIdx++) {
+      var tor = state.torrents[tIdx];
+      if (!tor || tor.paused || String(tor.state || "").toLowerCase() === "paused") continue;
+      if ((Number(tor.dl_rate) || 0) > 0 || (Number(tor.ul_rate) || 0) > 0 || (Number(tor.active_peers) || 0) > 0) {
+        hasActiveTorrents = true;
+      }
+      var pMap = tor.peers_by_wan || {};
+      var pKeys = Object.keys(pMap);
+      for (var pk = 0; pk < pKeys.length; pk++) {
+        var wk = pKeys[pk];
+        torrentPeersByWan[wk] = (torrentPeersByWan[wk] || 0) + (Number(pMap[wk]) || 0);
+      }
+    }
+
+    var enabledUp = [];
+    var torrentUsed = [];
+    for (var i = 0; i < list.length; i++) {
+      var inf = list[i];
+      if (!inf) continue;
+      var name = inf.ifname || inf.name || ("iface" + i);
+      var st = String(inf.state || "DOWN").toUpperCase();
+      var isDownOrDisabled = inf.enabled === false || st === "DISABLED_BY_USER" || st === "DOWN";
+      if (isDownOrDisabled) continue;
+      enabledUp.push(inf);
+      var hasUsage = (Number(inf.active_peers) || 0) > 0 ||
+        (Number(inf.connecting_peers) || 0) > 0 ||
+        (Number(inf.torrent_rx_bps) || 0) > 0 ||
+        (Number(inf.torrent_tx_bps) || 0) > 0 ||
+        (torrentPeersByWan[name] || 0) > 0;
+      if (hasUsage) torrentUsed.push(inf);
+    }
+
+    if (hasActiveTorrents && torrentUsed.length > 0) {
+      return torrentUsed;
+    }
+    return enabledUp;
+  }
+
+  function renderStackedChartInto(cfg) {
+    var svg = $(cfg.svgId);
+    var layersG = $(cfg.layersId);
+    var totalLine = $(cfg.totalLineId);
+    var legendEl = $(cfg.legendId);
+    var yMaxEl = $(cfg.yMaxId);
+    var yMidEl = $(cfg.yMidId);
+    var totalReadout = $(cfg.totalId);
+    var peakReadout = cfg.peakId ? $(cfg.peakId) : null;
+    if (!svg || !layersG) return;
+
+    var allHist = state.wanStackHistory;
+    var hist = allHist.length > cfg.windowSamples
+      ? allHist.slice(allHist.length - cfg.windowSamples)
+      : allHist.slice();
+
+    var ifaces = getActiveInterfaces(state.interfaces);
+    var ifaceNames = [];
+    for (var i = 0; i < ifaces.length; i++) {
+      ifaceNames.push(ifaces[i].ifname || ifaces[i].name || ("iface" + i));
+    }
+
+    var isDl = cfg.mode === "dl";
+    var curTotal = 0;
+    var peakBytes = 0;
+    if (hist.length > 0) {
+      var lastSample = hist[hist.length - 1];
+      curTotal = isDl ? lastSample.dlTotal : lastSample.ulTotal;
+      for (var h = 0; h < hist.length; h++) {
+        var tot = isDl ? hist[h].dlTotal : hist[h].ulTotal;
+        if (tot > peakBytes) peakBytes = tot;
+      }
+    }
+    if (totalReadout) totalReadout.textContent = fmtBitRate(curTotal);
+    if (peakReadout) peakReadout.textContent = fmtBitRate(peakBytes);
+
+    var maxBytes = Math.max(125000, peakBytes * 1.18);
+    if (yMaxEl) yMaxEl.textContent = fmtBitRate(maxBytes);
+    if (yMidEl) yMidEl.textContent = fmtBitRate(maxBytes / 2);
+
+    layersG.innerHTML = "";
+    var maxSlots = Math.max(2, cfg.windowSamples);
+    if (hist.length >= 1 && ifaceNames.length > 0) {
+      var n = hist.length;
+      var cumulative = [];
+      for (var p = 0; p < n; p++) cumulative.push(0);
+
+      for (var w = 0; w < ifaceNames.length; w++) {
+        var wName = ifaceNames[w];
+        var col = wanColor(wName, w);
+        var topPts = [];
+        var botPts = [];
+        for (var j = 0; j < n; j++) {
+          var sample = hist[j];
+          var val = sample.byIface[wName]
+            ? (isDl ? sample.byIface[wName].rx : sample.byIface[wName].tx)
+            : 0;
+          var prevSum = cumulative[j];
+          var nextSum = prevSum + val;
+          cumulative[j] = nextSum;
+          var slotIdx = maxSlots - n + j;
+          var x = cfg.x0 + (slotIdx / (maxSlots - 1)) * cfg.w;
+          var yBot = cfg.yBot - (prevSum / maxBytes) * cfg.h;
+          var yTop = cfg.yBot - (nextSum / maxBytes) * cfg.h;
+          topPts.push(x.toFixed(1) + "," + yTop.toFixed(1));
+          botPts.unshift(x.toFixed(1) + "," + yBot.toFixed(1));
+        }
+        if (n === 1) {
+          var xRight = cfg.x0 + cfg.w;
+          var xLeftSingle = Math.max(cfg.x0, xRight - 8);
+          var prev0 = 0;
+          for (var w0 = 0; w0 < w; w0++) {
+            var s0 = hist[0].byIface[ifaceNames[w0]];
+            prev0 += s0 ? (isDl ? s0.rx : s0.tx) : 0;
+          }
+          var cur0 = hist[0].byIface[wName] ? (isDl ? hist[0].byIface[wName].rx : hist[0].byIface[wName].tx) : 0;
+          var yB0 = cfg.yBot - (prev0 / maxBytes) * cfg.h;
+          var yT0 = cfg.yBot - ((prev0 + cur0) / maxBytes) * cfg.h;
+          topPts = [xLeftSingle.toFixed(1) + "," + yT0.toFixed(1), xRight.toFixed(1) + "," + yT0.toFixed(1)];
+          botPts = [xRight.toFixed(1) + "," + yB0.toFixed(1), xLeftSingle.toFixed(1) + "," + yB0.toFixed(1)];
+        }
+        var poly = makeSvgEl("polygon", {
+          points: topPts.concat(botPts).join(" "),
+          fill: col,
+          "fill-opacity": state.theme === "light" ? "0.42" : "0.34",
+          stroke: col,
+          "stroke-width": "1.35"
+        });
+        layersG.appendChild(poly);
+      }
+
+      if (totalLine) {
+        var totPts = [];
+        for (var t = 0; t < n; t++) {
+          var tSlot = maxSlots - n + t;
+          var tx = cfg.x0 + (tSlot / (maxSlots - 1)) * cfg.w;
+          var ty = cfg.yBot - (cumulative[t] / maxBytes) * cfg.h;
+          totPts.push(tx.toFixed(1) + "," + ty.toFixed(1));
+        }
+        if (n === 1) {
+          var xR0 = cfg.x0 + cfg.w;
+          var xL0 = Math.max(cfg.x0, xR0 - 8);
+          var ty0 = cfg.yBot - (cumulative[0] / maxBytes) * cfg.h;
+          totPts = [xL0.toFixed(1) + "," + ty0.toFixed(1), xR0.toFixed(1) + "," + ty0.toFixed(1)];
+        }
+        totalLine.setAttribute("points", totPts.join(" "));
+      }
+    } else if (totalLine) {
+      totalLine.setAttribute("points", "");
+    }
+
+    if (legendEl) {
+      legendEl.innerHTML = "";
+      for (var l = 0; l < ifaces.length; l++) {
+        var inf = ifaces[l];
+        var lName = inf.ifname || inf.name || ("iface" + l);
+        var rate = isDl ? (Number(inf.rx_bps) || 0) : (Number(inf.tx_bps) || 0);
+        var item = makeEl("span", "legend-item");
+        var sw = makeEl("span", "swatch");
+        sw.style.background = wanColor(lName, l);
+        item.appendChild(sw);
+        item.appendChild(document.createTextNode(lName + " "));
+        item.appendChild(makeEl("strong", "", fmtBitRate(rate)));
+        legendEl.appendChild(item);
+      }
+    }
+
+    updateChartHoverDisplay(cfg, hist, ifaceNames, isDl);
+  }
+
+  function updateChartHoverDisplay(cfg, hist, ifaceNames, isDl) {
+    var cross = $(cfg.crosshairId);
+    var tip = $(cfg.tooltipId);
+    if (!cross || !tip) return;
+    var idx = cfg.hoverIdx;
+    if (idx < 0 || idx >= hist.length || hist.length < 2) {
+      cross.classList.add("hidden");
+      tip.classList.add("hidden");
+      return;
+    }
+    var maxSlots = Math.max(2, cfg.windowSamples);
+    var slotIdx = maxSlots - hist.length + idx;
+    var x = cfg.x0 + (slotIdx / (maxSlots - 1)) * cfg.w;
+    cross.setAttribute("x1", x.toFixed(1));
+    cross.setAttribute("x2", x.toFixed(1));
+    cross.classList.remove("hidden");
+
+    var sample = hist[idx];
+    var secAgo = hist.length - 1 - idx;
+    tip.innerHTML = "";
+    tip.appendChild(makeEl("div", "tooltip-row", secAgo === 0 ? "now" : ("-" + secAgo + "s")));
+    var sum = isDl ? sample.dlTotal : sample.ulTotal;
+    var totRow = makeEl("div", "tooltip-row");
+    totRow.appendChild(makeEl("span", "", "Total"));
+    totRow.appendChild(makeEl("strong", "", fmtBitRate(sum)));
+    tip.appendChild(totRow);
+
+    for (var i = 0; i < ifaceNames.length; i++) {
+      var nm = ifaceNames[i];
+      var val = sample.byIface[nm] ? (isDl ? sample.byIface[nm].rx : sample.byIface[nm].tx) : 0;
+      var row = makeEl("div", "tooltip-row");
+      var lbl = makeEl("span", "tooltip-lbl");
+      var sw = makeEl("span", "swatch");
+      sw.style.background = wanColor(nm, i);
+      lbl.appendChild(sw);
+      lbl.appendChild(document.createTextNode(nm));
+      row.appendChild(lbl);
+      row.appendChild(makeEl("strong", "", fmtBitRate(val)));
+      tip.appendChild(row);
+    }
+    tip.classList.remove("hidden");
+  }
+
+  function updateStackedCharts() {
+    renderStackedChartInto({
+)JUMPUP_HTML",
+    // Chunk 6 (13496 bytes)
+    R"JUMPUP_HTML(      svgId: "mc-chart-svg",
+      layersId: "mc-stacked-layers",
+      totalLineId: "mc-total-line",
+      legendId: "mc-chart-legend",
+      yMaxId: "mc-y-max",
+      yMidId: "mc-y-mid",
+      totalId: "mc-chart-total",
+      peakId: "mc-chart-peak",
+      crosshairId: "mc-crosshair",
+      tooltipId: "mc-chart-tooltip",
+      hoverIdx: state.mcHoverIdx,
+      mode: state.mcChartMode,
+      windowSamples: 60,
+      x0: 64,
+      w: 604,
+      yBot: 180,
+      h: 164
+    });
+
+    if (state.activeTab === "wans") {
+      renderStackedChartInto({
+        svgId: "wans-chart-svg",
+        layersId: "wans-stacked-layers",
+        totalLineId: "wans-total-line",
+        legendId: "wans-chart-legend",
+        yMaxId: "wans-y-max",
+        yMidId: "wans-y-mid",
+        totalId: "wans-chart-total",
+        peakId: null,
+        crosshairId: "wans-crosshair",
+        tooltipId: "wans-chart-tooltip",
+        hoverIdx: state.wansHoverIdx,
+        mode: state.wansChartMode,
+        windowSamples: 120,
+        x0: 68,
+        w: 878,
+        yBot: 188,
+        h: 172
+      });
+    }
+  }
+
+  function bindChartHover(overlayId, svgId, x0, w, maxSamples, setIdx) {
+    var ov = $(overlayId);
+    var svg = $(svgId);
+    if (!ov || !svg) return;
+    ov.addEventListener("mousemove", function(ev) {
+      if (typeof svg.getBoundingClientRect !== "function") return;
+      var rect = svg.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+      var viewW = svgId === "wans-chart-svg" ? 960 : 680;
+      var svgX = ((ev.clientX - rect.left) / rect.width) * viewW;
+      var ratio = Math.min(1, Math.max(0, (svgX - x0) / w));
+      var len = Math.min(state.wanStackHistory.length, maxSamples);
+      if (len < 2) {
+        setIdx(-1);
+      } else {
+        var slot = Math.round(ratio * (maxSamples - 1));
+        var sampleIdx = slot - (maxSamples - len);
+        setIdx(sampleIdx >= 0 && sampleIdx < len ? sampleIdx : -1);
+      }
+      updateStackedCharts();
+    });
+    ov.addEventListener("mouseleave", function() {
+      setIdx(-1);
+      updateStackedCharts();
+    });
+  }
+
+  // ============================================================================
+  // Live Multi-WAN Traffic Flow Topology SVG
+  // ============================================================================
+
+  function renderTrafficFlow() {
+    var svg = $("flow-svg");
+    if (!svg) return;
+    svg.innerHTML = "";
+
+    var ifaces = getActiveInterfaces(state.interfaces).slice(0, 6);
+    var st = state.status || {};
+    var mptcp = st.mptcp || state.mptcp || {};
+    var mptcpOn = Boolean(mptcp.enabled || mptcp.tunnel_active);
+    var allDown = Boolean(st.all_wans_down_paused);
+
+    var sumEl = $("flow-summary");
+    if (sumEl) {
+      if (allDown) sumEl.textContent = "Anti-Leak Barrier Engaged (All WANs Down)";
+      else if (mptcpOn) sumEl.textContent = "Swarm → WAN Gates → MPTCP VPS → Engine";
+      else sumEl.textContent = "Swarm → Multi-WAN PBR → Engine";
+    }
+
+    // Column headers
+    var hSwarm = makeSvgEl("text", { x: 10, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
+    hSwarm.textContent = "SWARM PEERS";
+    svg.appendChild(hSwarm);
+    var hGates = makeSvgEl("text", { x: 144, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
+    hGates.textContent = "WAN GATES";
+    svg.appendChild(hGates);
+    var hEng = makeSvgEl("text", { x: 368, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
+    hEng.textContent = "JUMPUP ENGINE";
+    svg.appendChild(hEng);
+
+    // Left: Swarm Peers node
+    var swarmY = 66;
+    var swarmH = 114;
+    svg.appendChild(makeSvgEl("rect", {
+      x: 8, y: swarmY, width: 100, height: swarmH, rx: 7,
+      fill: "var(--bg-well)", stroke: "var(--border-strong)", "stroke-width": "1.25"
+    }));
+    var swTitle = makeSvgEl("text", { x: 58, y: swarmY + 25, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700" });
+    swTitle.textContent = "BitTorrent";
+    svg.appendChild(swTitle);
+    var swSub = makeSvgEl("text", { x: 58, y: swarmY + 41, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.5" });
+    swSub.textContent = "Swarm";
+    svg.appendChild(swSub);
+    var swPeers = makeSvgEl("text", { x: 58, y: swarmY + 70, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "14.5", "font-weight": "700", "font-family": "var(--font-mono)" });
+    swPeers.textContent = String(st.active_peers || 0) + " peers";
+    svg.appendChild(swPeers);
+    var swRate = makeSvgEl("text", { x: 58, y: swarmY + 92, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.8", "font-weight": "600", "font-family": "var(--font-mono)" });
+    swRate.textContent = "↓ " + fmtRate(st.dl_rate || 0);
+    svg.appendChild(swRate);
+
+    // Right: JumpUp Engine & Verified Storage node
+    var engX = 368;
+    var engY = 58;
+    var engW = 124;
+    var engH = 128;
+    svg.appendChild(makeSvgEl("rect", {
+      x: engX, y: engY, width: engW, height: engH, rx: 7,
+      fill: "var(--bg-well)",
+      stroke: allDown ? "var(--err)" : "var(--border-strong)",
+      "stroke-width": allDown ? "1.6" : "1.25"
+    }));
+    var eTitle = makeSvgEl("text", { x: engX + engW / 2, y: engY + 24, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700" });
+    eTitle.textContent = "JumpUp Engine";
+    svg.appendChild(eTitle);
+    var eTor = makeSvgEl("text", { x: engX + engW / 2, y: engY + 44, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.5", "font-family": "var(--font-mono)" });
+    eTor.textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0) + " active";
+    svg.appendChild(eTor);
+    var eDl = makeSvgEl("text", { x: engX + engW / 2, y: engY + 68, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700", "font-family": "var(--font-mono)" });
+    eDl.textContent = "↓ " + fmtRate(st.dl_rate || 0);
+    svg.appendChild(eDl);
+    var eUl = makeSvgEl("text", { x: engX + engW / 2, y: engY + 86, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "11.5", "font-weight": "600", "font-family": "var(--font-mono)" });
+    eUl.textContent = "↑ " + fmtRate(st.ul_rate || 0);
+    svg.appendChild(eUl);
+    var eVer = makeSvgEl("text", { x: engX + engW / 2, y: engY + 110, "text-anchor": "middle", fill: "var(--text-primary)", "fill-opacity": "0.85", "font-size": "10.2", "font-family": "var(--font-mono)" });
+    eVer.textContent = "Verified " + fmtBytes(st.verified_bytes || 0);
+    svg.appendChild(eVer);
+
+    if (mptcpOn) {
+      svg.appendChild(makeSvgEl("rect", {
+        x: 332, y: 198, width: 160, height: 32, rx: 5,
+        fill: "var(--violet-soft)", stroke: "var(--violet)", "stroke-width": "1.1"
+      }));
+      var mpTxt = makeSvgEl("text", { x: 412, y: 218, "text-anchor": "middle", fill: "var(--violet)", "font-size": "10.5", "font-weight": "700", "font-family": "var(--font-mono)" });
+      mpTxt.textContent = mptcp.tunnel_active ? "MPTCP VPS ACTIVE" : "MPTCP ENABLED";
+      svg.appendChild(mpTxt);
+    }
+
+    if (ifaces.length === 0) {
+      var emp = makeSvgEl("text", { x: 236, y: 125, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "11.5" });
+      emp.textContent = "No WAN gates active";
+      svg.appendChild(emp);
+      return;
+    }
+
+    var maxLinkRx = 1;
+    for (var m = 0; m < ifaces.length; m++) {
+      var rxm = Number(ifaces[m].rx_bps) || 0;
+      if (rxm > maxLinkRx) maxLinkRx = rxm;
+    }
+
+    var count = ifaces.length;
+    var areaTop = 26;
+    var areaH = mptcpOn ? 166 : 210;
+    var slotH = areaH / count;
+    var boxH = Math.min(37, Math.max(26, slotH - 5));
+
+    for (var i = 0; i < count; i++) {
+      var inf = ifaces[i];
+      var name = inf.ifname || inf.name || ("wan" + i);
+      var wanSt = String(inf.state || "DOWN").toUpperCase();
+      var disabled = inf.enabled === false || wanSt === "DISABLED_BY_USER";
+      var down = wanSt === "DOWN" || disabled;
+      var degraded = wanSt === "DEGRADED" || wanSt === "WARMUP";
+      var col = down ? "var(--border-strong)" : wanColor(name, i);
+      var cy = areaTop + i * slotH + slotH / 2;
+      var by = cy - boxH / 2;
+      var rx = Number(inf.rx_bps) || 0;
+      var tx = Number(inf.tx_bps) || 0;
+      var activeFlow = !down && (rx + tx) > 500;
+      var strokeW = down ? 1.1 : (1.6 + (rx / maxLinkRx) * 3.0);
+
+      var leftFrac = count === 1 ? 0.5 : (i / (count - 1));
+      var leftPathD = "M 108 " + (swarmY + 18 + leftFrac * (swarmH - 36)).toFixed(1) +
+        " C 126 " + (swarmY + swarmH / 2).toFixed(1) + ", 128 " + cy.toFixed(1) + ", 144 " + cy.toFixed(1);
+      var rightTargetY = engY + 24 + leftFrac * (engH - 48);
+      var rightPathD = "M 328 " + cy.toFixed(1) +
+        " C 344 " + cy.toFixed(1) + ", 350 " + rightTargetY.toFixed(1) + ", " + engX + " " + rightTargetY.toFixed(1);
+
+      var pLeft = makeSvgEl("path", {
+        d: leftPathD,
+        fill: "none",
+        stroke: col,
+        "stroke-width": strokeW.toFixed(2),
+        "stroke-opacity": down ? "0.4" : "0.85"
+      });
+      var pRight = makeSvgEl("path", {
+        d: rightPathD,
+        fill: "none",
+        stroke: col,
+        "stroke-width": strokeW.toFixed(2),
+        "stroke-opacity": down ? "0.4" : "0.85"
+      });
+      if (activeFlow) {
+        pLeft.setAttribute("class", "flow-stream-anim");
+        pRight.setAttribute("class", "flow-stream-anim");
+      } else if (down) {
+        pLeft.setAttribute("stroke-dasharray", "3 4");
+        pRight.setAttribute("stroke-dasharray", "3 4");
+      }
+      svg.appendChild(pLeft);
+      svg.appendChild(pRight);
+
+      // Gate pill node
+      var gateStroke = down ? (wanSt === "DOWN" ? "var(--err)" : "var(--border)") : (degraded ? "var(--warn)" : col);
+      svg.appendChild(makeSvgEl("rect", {
+        x: 144, y: by.toFixed(1), width: 184, height: boxH.toFixed(1), rx: 6,
+        fill: "var(--bg-well)", stroke: gateStroke, "stroke-width": "1.25"
+      }));
+      svg.appendChild(makeSvgEl("circle", {
+        cx: 155, cy: cy.toFixed(1), r: 4, fill: down ? "var(--text-secondary)" : col
+      }));
+
+      var gName = makeSvgEl("text", {
+        x: 165, y: (cy - 2).toFixed(1),
+        fill: down ? "var(--text-secondary)" : "var(--text-primary)",
+        "font-size": "11.2", "font-weight": "700", "font-family": "var(--font-mono)"
+      });
+      gName.textContent = name.length > 13 ? (name.slice(0, 12) + "…") : name;
+      svg.appendChild(gName);
+
+      var gRate = makeSvgEl("text", {
+        x: 320, y: (cy - 2).toFixed(1), "text-anchor": "end",
+        fill: down ? "var(--text-secondary)" : "var(--text-primary)",
+        "font-size": "10.6", "font-weight": "600", "font-family": "var(--font-mono)"
+      });
+      gRate.textContent = down ? (disabled ? "DISABLED" : "DOWN") : fmtBitRate(rx);
+      svg.appendChild(gRate);
+
+      var gMeta = makeSvgEl("text", {
+        x: 165, y: (cy + 11).toFixed(1),
+        fill: down ? "var(--text-secondary)" : "var(--text-primary)",
+        "fill-opacity": down ? "0.85" : "0.82",
+        "font-size": "9.8", "font-family": "var(--font-mono)"
+      });
+      gMeta.textContent = down
+        ? (inf.type || "WAN")
+        : ((inf.active_peers || 0) + "p · " + (Number(inf.ewma_rtt_ms) || 0).toFixed(0) + "ms");
+      svg.appendChild(gMeta);
+    }
+
+    if (allDown) {
+      svg.appendChild(makeSvgEl("line", {
+        x1: 348, y1: 26, x2: 348, y2: 228,
+        stroke: "var(--err)", "stroke-width": "2.4", "stroke-dasharray": "5 4"
+      }));
+    }
+  }
+
+  // ============================================================================
+  // Global Status & Settings Rendering
+  // ============================================================================
+
   function renderGeneralSettings(g) {
     if (!g) return;
     state.general = g;
@@ -911,213 +3119,453 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       if (elMct && activeEl !== elMct) elMct.value = String(g.max_connections_per_torrent != null ? g.max_connections_per_torrent : 50);
       if (elLp && activeEl !== elLp) elLp.value = String(g.listen_port != null ? g.listen_port : 6881);
       if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "./downloads";
-      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
+)JUMPUP_HTML",
+    // Chunk 7 (13486 bytes)
+    R"JUMPUP_HTML(      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
       if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
       if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
       if ($(prefix + "-enable-pex")) $(prefix + "-enable-pex").checked = g.enable_pex !== false;
       if ($(prefix + "-enable-lsd")) $(prefix + "-enable-lsd").checked = Boolean(g.enable_lsd);
     };
-    fillForm("tab");
-    fillForm("mod");
+    if (!state.tabSettingsDirty) fillForm("tab");
+    if (!state.modSettingsDirty) fillForm("mod");
   }
+
   function renderStatus(st) {
     if (!st) return;
     state.status = st;
-    $("all-down-banner").classList.toggle("hidden", !st.all_wans_down_paused);
-    $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
-    $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
-    $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
-    $("kpi-tx-total").textContent = "Tx: " + fmtBytes(st.total_tx_bytes || 0);
-    $("kpi-torrents").textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0);
-    $("kpi-peers").textContent = String(st.active_peers || 0);
-    $("kpi-verified").textContent = fmtBytes(st.verified_bytes || 0);
+    if ($("all-down-banner")) $("all-down-banner").classList.toggle("hidden", !st.all_wans_down_paused);
+    if ($("kpi-dl-rate")) $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
+    if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
+    if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
+    if ($("kpi-tx-total")) $("kpi-tx-total").textContent = "Tx: " + fmtBytes(st.total_tx_bytes || 0);
+    if ($("kpi-torrents")) $("kpi-torrents").textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0);
+    if ($("kpi-peers")) $("kpi-peers").textContent = String(st.active_peers || 0);
+    if ($("kpi-verified")) $("kpi-verified").textContent = fmtBytes(st.verified_bytes || 0);
     if (st.general) renderGeneralSettings(st.general);
+
     var m = st.mptcp || state.mptcp;
     if (m) {
-      $("kpi-mptcp").textContent = m.tunnel_active ? "Tunnel Active" : (m.enabled ? "Enabled" : "Standby");
-      $("kpi-mptcp-sub").textContent = m.supported ? ("Path: " + (m.path_manager || "kernel")) : "Kernel MPTCP unavailable";
+      if ($("kpi-mptcp")) $("kpi-mptcp").textContent = m.tunnel_active ? "Tunnel Active" : (m.enabled ? "Enabled" : "Standby");
+      if ($("kpi-mptcp-sub")) $("kpi-mptcp-sub").textContent = m.supported ? ("Path: " + (m.path_manager || "kernel")) : "Direct PBR mode";
     }
+
     var pills = $("cap-pills");
     if (pills) {
       pills.innerHTML = "";
       var addPill = function(label, cls) {
         pills.appendChild(makeEl("span", "pill " + (cls || ""), label));
       };
-      addPill(String(st.platform || "unknown").toUpperCase(), "pill-info");
+      addPill(String(st.platform || "unknown").toUpperCase(), "");
       var caps = st.capabilities || {};
       if (caps.pbr_supported) addPill("PBR", "");
       if (caps.antileak_supported) addPill("ANTI-LEAK", "");
       if (caps.fwmark_supported) addPill("FWMARK", "");
-      if (caps.mptcp_supported) addPill("MPTCP", "pill-violet");
-      if (caps.has_elevation) addPill("ELEVATED", "pill-live");
+      if (caps.mptcp_supported) addPill("MPTCP", "");
+      if (caps.has_elevation) addPill("ELEVATED", "");
     }
-    state.globalHistory.push({ dl: Number(st.dl_rate) || 0, ul: Number(st.ul_rate) || 0 });
-    if (state.globalHistory.length > 60) state.globalHistory.shift();
-    updateGlobalChart();
-  }
-)JUMPUP_HTML",
 
-    // Chunk 9: Per-WAN interface cards + toggle & policy handlers
-    R"JUMPUP_HTML(  function updateSparkline(svgEl, hist) {
+    state.globalHistory.push({ dl: Number(st.dl_rate) || 0, ul: Number(st.ul_rate) || 0 });
+    if (state.globalHistory.length > 120) state.globalHistory.shift();
+    renderTrafficFlow();
+  }
+
+  // ============================================================================
+  // WAN Interfaces: Right Rail (Mission Control) + Telemetry Matrix (#panel-wans)
+  // ============================================================================
+
+  function updateSparkline(svgEl, hist) {
     if (!svgEl || !hist || !hist.length) return;
     var maxB = 1024;
     for (var i = 0; i < hist.length; i++) {
       if (hist[i].rx > maxB) maxB = hist[i].rx;
       if (hist[i].tx > maxB) maxB = hist[i].tx;
     }
+    var maxSlots = 120;
     var n = hist.length;
-    var rxPts = [], txPts = [];
+    var rxPts = [];
+    var txPts = [];
     for (var j = 0; j < n; j++) {
-      var x = n === 1 ? 220 : (j / (n - 1)) * 220;
-      var yRx = 40 - (hist[j].rx / maxB) * 36;
-      var yTx = 40 - (hist[j].tx / maxB) * 36;
+      var slotIdx = maxSlots - n + j;
+      var x = (slotIdx / (maxSlots - 1)) * 132;
+      var yRx = 26 - (hist[j].rx / maxB) * 23;
+      var yTx = 26 - (hist[j].tx / maxB) * 23;
       rxPts.push(x.toFixed(1) + "," + yRx.toFixed(1));
       txPts.push(x.toFixed(1) + "," + yTx.toFixed(1));
+    }
+    if (n === 1) {
+      var yRx0 = 26 - (hist[0].rx / maxB) * 23;
+      var yTx0 = 26 - (hist[0].tx / maxB) * 23;
+      rxPts = ["126.0," + yRx0.toFixed(1), "132.0," + yRx0.toFixed(1)];
+      txPts = ["126.0," + yTx0.toFixed(1), "132.0," + yTx0.toFixed(1)];
     }
     var lines = svgEl.querySelectorAll("polyline");
     if (lines[0]) lines[0].setAttribute("points", rxPts.join(" "));
     if (lines[1]) lines[1].setAttribute("points", txPts.join(" "));
   }
-  function createIfaceCard(iface) {
-    var name = iface.ifname || iface.name || "unknown";
-    var card = makeEl("article", "card iface-card");
-    card.setAttribute("data-iface", name);
 
-    var head = makeEl("div", "iface-head");
-    var titleWrap = makeEl("div", "iface-title");
-    var nameEl = makeEl("span", "iface-name", name);
-    var typeBadge = makeEl("span", "pill", iface.type || "Unknown");
-    var stateBadge = makeEl("span", statePillClass(iface.state), iface.state || "DOWN");
-    titleWrap.appendChild(nameEl);
-    titleWrap.appendChild(typeBadge);
-    titleWrap.appendChild(stateBadge);
+  function createWanRailNode(iface, idx) {
+    var name = iface.ifname || iface.name || "unknown";
+    var node = makeEl("div", "wan-node");
+    node.setAttribute("data-iface", name);
+
+    var top = makeEl("div", "wan-node-top");
+    var idWrap = makeEl("div", "wan-node-id");
+    var swatch = makeEl("span", "swatch");
+    swatch.style.background = wanColor(name, idx);
+    var nameEl = makeEl("span", "wan-node-name", name);
+    idWrap.appendChild(swatch);
+    idWrap.appendChild(nameEl);
+    var stBadge = makeEl("span", statePillClass(iface.state), iface.state || "DOWN");
+    top.appendChild(idWrap);
+    top.appendChild(stBadge);
+    node.appendChild(top);
+
+    var rates = makeEl("div", "wan-node-rates");
+    var rxEl = makeEl("span", "", "↓ 0 bit/s");
+    var txEl = makeEl("span", "muted-text", "↑ 0 bit/s");
+    rates.appendChild(rxEl);
+    rates.appendChild(txEl);
+    node.appendChild(rates);
+
+    var stats = makeEl("div", "wan-node-stats");
+    var rttEl = makeEl("span", "", "RTT --");
+    var scoreEl = makeEl("span", "", "Score --");
+    var peersEl = makeEl("span", "", "Peers 0/0");
+    stats.appendChild(rttEl);
+    stats.appendChild(scoreEl);
+    stats.appendChild(peersEl);
+    node.appendChild(stats);
+
+    var mBar = makeEl("div", "bar-track hidden");
+    var mFill = makeEl("div", "bar-fill bar-fill-warn");
+    mBar.appendChild(mFill);
+    node.appendChild(mBar);
+
+    var actions = makeEl("div", "wan-node-actions");
+    var btnGroup = makeEl("div", "btn-group");
+
+    var btnFilter = makeEl("button", "btn btn-sm", "Filter");
+    btnFilter.type = "button";
+    btnFilter.setAttribute("aria-label", "Filter transfers by " + name);
+    btnFilter.addEventListener("click", function() {
+      toggleWanFilter(name);
+    });
+
+    var btnInspect = makeEl("button", "btn btn-sm", "Inspect");
+    btnInspect.type = "button";
+    btnInspect.setAttribute("aria-label", "Inspect " + name + " interface");
+    btnInspect.addEventListener("click", function() {
+      state.expandedWans[name] = true;
+      switchTab("wans");
+      renderInterfaces(state.interfaces);
+    });
+
+    btnGroup.appendChild(btnFilter);
+    btnGroup.appendChild(btnInspect);
 
     var btnToggle = makeEl("button", "btn btn-sm", "Disable");
     btnToggle.type = "button";
     btnToggle.setAttribute("data-iface", name);
     btnToggle.setAttribute("data-action", "disable");
-    btnToggle.addEventListener("click", function() { handleToggleIface(name, btnToggle); });
-    head.appendChild(titleWrap);
-    head.appendChild(btnToggle);
-    card.appendChild(head);
+    btnToggle.setAttribute("aria-label", "Disable " + name);
+    btnToggle.addEventListener("click", function() {
+      handleToggleIface(name, btnToggle);
+    });
 
-    var metaEl = makeEl("div", "iface-meta");
-    card.appendChild(metaEl);
+    actions.appendChild(btnGroup);
+    actions.appendChild(btnToggle);
+    node.appendChild(actions);
 
-    var bwHeader = makeEl("div", "bar-label");
-    var rxText = makeEl("strong", "mono", "Rx: 0 B/s");
-    var txText = makeEl("strong", "mono", "Tx: 0 B/s");
-    bwHeader.appendChild(rxText);
-    bwHeader.appendChild(txText);
-    card.appendChild(bwHeader);
-
-    var breakdownEl = makeEl("div", "brand-sub");
-    card.appendChild(breakdownEl);
-
-    var svgNs = "http:" + "//www.w3.org/2000/svg";
-    var spark = document.createElementNS(svgNs, "svg");
-    spark.setAttribute("class", "spark-svg");
-    spark.setAttribute("viewBox", "0 0 220 42");
-    spark.setAttribute("preserveAspectRatio", "none");
-    var pRx = document.createElementNS(svgNs, "polyline");
-    pRx.setAttribute("fill", "none");
-    pRx.setAttribute("stroke", "var(--accent)");
-    pRx.setAttribute("stroke-width", "1.8");
-    var pTx = document.createElementNS(svgNs, "polyline");
-    pTx.setAttribute("fill", "none");
-    pTx.setAttribute("stroke", "var(--green)");
-    pTx.setAttribute("stroke-width", "1.4");
-    spark.appendChild(pRx);
-    spark.appendChild(pTx);
-    card.appendChild(spark);
-
-    var metrics = makeEl("div", "metrics-row");
-    var mkMetric = function(lbl) {
-      var b = makeEl("div", "metric-box");
-      b.appendChild(makeEl("span", "", lbl));
-      var v = makeEl("strong", "", "--");
-      b.appendChild(v);
-      metrics.appendChild(b);
-      return v;
+    return {
+      root: node,
+      name: name,
+      swatch: swatch,
+      stBadge: stBadge,
+      rxEl: rxEl,
+      txEl: txEl,
+      rttEl: rttEl,
+      scoreEl: scoreEl,
+      peersEl: peersEl,
+      mBar: mBar,
+      mFill: mFill,
+      btnFilter: btnFilter,
+      btnToggle: btnToggle
     };
-    var rttEl = mkMetric("RTT / Jitter");
-    var lossEl = mkMetric("Loss");
-    var scoreEl = mkMetric("Score");
-    var peersEl = mkMetric("Peers");
-    card.appendChild(metrics);
+  }
 
-    var dlWrap = makeEl("div", "bar-wrap");
-    var dlLbl = makeEl("div", "bar-label");
-    dlLbl.appendChild(makeEl("span", "", "DL Utilization"));
-    var dlPct = makeEl("span", "mono", "0%");
-    dlLbl.appendChild(dlPct);
-    var dlTrack = makeEl("div", "bar-track");
-    var dlFill = makeEl("div", "bar-fill");
-    dlTrack.appendChild(dlFill);
-    dlWrap.appendChild(dlLbl);
-    dlWrap.appendChild(dlTrack);
-    card.appendChild(dlWrap);
+  function updateWanRailNode(ref, iface, idx) {
+    var name = iface.ifname || iface.name || ref.name;
+    var st = String(iface.state || "DOWN").toUpperCase();
+    var isDisabled = iface.enabled === false || st === "DISABLED_BY_USER";
 
-    var meteredWrap = makeEl("div", "bar-wrap");
-    var mLbl = makeEl("div", "bar-label");
-    mLbl.appendChild(makeEl("span", "", "Metered Quota"));
-    var mText = makeEl("span", "mono", "Unlimited");
-    mLbl.appendChild(mText);
-    var mTrack = makeEl("div", "bar-track");
-    var mFill = makeEl("div", "bar-fill bar-fill-warn");
-    mTrack.appendChild(mFill);
-    meteredWrap.appendChild(mLbl);
-    meteredWrap.appendChild(mTrack);
-    card.appendChild(meteredWrap);
+    ref.swatch.style.background = wanColor(name, idx);
+    ref.stBadge.className = statePillClass(st);
+    ref.stBadge.textContent = st;
+    ref.root.classList.toggle("wan-node-filtered", state.filterWan === name);
+    ref.btnFilter.classList.toggle("btn-active-toggle", state.filterWan === name);
 
-    var details = makeEl("details", "policy-box");
-    details.appendChild(makeEl("summary", "", "Policy Settings"));
-    var pForm = makeEl("form", "form-grid");
+    var rx = Number(iface.rx_bps) || 0;
+    var tx = Number(iface.tx_bps) || 0;
+    ref.rxEl.textContent = "↓ " + fmtBitRate(rx);
+    ref.txEl.textContent = "↑ " + fmtBitRate(tx);
+
+    var rtt = Number(iface.ewma_rtt_ms) || 0;
+    var loss = (Number(iface.ewma_loss) || 0) * 100;
+    ref.rttEl.textContent = isDisabled || st === "DOWN" ? "RTT --" : (rtt.toFixed(0) + "ms · " + loss.toFixed(1) + "%");
+    ref.scoreEl.textContent = isDisabled || st === "DOWN" ? "Score --" : ("Score " + (Number(iface.score) || 0).toFixed(0));
+    ref.peersEl.textContent = (iface.active_peers || 0) + "/" + (iface.max_peers != null ? iface.max_peers : 64) + "p";
+
+    var isMetered = Boolean(iface.metered || iface.is_metered);
+    var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
+    var usedBytes = Number(iface.metered_bytes_used) || 0;
+    if (isMetered && limitBytes > 0) {
+      var mPct = Math.min(100, (usedBytes / limitBytes) * 100);
+      ref.mBar.classList.remove("hidden");
+      ref.mFill.style.width = mPct.toFixed(1) + "%";
+      ref.mFill.className = "bar-fill " + (iface.metered_cap_reached ? "bar-fill-err" : "bar-fill-warn");
+    } else {
+      ref.mBar.classList.add("hidden");
+    }
+
+    var nextAction = isDisabled ? "enable" : "disable";
+    ref.btnToggle.setAttribute("data-action", nextAction);
+    ref.btnToggle.setAttribute("aria-label", (isDisabled ? "Enable " : "Disable ") + name);
+    ref.btnToggle.textContent = isDisabled ? "Enable" : "Disable";
+    ref.btnToggle.className = isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
+  }
+
+  function createIfaceMatrixItem(iface, idx) {
+    var name = iface.ifname || iface.name || "unknown";
+    var wrap = makeEl("div", "wan-matrix-item");
+    wrap.setAttribute("data-iface", name);
+
+    var row = makeEl("div", "wan-matrix-row");
+
+    var btnExpand = makeEl("button", "wan-expand-btn", "▸");
+    btnExpand.type = "button";
+    btnExpand.setAttribute("aria-expanded", "false");
+    btnExpand.setAttribute("aria-label", "Expand details for " + name);
+    row.appendChild(btnExpand);
+
+    var nameCell = makeEl("div", "wan-node-id");
+    var swatch = makeEl("span", "swatch");
+    swatch.style.background = wanColor(name, idx);
+    var nameStrong = makeEl("strong", "mono", name);
+    nameCell.appendChild(swatch);
+    nameCell.appendChild(nameStrong);
+    row.appendChild(nameCell);
+
+    var typeEl = makeEl("span", "muted-text", iface.type || "Unknown");
+    row.appendChild(typeEl);
+
+    var stWrap = makeEl("div", "");
+    var stBadge = makeEl("span", statePillClass(iface.state), iface.state || "DOWN");
+    stWrap.appendChild(stBadge);
+    row.appendChild(stWrap);
+
+    var dlEl = makeEl("span", "mono", "0 bit/s");
+    var ulEl = makeEl("span", "mono", "0 bit/s");
+    var rttEl = makeEl("span", "mono", "--");
+    var lossEl = makeEl("span", "mono", "--");
+    var scoreEl = makeEl("span", "mono", "--");
+    var peersEl = makeEl("span", "mono", "0 / 0");
+    row.appendChild(dlEl);
+    row.appendChild(ulEl);
+    row.appendChild(rttEl);
+    row.appendChild(lossEl);
+    row.appendChild(scoreEl);
+    row.appendChild(peersEl);
+
+    var useWrap = makeEl("div", "");
+    var useTrack = makeEl("div", "bar-track");
+    var useFill = makeEl("div", "bar-fill");
+    useTrack.appendChild(useFill);
+    useWrap.appendChild(useTrack);
+    row.appendChild(useWrap);
+
+    var spark = makeSvgEl("svg", { class: "spark-svg", viewBox: "0 0 132 28", preserveAspectRatio: "none" });
+    spark.appendChild(makeSvgEl("polyline", { fill: "none", stroke: "var(--text-primary)", "stroke-opacity": "0.78", "stroke-width": "1.5" }));
+    spark.appendChild(makeSvgEl("polyline", { fill: "none", stroke: "var(--ok)", "stroke-width": "1.2" }));
+    row.appendChild(spark);
+
+    var btnToggle = makeEl("button", "btn btn-sm", "Disable");
+    btnToggle.type = "button";
+    btnToggle.setAttribute("data-iface", name);
+    btnToggle.setAttribute("data-action", "disable");
+    btnToggle.setAttribute("aria-label", "Disable " + name);
+    btnToggle.addEventListener("click", function(ev) {
+      ev.stopPropagation();
+      handleToggleIface(name, btnToggle);
+    });
+    row.appendChild(btnToggle);
+    wrap.appendChild(row);
+
+    // Expandable 3-column Drawer: Addressing & Routing | Traffic | Policy
+    var drawer = makeEl("div", "wan-drawer hidden");
+    var cols = makeEl("div", "wan-drawer-cols");
+
+    // Col 1: Addressing & Routing
+    var colAddr = makeEl("div", "drawer-col");
+    colAddr.appendChild(makeEl("h4", "", "Addressing & Routing"));
+    var addrTable = makeEl("div", "kv-table");
+    var mkKv = function(parent, label) {
+      var line = makeEl("div", "kv-line");
+      line.appendChild(makeEl("span", "", label));
+      var val = makeEl("strong", "", "--");
+      line.appendChild(val);
+      parent.appendChild(line);
+      return val;
+    };
+    var kvIpv4 = mkKv(addrTable, "IPv4");
+    var kvIpv6 = mkKv(addrTable, "IPv6");
+    var kvGw = mkKv(addrTable, "Gateway");
+    var kvMark = mkKv(addrTable, "fwmark / table");
+    var kvMacMtu = mkKv(addrTable, "MAC / MTU");
+    var kvLink = mkKv(addrTable, "Link");
+    colAddr.appendChild(addrTable);
+    cols.appendChild(colAddr);
+
+    // Col 2: Traffic (incl. ewma_block_latency_ms & Metered Quota)
+    var colTraf = makeEl("div", "drawer-col");
+    colTraf.appendChild(makeEl("h4", "", "Traffic"));
+    var trafTable = makeEl("div", "kv-table");
+    var kvTorrentTraffic = mkKv(trafTable, "Torrent traffic");
+    var kvBgTraffic = mkKv(trafTable, "OS background");
+    var kvTotals = mkKv(trafTable, "Total since start");
+    var kvPeerBreakdown = mkKv(trafTable, "Peers");
+    var kvBlockLat = mkKv(trafTable, "Block latency");
+    var kvCapEst = mkKv(trafTable, "Capacity est.");
+    colTraf.appendChild(trafTable);
+
+    var quotaBox = makeEl("div", "quota-box");
+    var quotaHdr = makeEl("div", "quota-hdr");
+    quotaHdr.appendChild(makeEl("span", "", "Metered quota"));
+    var quotaTxt = makeEl("span", "mono", "Unmetered");
+)JUMPUP_HTML",
+    // Chunk 8 (13464 bytes)
+    R"JUMPUP_HTML(    quotaHdr.appendChild(quotaTxt);
+    var quotaTrack = makeEl("div", "bar-track");
+    var quotaFill = makeEl("div", "bar-fill bar-fill-warn");
+    quotaTrack.appendChild(quotaFill);
+    quotaBox.appendChild(quotaHdr);
+    quotaBox.appendChild(quotaTrack);
+    colTraf.appendChild(quotaBox);
+    cols.appendChild(colTraf);
+
+    // Col 3: Policy
+    var colPol = makeEl("div", "drawer-col");
+    colPol.appendChild(makeEl("h4", "", "Policy"));
+    var pForm = makeEl("form", "policy-form");
     var mkInput = function(lbl, type, val, step) {
-      var wrap = makeEl("div", "field");
-      wrap.appendChild(makeEl("span", "", lbl));
+      var wrapF = makeEl("div", "field");
+      wrapF.appendChild(makeEl("span", "", lbl));
       var inp = document.createElement("input");
       inp.type = type;
       if (type === "checkbox") inp.checked = Boolean(val);
       else inp.value = String(val);
       if (step) inp.setAttribute("step", step);
-      wrap.appendChild(inp);
-      pForm.appendChild(wrap);
+      wrapF.appendChild(inp);
+      pForm.appendChild(wrapF);
       return inp;
     };
     var inpMetered = mkInput("Metered", "checkbox", iface.metered);
     var inpCap = mkInput("Cap (MB, 0=none)", "number", iface.metered_cap_mb || 0);
-    var inpCost = mkInput("Cost Weight (>=1)", "number", iface.cost_weight || 1.0, "0.1");
-    var inpMaxP = mkInput("Max Peers", "number", iface.max_peers != null ? iface.max_peers : 64);
-    var inpTgtP = mkInput("Target Peers", "number", iface.target_peers != null ? iface.target_peers : 16);
-    var inpOut = mkInput("Outbound Only", "checkbox", iface.outbound_only);
-    var btnSave = makeEl("button", "btn btn-primary btn-sm", "Save Policy");
+    var inpCost = mkInput("Cost weight (>= 1)", "number", iface.cost_weight || 1.0, "0.1");
+    var inpMaxP = mkInput("Max peers", "number", iface.max_peers != null ? iface.max_peers : 64);
+    var inpTgtP = mkInput("Target peers", "number", iface.target_peers != null ? iface.target_peers : 16);
+    var inpOut = mkInput("Outbound only", "checkbox", iface.outbound_only);
+    var btnSave = makeEl("button", "btn btn-primary btn-sm", "Save policy");
     btnSave.type = "button";
-    btnSave.addEventListener("click", function() { handleSavePolicy(name, ref); });
     pForm.appendChild(btnSave);
-    details.appendChild(pForm);
-    card.appendChild(details);
+    colPol.appendChild(pForm);
+    cols.appendChild(colPol);
+
+    drawer.appendChild(cols);
+    wrap.appendChild(drawer);
 
     var ref = {
-      root: card, name: name, typeBadge: typeBadge, stateBadge: stateBadge, btnToggle: btnToggle,
-      metaEl: metaEl, rxText: rxText, txText: txText, breakdownEl: breakdownEl, spark: spark,
-      rttEl: rttEl, lossEl: lossEl, scoreEl: scoreEl, peersEl: peersEl,
-      dlPct: dlPct, dlFill: dlFill, meteredWrap: meteredWrap, mText: mText, mFill: mFill,
-      details: details, inpMetered: inpMetered, inpCap: inpCap, inpCost: inpCost,
-      inpMaxP: inpMaxP, inpTgtP: inpTgtP, inpOut: inpOut, btnSave: btnSave
+      root: wrap,
+      name: name,
+      swatch: swatch,
+      btnExpand: btnExpand,
+      typeEl: typeEl,
+      stBadge: stBadge,
+      dlEl: dlEl,
+      ulEl: ulEl,
+      rttEl: rttEl,
+      lossEl: lossEl,
+      scoreEl: scoreEl,
+      peersEl: peersEl,
+      useFill: useFill,
+      spark: spark,
+      btnToggle: btnToggle,
+      drawer: drawer,
+      kvIpv4: kvIpv4,
+      kvIpv6: kvIpv6,
+      kvGw: kvGw,
+      kvMark: kvMark,
+      kvMacMtu: kvMacMtu,
+      kvLink: kvLink,
+      kvTorrentTraffic: kvTorrentTraffic,
+      kvBgTraffic: kvBgTraffic,
+      kvTotals: kvTotals,
+      kvPeerBreakdown: kvPeerBreakdown,
+      kvBlockLat: kvBlockLat,
+      kvCapEst: kvCapEst,
+      quotaTxt: quotaTxt,
+      quotaFill: quotaFill,
+      inpMetered: inpMetered,
+      inpCap: inpCap,
+      inpCost: inpCost,
+      inpMaxP: inpMaxP,
+      inpTgtP: inpTgtP,
+      inpOut: inpOut,
+      btnSave: btnSave
     };
+
+    var toggleExpand = function() {
+      var nextOpen = !state.expandedWans[name];
+      state.expandedWans[name] = nextOpen;
+      ref.drawer.classList.toggle("hidden", !nextOpen);
+      ref.btnExpand.textContent = nextOpen ? "▾" : "▸";
+      ref.btnExpand.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+    };
+    btnExpand.addEventListener("click", toggleExpand);
+    row.addEventListener("click", function(ev) {
+      if (ev.target === btnToggle || ev.target === btnExpand) return;
+      toggleExpand();
+    });
+    btnSave.addEventListener("click", function() {
+      handleSavePolicy(name, ref);
+    });
+
     return ref;
   }
-)JUMPUP_HTML",
 
-    // Chunk 10: Update Iface Card, Render Interfaces, Toggle & Policy Handlers
-    R"JUMPUP_HTML(  function updateIfaceCard(ref, iface) {
+  function updateIfaceMatrixItem(ref, iface, idx) {
     var name = iface.ifname || iface.name || ref.name;
     var st = String(iface.state || "DOWN").toUpperCase();
-    var isDisabled = (iface.enabled === false) || st === "DISABLED_BY_USER";
-    ref.typeBadge.textContent = iface.type || "Unknown";
-    ref.stateBadge.className = statePillClass(st);
-    ref.stateBadge.textContent = st;
+    var isDisabled = iface.enabled === false || st === "DISABLED_BY_USER";
+    var isDown = st === "DOWN" || isDisabled;
+
+    ref.swatch.style.background = wanColor(name, idx);
+    ref.typeEl.textContent = iface.type || "Unknown";
+    ref.stBadge.className = statePillClass(st);
+    ref.stBadge.textContent = st;
+
+    var rx = Number(iface.rx_bps) || 0;
+    var tx = Number(iface.tx_bps) || 0;
+    ref.dlEl.textContent = fmtBitRate(rx);
+    ref.ulEl.textContent = fmtBitRate(tx);
+    ref.rttEl.textContent = isDown ? "--" : ((Number(iface.ewma_rtt_ms) || 0).toFixed(1) + " / " + (Number(iface.ewma_jitter_ms) || 0).toFixed(1) + " ms");
+    ref.lossEl.textContent = isDown ? "--" : (((Number(iface.ewma_loss) || 0) * 100).toFixed(2) + "%");
+    ref.scoreEl.textContent = isDown ? "--" : (Number(iface.score) || 0).toFixed(1);
+    ref.peersEl.textContent = (iface.active_peers || 0) + " / " + (iface.max_peers != null ? iface.max_peers : 64);
+
+    var utilPct = Math.min(100, Math.max(0, (Number(iface.dl_utilization) || 0) * 100));
+    ref.useFill.style.width = utilPct.toFixed(1) + "%";
+    updateSparkline(ref.spark, state.ifaceHistory[name] || []);
 
     var nextAction = isDisabled ? "enable" : "disable";
     ref.btnToggle.setAttribute("data-action", nextAction);
@@ -1125,59 +3573,46 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     ref.btnToggle.textContent = isDisabled ? "Enable" : "Disable";
     ref.btnToggle.className = isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
 
-    var ips = [];
-    if (Array.isArray(iface.ipv4_addrs)) ips = ips.concat(iface.ipv4_addrs);
-    if (Array.isArray(iface.ipv6_addrs) && iface.ipv6_addrs.length) ips.push(iface.ipv6_addrs[0]);
-    var metaParts = [
-      "IP: " + (ips.length ? ips.join(", ") : "none"),
-      "GW: " + (iface.gateway_v4 || iface.gateway_v6 || "--"),
-      "mark: " + fmtHexMark(iface.fwmark),
-      "table: " + (iface.table_id || 0)
-    ];
-    if (iface.outbound_only) metaParts.push("outbound-only");
-    ref.metaEl.textContent = metaParts.join(" | ");
+    var open = Boolean(state.expandedWans[name]);
+    ref.drawer.classList.toggle("hidden", !open);
+    ref.btnExpand.textContent = open ? "▾" : "▸";
+    ref.btnExpand.setAttribute("aria-expanded", open ? "true" : "false");
 
-    var rx = Number(iface.rx_bps) || 0;
-    var tx = Number(iface.tx_bps) || 0;
-    ref.rxText.textContent = "Rx: " + fmtRate(rx);
-    ref.txText.textContent = "Tx: " + fmtRate(tx);
-    ref.breakdownEl.textContent =
-      "Transfer: " + fmtRate(iface.torrent_rx_bps || 0) + " down / " + fmtRate(iface.torrent_tx_bps || 0) +
-      " up | OS bg: " + fmtRate(iface.background_rx_bps || 0);
+    var v4 = Array.isArray(iface.ipv4_addrs) && iface.ipv4_addrs.length ? iface.ipv4_addrs.join(", ") : "--";
+    var v6 = Array.isArray(iface.ipv6_addrs) && iface.ipv6_addrs.length ? iface.ipv6_addrs.join(", ") : "--";
+    ref.kvIpv4.textContent = v4;
+    ref.kvIpv6.textContent = v6;
+    ref.kvGw.textContent = iface.gateway_v4 || iface.gateway_v6 || "--";
+    ref.kvMark.textContent = fmtHexMark(iface.fwmark) + " / " + (iface.table_id || 0);
+    ref.kvMacMtu.textContent = (iface.mac_addr || "--") + " / " + (iface.mtu || 0);
+    ref.kvLink.textContent = "admin " + (iface.admin_up ? "up" : "down") + ", carrier " + (iface.carrier_up ? "up" : "down");
 
-    if (!state.ifaceHistory[name]) state.ifaceHistory[name] = [];
-    state.ifaceHistory[name].push({ rx: rx, tx: tx });
-    if (state.ifaceHistory[name].length > 40) state.ifaceHistory[name].shift();
-    updateSparkline(ref.spark, state.ifaceHistory[name]);
-
-    ref.rttEl.textContent = (Number(iface.ewma_rtt_ms) || 0).toFixed(1) + " / " + (Number(iface.ewma_jitter_ms) || 0).toFixed(1) + " ms";
-    ref.lossEl.textContent = ((Number(iface.ewma_loss) || 0) * 100).toFixed(2) + "%";
-    ref.scoreEl.textContent = (Number(iface.score) || 0).toFixed(1);
-    ref.peersEl.textContent = (iface.active_peers || 0) + " / " + (iface.max_peers || 0);
-
-    var utilPct = Math.min(100, Math.max(0, (Number(iface.dl_utilization) || 0) * 100));
-    ref.dlPct.textContent = utilPct.toFixed(0) + "%";
-    ref.dlFill.style.width = utilPct.toFixed(1) + "%";
+    ref.kvTorrentTraffic.textContent = "↓ " + fmtBitRate(iface.torrent_rx_bps || 0) + " ↑ " + fmtBitRate(iface.torrent_tx_bps || 0);
+    ref.kvBgTraffic.textContent = "↓ " + fmtBitRate(iface.background_rx_bps || 0) + " ↑ " + fmtBitRate(iface.background_tx_bps || 0);
+    ref.kvTotals.textContent = "↓ " + fmtBytes(iface.total_rx_bytes || 0) + " ↑ " + fmtBytes(iface.total_tx_bytes || 0);
+    ref.kvPeerBreakdown.textContent = (iface.established_peers || 0) + " established, " + (iface.connecting_peers || 0) + " connecting";
+    ref.kvBlockLat.textContent = (Number(iface.ewma_block_latency_ms) || 0).toFixed(0) + " ms";
+    ref.kvCapEst.textContent = "↓ " + (Number(iface.ewma_dl_capacity_mbps) || 0).toFixed(0) + " ↑ " + (Number(iface.ewma_ul_capacity_mbps) || 0).toFixed(0) + " Mbit/s";
 
     var isMetered = Boolean(iface.metered || iface.is_metered);
     var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
     var usedBytes = Number(iface.metered_bytes_used) || 0;
     if (!isMetered && limitBytes <= 0) {
-      ref.mText.textContent = "Unmetered";
-      ref.mFill.style.width = "0%";
-      ref.mFill.className = "bar-fill";
+      ref.quotaTxt.textContent = "Unmetered";
+      ref.quotaFill.style.width = "0%";
+      ref.quotaFill.className = "bar-fill";
     } else if (limitBytes > 0) {
       var mPct = Math.min(100, (usedBytes / limitBytes) * 100);
-      ref.mText.textContent = fmtBytes(usedBytes) + " / " + fmtBytes(limitBytes) + (iface.metered_cap_reached ? " (CAP)" : "");
-      ref.mFill.style.width = mPct.toFixed(1) + "%";
-      ref.mFill.className = "bar-fill " + (iface.metered_cap_reached ? "bar-fill-err" : "bar-fill-warn");
+      ref.quotaTxt.textContent = fmtBytes(usedBytes) + " / " + fmtBytes(limitBytes) + (iface.metered_cap_reached ? " (CAP)" : "");
+      ref.quotaFill.style.width = mPct.toFixed(1) + "%";
+      ref.quotaFill.className = "bar-fill " + (iface.metered_cap_reached ? "bar-fill-err" : "bar-fill-warn");
     } else {
-      ref.mText.textContent = "Metered: " + fmtBytes(usedBytes);
-      ref.mFill.style.width = "100%";
-      ref.mFill.className = "bar-fill bar-fill-warn";
+      ref.quotaTxt.textContent = "Metered: " + fmtBytes(usedBytes);
+      ref.quotaFill.style.width = "100%";
+      ref.quotaFill.className = "bar-fill bar-fill-warn";
     }
 
-    if (!ref.details.hasAttribute("open")) {
+    if (!open) {
       ref.inpMetered.checked = isMetered;
       ref.inpCap.value = String(iface.metered_cap_mb || 0);
       ref.inpCost.value = String(iface.cost_weight || 1.0);
@@ -1186,68 +3621,234 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       ref.inpOut.checked = Boolean(iface.outbound_only);
     }
   }
-  function renderInterfaces(list) {
-    state.interfaces = Array.isArray(list) ? list : [];
+
+  function renderWanFilterChips() {
+    var box = $("wan-filter-chips");
+    if (!box) return;
+    box.innerHTML = "";
+    var allBtn = makeEl("button", "wan-filter-btn" + (state.filterWan === "ALL" ? " active" : ""), "All WANs");
+    allBtn.type = "button";
+    allBtn.addEventListener("click", function() {
+      state.filterWan = "ALL";
+      renderWanFilterChips();
+      renderInterfaces(state.interfaces);
+      renderTorrents(state.torrents);
+    });
+    box.appendChild(allBtn);
+
+    var activeIfaces = getActiveInterfaces(state.interfaces);
+    for (var i = 0; i < activeIfaces.length; i++) {
+      (function(inf, idx) {
+        var name = inf.ifname || inf.name || ("iface" + idx);
+        var btn = makeEl("button", "wan-filter-btn" + (state.filterWan === name ? " active" : ""));
+        btn.type = "button";
+        var sw = makeEl("span", "swatch");
+        sw.style.background = wanColor(name, idx);
+        btn.appendChild(sw);
+        btn.appendChild(document.createTextNode(name + " "));
+        btn.appendChild(makeEl("span", "muted-text", fmtBitRate(inf.rx_bps || 0)));
+        btn.addEventListener("click", function() {
+          toggleWanFilter(name);
+        });
+        box.appendChild(btn);
+      })(activeIfaces[i], i);
+    }
+  }
+
+  function toggleWanFilter(ifname) {
+    state.filterWan = state.filterWan === ifname ? "ALL" : ifname;
+    renderWanFilterChips();
+    syncActiveInterfaceViews();
+    renderTorrents(state.torrents);
+  }
+
+  function syncActiveInterfaceViews() {
+    var railList = $("wan-rail-list");
     var grid = $("interfaces-grid");
-    if (!grid) return;
     var summary = $("iface-summary");
+    var railSummary = $("rail-summary");
     var wanKpiSub = $("kpi-wans-summary");
+    var toggleInactiveBtn = $("btn-toggle-inactive-wans");
+
+    var activeList = getActiveInterfaces(state.interfaces);
+    var activeMap = Object.create(null);
+    var activeSigParts = [];
+    for (var a = 0; a < activeList.length; a++) {
+      var aName = activeList[a].ifname || activeList[a].name || ("iface" + a);
+      activeMap[aName] = true;
+      activeSigParts.push(aName);
+    }
+    state.lastActiveIfaceSig = activeSigParts.join("|");
+
+    if (state.filterWan !== "ALL" && !activeMap[state.filterWan]) {
+      state.filterWan = "ALL";
+    }
+
     var healthyCount = 0;
-    var seen = Object.create(null);
+    var inactiveCount = 0;
+    var railSeen = Object.create(null);
+    var matSeen = Object.create(null);
+
     if (state.interfaces.length === 0) {
-      grid.innerHTML = "";
-      grid.appendChild(makeEl("div", "card", "No eligible WAN interfaces discovered."));
-      state.ifaceRefs = Object.create(null);
-      if (summary) summary.textContent = "0 interfaces discovered";
-      if (wanKpiSub) wanKpiSub.textContent = "0 healthy WANs";
+      if (railList) {
+        railList.innerHTML = "";
+        railList.appendChild(makeEl("div", "wan-rail-empty", "No active WAN ports used by torrents."));
+      }
+      if (grid) {
+        grid.innerHTML = "";
+        grid.appendChild(makeEl("div", "empty-cell", "No active WAN interfaces discovered."));
+      }
+      state.railNodes = Object.create(null);
+      state.matrixRefs = Object.create(null);
+      if (summary) summary.textContent = "0 active";
+      if (railSummary) railSummary.textContent = "0 active";
+      if (wanKpiSub) wanKpiSub.textContent = "0 active WANs";
+      if (toggleInactiveBtn) toggleInactiveBtn.classList.add("hidden");
+      renderWanFilterChips();
+      updateStackedCharts();
+      renderTrafficFlow();
       return;
     }
-    if (!Object.keys(state.ifaceRefs).length) grid.innerHTML = "";
+
+    if (railList && !Object.keys(state.railNodes).length) railList.innerHTML = "";
+    if (grid && !Object.keys(state.matrixRefs).length) {
+      grid.innerHTML = "";
+      var hdr = makeEl("div", "wan-matrix-row wan-matrix-hdr");
+      var hdrCols = ["", "Interface", "Type", "State", "Down", "Up", "RTT / Jitter", "Loss", "Score", "Peers", "Link use", "Last 2 min", "Control"];
+      for (var hc = 0; hc < hdrCols.length; hc++) {
+        hdr.appendChild(makeEl("span", "", hdrCols[hc]));
+      }
+      grid.appendChild(hdr);
+    }
+
     for (var i = 0; i < state.interfaces.length; i++) {
       var iface = state.interfaces[i];
       var name = iface.ifname || iface.name || ("iface" + i);
-      seen[name] = true;
-      if (String(iface.state || "").toUpperCase() === "UP_HEALTHY") healthyCount++;
-      var ref = state.ifaceRefs[name];
-      if (!ref) {
-        ref = createIfaceCard(iface);
-        state.ifaceRefs[name] = ref;
-        grid.appendChild(ref.root);
+      var isActivePort = Boolean(activeMap[name]);
+      if (!isActivePort) inactiveCount++;
+      if (isActivePort && String(iface.state || "").toUpperCase() === "UP_HEALTHY") healthyCount++;
+
+      if (railList && isActivePort) {
+        railSeen[name] = true;
+        var railRef = state.railNodes[name];
+        if (!railRef) {
+          railRef = createWanRailNode(iface, i);
+          state.railNodes[name] = railRef;
+          railList.appendChild(railRef.root);
+        }
+        updateWanRailNode(railRef, iface, i);
       }
-      updateIfaceCard(ref, iface);
-    }
-    var existing = Object.keys(state.ifaceRefs);
-    for (var k = 0; k < existing.length; k++) {
-      if (!seen[existing[k]]) {
-        state.ifaceRefs[existing[k]].root.remove();
-        delete state.ifaceRefs[existing[k]];
+
+      if (grid && (isActivePort || state.showInactiveWans || state.sessionToggledWans[name])) {
+        matSeen[name] = true;
+        var matRef = state.matrixRefs[name];
+        if (!matRef) {
+          matRef = createIfaceMatrixItem(iface, i);
+          state.matrixRefs[name] = matRef;
+          grid.appendChild(matRef.root);
+        }
+        updateIfaceMatrixItem(matRef, iface, i);
       }
     }
-    var sumTxt = healthyCount + " healthy / " + state.interfaces.length + " interfaces";
-    if (summary) summary.textContent = sumTxt;
-    if (wanKpiSub) wanKpiSub.textContent = healthyCount + " / " + state.interfaces.length + " WANs healthy";
+
+    var rKeys = Object.keys(state.railNodes);
+    for (var rk = 0; rk < rKeys.length; rk++) {
+      if (!railSeen[rKeys[rk]]) {
+        state.railNodes[rKeys[rk]].root.remove();
+        delete state.railNodes[rKeys[rk]];
+      }
+    }
+    if (railList && !Object.keys(state.railNodes).length) {
+      railList.innerHTML = "";
+      railList.appendChild(makeEl("div", "wan-rail-empty", "No active WAN ports used by torrents."));
+    }
+
+    var mKeys = Object.keys(state.matrixRefs);
+    for (var mk = 0; mk < mKeys.length; mk++) {
+      if (!matSeen[mKeys[mk]]) {
+)JUMPUP_HTML",
+    // Chunk 9 (13480 bytes)
+    R"JUMPUP_HTML(        state.matrixRefs[mKeys[mk]].root.remove();
+        delete state.matrixRefs[mKeys[mk]];
+      }
+    }
+
+    if (summary) {
+      summary.textContent = activeList.length + " active" + (inactiveCount > 0 ? (" · " + inactiveCount + " unused hidden") : "");
+    }
+    if (railSummary) {
+      railSummary.textContent = activeList.length + " active";
+    }
+    if (wanKpiSub) {
+      wanKpiSub.textContent = healthyCount + " / " + activeList.length + " active WANs";
+    }
+    if (toggleInactiveBtn) {
+      if (inactiveCount > 0) {
+        toggleInactiveBtn.classList.remove("hidden");
+        toggleInactiveBtn.textContent = state.showInactiveWans
+          ? ("Hide inactive (" + inactiveCount + ")")
+          : ("Show inactive (" + inactiveCount + ")");
+        toggleInactiveBtn.classList.toggle("btn-active-toggle", state.showInactiveWans);
+      } else {
+        toggleInactiveBtn.classList.add("hidden");
+      }
+    }
+
+    renderWanFilterChips();
     updateAlertIfaceOptions();
+    updateStackedCharts();
+    renderTrafficFlow();
   }
+
+  function renderInterfaces(list) {
+    state.interfaces = Array.isArray(list) ? list : [];
+    assignWanSlots(state.interfaces);
+    pushWanHistorySample(state.interfaces);
+    syncActiveInterfaceViews();
+  }
+
   async function handleToggleIface(name, btn) {
     var action = btn.getAttribute("data-action") === "enable" ? "enable" : "disable";
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     btn.disabled = true;
     try {
       var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/" + action, "POST", {});
-      if (updated && state.ifaceRefs[name]) updateIfaceCard(state.ifaceRefs[name], updated);
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      state.sessionToggledWans[name] = true;
+      if (updated) {
+        for (var i = 0; i < state.interfaces.length; i++) {
+          if ((state.interfaces[i].ifname || state.interfaces[i].name) === name) {
+            state.interfaces[i] = updated;
+            break;
+          }
+        }
+        renderInterfaces(state.interfaces);
+      }
       toast("Interface " + name + " " + action + "d", "success");
     } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Failed to " + action + " " + name + ": " + err.message, "error");
     } finally {
       btn.disabled = false;
     }
   }
+
   async function handleSavePolicy(name, ref) {
     var cost = Number(ref.inpCost.value);
     var cap = Number(ref.inpCap.value);
     var maxP = Number(ref.inpMaxP.value);
     var tgtP = Number(ref.inpTgtP.value);
-    if (!isFinite(cost) || cost < 1.0) { toast("cost_weight must be >= 1.0", "error"); return; }
-    if (!isFinite(cap) || cap < 0) { toast("metered_cap_mb must be >= 0", "error"); return; }
+    if (!isFinite(cost) || cost < 1.0) {
+      toast("cost_weight must be >= 1.0", "error");
+      return;
+    }
+    if (!isFinite(cap) || cap < 0) {
+      toast("metered_cap_mb must be >= 0", "error");
+      return;
+    }
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     ref.btnSave.disabled = true;
     try {
       var payload = {
@@ -1259,34 +3860,86 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         outbound_only: Boolean(ref.inpOut.checked)
       };
       var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/config", "POST", payload);
-      ref.details.removeAttribute("open");
-      if (updated) updateIfaceCard(ref, updated);
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      state.expandedWans[name] = false;
+      if (updated) {
+        for (var i = 0; i < state.interfaces.length; i++) {
+          if ((state.interfaces[i].ifname || state.interfaces[i].name) === name) {
+            state.interfaces[i] = updated;
+            break;
+          }
+        }
+        renderInterfaces(state.interfaces);
+      }
       toast("Saved policy for " + name, "success");
     } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Policy error on " + name + ": " + err.message, "error");
     } finally {
       ref.btnSave.disabled = false;
     }
   }
-)JUMPUP_HTML",
 
-    // Chunk 11: Torrents filtering, sorting, rendering, bulk actions & confirm modal
-    R"JUMPUP_HTML(  function classifyTorrent(t) {
+  // ============================================================================
+  // Torrents: Classification, Filtering, Sorting, Table & Inspector
+  // ============================================================================
+
+  function classifyTorrent(t) {
     var st = String(t.state || "").toLowerCase();
     var prog = Number(t.progress) || 0;
-    var isErr = st.indexOf("error") >= 0 || st.indexOf("fail") >= 0;
+    var dl = Number(t.dl_rate) || 0;
+    var ul = Number(t.ul_rate) || 0;
+    var peers = Number(t.active_peers) || 0;
     var isPaused = Boolean(t.paused) || st === "paused";
+    var isChecking = !isPaused && (st === "checking" || st === "checking_files" || st === "checking_resume_data");
+    var isErrored = st.indexOf("error") >= 0 || st.indexOf("fail") >= 0;
     var isCompleted = prog >= 0.9999 || st === "seeding" || st === "finished" || st === "completed";
-    var isSeeding = !isPaused && (st === "seeding" || (isCompleted && st !== "checking"));
-    var isDownloading = !isPaused && !isSeeding && !isErr;
+    var isSeeding = !isPaused && !isChecking && !isErrored && (st === "seeding" || (isCompleted && st === "finished"));
+    var isDownloading = !isPaused && !isChecking && !isSeeding && !isErrored && (st === "downloading" || st === "downloading_metadata" || st === "stalled" || !isCompleted);
+    var isActive = dl > 0 || ul > 0;
+    var isInactive = !isActive;
+    var hasHashFails = (Number(t.hash_fail_count) || 0) > 0;
+
+    var label = "Downloading";
+    var pillCls = "pill pill-info";
+    if (isErrored) {
+      label = "Errored";
+      pillCls = "pill pill-err";
+    } else if (isPaused) {
+      label = "Paused";
+      pillCls = "pill";
+    } else if (isChecking) {
+      label = "Checking";
+      pillCls = "pill pill-warn";
+    } else if (st === "downloading_metadata") {
+      label = "Fetching metadata";
+      pillCls = "pill pill-violet";
+    } else if (isSeeding) {
+      label = "Seeding";
+      pillCls = "pill pill-live";
+    } else if (st === "finished" || st === "completed") {
+      label = "Completed";
+      pillCls = "pill pill-live";
+    } else if (st === "stalled" || (st === "downloading" && dl === 0 && peers === 0)) {
+      label = "Stalled";
+      pillCls = "pill pill-warn";
+    }
+
     return {
-      errored: isErr,
       paused: isPaused,
+      checking: isChecking,
+      errored: isErrored,
       completed: isCompleted,
       seeding: isSeeding,
-      downloading: isDownloading
+      downloading: isDownloading,
+      active: isActive,
+      inactive: isInactive,
+      hash_failures: hasHashFails,
+      label: label,
+      pillCls: pillCls
     };
   }
+
   function updateSortIndicators() {
     var keys = ["name", "size", "progress", "state", "dl", "ul", "eta", "peers"];
     for (var i = 0; i < keys.length; i++) {
@@ -1295,14 +3948,20 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       el.textContent = keys[i] === state.sortKey ? (state.sortAsc ? "▲" : "▼") : "";
     }
   }
+
   function getFilteredSortedTorrents() {
     var q = state.filterQuery.trim().toLowerCase();
     var f = state.filterStatus;
+    var w = state.filterWan;
     var out = [];
     for (var i = 0; i < state.torrents.length; i++) {
       var t = state.torrents[i];
       var cls = classifyTorrent(t);
       if (f !== "all" && !cls[f]) continue;
+      if (w !== "ALL") {
+        var pbw = t.peers_by_wan || {};
+        if (!(Number(pbw[w]) > 0)) continue;
+      }
       if (q) {
         var hay = (String(t.name || "") + " " + String(t.infohash || "") + " " + String(t.id || "")).toLowerCase();
         if (hay.indexOf(q) === -1) continue;
@@ -1319,8 +3978,8 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         return va < vb ? -dir : (va > vb ? dir : 0);
       }
       if (key === "state") {
-        va = String(a.state || (a.paused ? "paused" : "")).toLowerCase();
-        vb = String(b.state || (b.paused ? "paused" : "")).toLowerCase();
+        va = classifyTorrent(a).label.toLowerCase();
+        vb = classifyTorrent(b).label.toLowerCase();
         return va < vb ? -dir : (va > vb ? dir : 0);
       }
       if (key === "size") { va = Number(a.total_bytes) || 0; vb = Number(b.total_bytes) || 0; }
@@ -1330,14 +3989,53 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       else if (key === "eta") {
         va = Number(a.eta_sec); if (!isFinite(va) || va < 0) va = 1e15;
         vb = Number(b.eta_sec); if (!isFinite(vb) || vb < 0) vb = 1e15;
-      } else { va = Number(a.active_peers) || 0; vb = Number(b.active_peers) || 0; }
+      } else {
+        va = Number(a.active_peers) || 0;
+        vb = Number(b.active_peers) || 0;
+      }
       return (va - vb) * dir;
     });
     return out;
   }
+
+  function updateSelectionSummary() {
+    var cnt = Object.keys(state.selectedIds).length;
+    var el = $("selection-count");
+    if (!el) return;
+    el.textContent = cnt + " selected";
+    el.classList.toggle("hidden", cnt === 0);
+  }
+
+  function recordTorrentHistories(list) {
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      var tid = t.id || t.infohash || "";
+      if (!tid) continue;
+      if (!state.torrentHistory[tid]) state.torrentHistory[tid] = [];
+      state.torrentHistory[tid].push({
+        dl: Number(t.dl_rate) || 0,
+        ul: Number(t.ul_rate) || 0
+      });
+      if (state.torrentHistory[tid].length > 60) state.torrentHistory[tid].shift();
+    }
+  }
+
   function renderTorrents(list) {
     state.torrents = Array.isArray(list) ? list : [];
-    var counts = { all: state.torrents.length, downloading: 0, seeding: 0, paused: 0, completed: 0, errored: 0 };
+    recordTorrentHistories(state.torrents);
+
+    var counts = {
+      all: state.torrents.length,
+      downloading: 0,
+      seeding: 0,
+      completed: 0,
+      paused: 0,
+      checking: 0,
+      active: 0,
+      inactive: 0,
+      hash_failures: 0,
+      errored: 0
+    };
     var presentIds = Object.create(null);
     for (var c = 0; c < state.torrents.length; c++) {
       var ct = state.torrents[c];
@@ -1346,20 +4044,26 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       var cl = classifyTorrent(ct);
       if (cl.downloading) counts.downloading++;
       if (cl.seeding) counts.seeding++;
-      if (cl.paused) counts.paused++;
       if (cl.completed) counts.completed++;
+      if (cl.paused) counts.paused++;
+      if (cl.checking) counts.checking++;
+      if (cl.active) counts.active++;
+      if (cl.inactive) counts.inactive++;
+      if (cl.hash_failures) counts.hash_failures++;
       if (cl.errored) counts.errored++;
     }
+
     var selKeys = Object.keys(state.selectedIds);
     for (var s = 0; s < selKeys.length; s++) {
       if (!presentIds[selKeys[s]]) delete state.selectedIds[selKeys[s]];
     }
-    $("cnt-all").textContent = String(counts.all);
-    $("cnt-downloading").textContent = String(counts.downloading);
-    $("cnt-seeding").textContent = String(counts.seeding);
-    $("cnt-paused").textContent = String(counts.paused);
-    $("cnt-completed").textContent = String(counts.completed);
-    $("cnt-errored").textContent = String(counts.errored);
+    updateSelectionSummary();
+
+    var cntKeys = Object.keys(counts);
+    for (var k = 0; k < cntKeys.length; k++) {
+      var cntEl = $("cnt-" + cntKeys[k]);
+      if (cntEl) cntEl.textContent = String(counts[cntKeys[k]]);
+    }
     updateSortIndicators();
 
     var view = getFilteredSortedTorrents();
@@ -1369,17 +4073,24 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     if (view.length === 0) {
       if ($("chk-select-all")) $("chk-select-all").checked = false;
       var emptyRow = document.createElement("tr");
-      var emptyTd = makeEl("td", "", state.torrents.length === 0 ? "No active items. Click \"+ New Torrent\" to start." : "No items match current filter.");
-      emptyTd.setAttribute("colspan", "10");
-      emptyTd.style.color = "var(--text-muted)";
+      var emptyTd = makeEl(
+        "td",
+        "empty-cell",
+        state.torrents.length === 0
+          ? "No active items. Click \"+ New Torrent\" to start."
+          : "No items match current filter."
+      );
+      emptyTd.setAttribute("colspan", "11");
       emptyRow.appendChild(emptyTd);
       tbody.appendChild(emptyRow);
       return;
     }
+
     var allChecked = view.length > 0;
     for (var i = 0; i < view.length; i++) {
       (function(t) {
         var tid = t.id || t.infohash || "";
+        var cls = classifyTorrent(t);
         var tr = document.createElement("tr");
         tr.className = "torrent-row" + (state.inspectorId === tid ? " selected-row" : "");
         tr.addEventListener("click", function() { openInspector(tid); });
@@ -1387,41 +4098,51 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         var tdChk = document.createElement("td");
         var chk = document.createElement("input");
         chk.type = "checkbox";
+        chk.setAttribute("aria-label", "Select " + (t.name || tid));
         chk.checked = Boolean(state.selectedIds[tid]);
         if (!chk.checked) allChecked = false;
         chk.addEventListener("click", function(ev) { ev.stopPropagation(); });
         chk.addEventListener("change", function() {
           if (chk.checked) state.selectedIds[tid] = true;
           else delete state.selectedIds[tid];
+          updateSelectionSummary();
         });
         tdChk.appendChild(chk);
         tr.appendChild(tdChk);
 
         var tdName = document.createElement("td");
-        tdName.appendChild(makeEl("div", "", t.name || tid));
-        tdName.appendChild(makeEl("div", "brand-sub mono", (t.infohash || "").slice(0, 16) + (t.hash_fail_count ? (" | hash fails: " + t.hash_fail_count) : "")));
+        tdName.appendChild(makeEl("div", "torrent-name", t.name || tid));
+        var subRow = makeEl("div", "torrent-sub");
+        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
+        if (t.hash_fail_count) {
+          subRow.appendChild(makeEl("span", "pill pill-err", "hash fails: " + t.hash_fail_count));
+        }
+        tdName.appendChild(subRow);
         tr.appendChild(tdName);
 
-        tr.appendChild(makeEl("td", "mono", fmtBytes(t.total_bytes || 0)));
+        tr.appendChild(makeEl("td", "mono num-cell", t.total_bytes ? fmtBytes(t.total_bytes) : "—"));
 
         var tdProg = document.createElement("td");
         var pct = Math.min(100, Math.max(0, (Number(t.progress) || 0) * 100));
-        tdProg.appendChild(makeEl("div", "mono", pct.toFixed(1) + "%"));
+        tdProg.appendChild(makeEl("div", "mono num-cell", pct.toFixed(1) + "%"));
         var pTrack = makeEl("div", "bar-track");
         pTrack.style.marginTop = "3px";
-        var pFill = makeEl("div", "bar-fill");
+        var pFill = makeEl("div", "bar-fill" + (cls.seeding || cls.completed ? " bar-fill-ok" : (cls.checking ? " bar-fill-warn" : "")));
         pFill.style.width = pct.toFixed(1) + "%";
         pTrack.appendChild(pFill);
-        tdProg.appendChild(pTrack);
+)JUMPUP_HTML",
+    // Chunk 10 (13455 bytes)
+    R"JUMPUP_HTML(        tdProg.appendChild(pTrack);
         tr.appendChild(tdProg);
 
         var tdState = document.createElement("td");
-        tdState.appendChild(makeEl("span", t.paused ? "pill pill-warn" : "pill pill-live", t.state || (t.paused ? "paused" : "active")));
+        tdState.appendChild(makeEl("span", cls.pillCls, cls.label));
         tr.appendChild(tdState);
 
-        tr.appendChild(makeEl("td", "mono", fmtRate(t.dl_rate || 0)));
-        tr.appendChild(makeEl("td", "mono", fmtRate(t.ul_rate || 0)));
-        tr.appendChild(makeEl("td", "mono", fmtEta(t.eta_sec)));
+        tr.appendChild(makeEl("td", "mono num-cell", String(t.active_peers || 0)));
+        tr.appendChild(makeEl("td", "mono num-cell", Number(t.dl_rate) > 0 ? fmtRate(t.dl_rate) : ""));
+        tr.appendChild(makeEl("td", "mono num-cell", Number(t.ul_rate) > 0 ? fmtRate(t.ul_rate) : ""));
+        tr.appendChild(makeEl("td", "mono num-cell", (cls.seeding || cls.paused) ? "" : fmtEta(t.eta_sec)));
 
         var tdWan = document.createElement("td");
         var pMap = t.peers_by_wan || {};
@@ -1440,26 +4161,37 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
             seg.style.width = ((cnt / totalWanPeers) * 100).toFixed(1) + "%";
             seg.style.background = col;
             stack.appendChild(seg);
-            var chip = makeEl("span", "wan-chip", wk + ": " + cnt);
-            chip.style.borderColor = col;
+            var chip = makeEl("span", "wan-chip");
+            var dot = makeEl("span", "swatch");
+            dot.style.width = "6px";
+            dot.style.height = "6px";
+            dot.style.background = col;
+            chip.appendChild(dot);
+            chip.appendChild(document.createTextNode(wk + ": " + cnt));
             badges.appendChild(chip);
           }
           tdWan.appendChild(stack);
           tdWan.appendChild(badges);
         } else {
-          tdWan.textContent = String(t.active_peers || 0);
+          tdWan.appendChild(makeEl("span", "muted-text", "—"));
         }
         tr.appendChild(tdWan);
 
         var tdAct = document.createElement("td");
         tdAct.style.whiteSpace = "nowrap";
-        var btnPR = makeEl("button", "btn btn-sm", t.paused ? "Resume" : "Pause");
+        var btnPR = makeEl("button", "btn btn-sm", cls.paused ? "Resume" : "Pause");
         btnPR.type = "button";
-        btnPR.style.marginRight = "5px";
-        btnPR.addEventListener("click", function(ev) { ev.stopPropagation(); torrentAction(tid, t.paused ? "resume" : "pause"); });
+        btnPR.style.marginRight = "4px";
+        btnPR.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          torrentAction(tid, cls.paused ? "resume" : "pause");
+        });
         var btnRm = makeEl("button", "btn btn-sm btn-danger", "Remove");
         btnRm.type = "button";
-        btnRm.addEventListener("click", function(ev) { ev.stopPropagation(); openConfirmRemove([tid], t.name || tid); });
+        btnRm.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          openConfirmRemove([tid], t.name || tid);
+        });
         tdAct.appendChild(btnPR);
         tdAct.appendChild(btnRm);
         tr.appendChild(tdAct);
@@ -1468,11 +4200,16 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     }
     var selAll = $("chk-select-all");
     if (selAll) selAll.checked = allChecked;
-  }
-)JUMPUP_HTML",
 
-    // Chunk 12: Torrent actions, Inspector (General/Trackers/Peers/Content), Modals & Settings handlers
-    R"JUMPUP_HTML(  async function torrentAction(id, action) {
+    if (state.inspectorId && state.inspectorTab === "speed") {
+      renderInspectorSpeedChart(state.inspectorId);
+    }
+    if (state.inspectorId && state.inspectorTab === "wan_peers" && state.inspectorData) {
+      renderInspectorWanPeers(state.inspectorData);
+    }
+  }
+
+  async function torrentAction(id, action) {
     try {
       await apiJson("/api/v1/torrents/" + encodeURIComponent(id) + "/" + action, "POST", {});
       toast("Item " + action + "d", "success");
@@ -1482,6 +4219,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       toast("Action " + action + " failed: " + err.message, "error");
     }
   }
+
   async function runBulkAction(action, useAll, deleteFiles) {
     var ids = Object.keys(state.selectedIds);
     if (!useAll && ids.length === 0) {
@@ -1502,25 +4240,30 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       toast("Bulk " + action + " failed: " + err.message, "error");
     }
   }
+
   function openConfirmRemove(ids, label) {
     if (!ids || !ids.length) {
       toast("Select one or more rows to remove", "warn");
       return;
     }
     state.pendingRemoveIds = ids.slice();
-    $("confirm-delete-files").checked = false;
-    $("confirm-remove-msg").textContent = ids.length === 1
-      ? ("Remove \"" + (label || ids[0]) + "\" from JumpUp?")
-      : ("Remove " + ids.length + " selected items from JumpUp?");
+    if ($("confirm-delete-files")) $("confirm-delete-files").checked = false;
+    if ($("confirm-remove-msg")) {
+      $("confirm-remove-msg").textContent = ids.length === 1
+        ? ("Remove \"" + (label || ids[0]) + "\" from JumpUp?")
+        : ("Remove " + ids.length + " selected items from JumpUp?");
+    }
     $("confirm-remove-modal").classList.remove("hidden");
   }
+
   function closeConfirmRemove() {
     state.pendingRemoveIds = [];
     $("confirm-remove-modal").classList.add("hidden");
   }
+
   async function confirmPendingRemove() {
     var ids = state.pendingRemoveIds.slice();
-    var delFiles = Boolean($("confirm-delete-files").checked);
+    var delFiles = Boolean($("confirm-delete-files") && $("confirm-delete-files").checked);
     closeConfirmRemove();
     if (!ids.length) return;
     try {
@@ -1537,21 +4280,34 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       toast("Remove failed: " + err.message, "error");
     }
   }
+
+  // ============================================================================
+  // Per-Torrent Inspector (General, WAN peers, Speed, Trackers, Peers, Content)
+  // ============================================================================
+
   function switchInspectorTab(tab) {
     state.inspectorTab = tab;
-    var panes = ["general", "trackers", "peers", "content"];
+    var panes = ["general", "wan_peers", "speed", "trackers", "peers", "content"];
     for (var i = 0; i < panes.length; i++) {
       var p = panes[i];
       if ($("insp-pane-" + p)) $("insp-pane-" + p).classList.toggle("hidden", p !== tab);
       if ($("insp-btn-" + p)) $("insp-btn-" + p).classList.toggle("active", p === tab);
     }
+    if (tab === "speed" && state.inspectorId) {
+      renderInspectorSpeedChart(state.inspectorId);
+    }
+    if (tab === "wan_peers" && state.inspectorData) {
+      renderInspectorWanPeers(state.inspectorData);
+    }
   }
+
   function closeInspector() {
     state.inspectorId = "";
     state.inspectorData = null;
     $("torrent-inspector").classList.add("hidden");
     renderTorrents(state.torrents);
   }
+
   async function openInspector(id) {
     if (!id) return;
     state.inspectorId = id;
@@ -1559,11 +4315,161 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     renderTorrents(state.torrents);
     await refreshInspector();
   }
+
+  function findInterfaceByName(ifname) {
+    for (var i = 0; i < state.interfaces.length; i++) {
+      if ((state.interfaces[i].ifname || state.interfaces[i].name) === ifname) {
+        return state.interfaces[i];
+      }
+    }
+    return null;
+  }
+
+  function renderInspectorWanPeers(d) {
+    var tbody = $("insp-wan-peers-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    var sum = (d && d.summary) || {};
+    var pMap = sum.peers_by_wan || {};
+    var keys = Object.keys(pMap);
+    var totalPeers = 0;
+    for (var i = 0; i < keys.length; i++) totalPeers += Number(pMap[keys[i]]) || 0;
+
+    if (!keys.length || totalPeers === 0) {
+      var r0 = document.createElement("tr");
+      var d0 = makeEl("td", "empty-cell", "No active WAN peer distribution reported.");
+      d0.setAttribute("colspan", "7");
+      r0.appendChild(d0);
+      tbody.appendChild(r0);
+      return;
+    }
+
+    keys.sort(function(a, b) {
+      return (Number(pMap[b]) || 0) - (Number(pMap[a]) || 0);
+    });
+
+    for (var j = 0; j < keys.length; j++) {
+      var wk = keys[j];
+      var cnt = Number(pMap[wk]) || 0;
+      if (cnt <= 0) continue;
+      var iface = findInterfaceByName(wk);
+      var tr = document.createElement("tr");
+
+      var wanTd = document.createElement("td");
+      var wanWrap = makeEl("div", "wan-node-id");
+      var sw = makeEl("span", "swatch");
+      sw.style.background = wanColor(wk, j);
+      wanWrap.appendChild(sw);
+      wanWrap.appendChild(makeEl("strong", "mono", wk));
+      wanTd.appendChild(wanWrap);
+      tr.appendChild(wanTd);
+
+      tr.appendChild(makeEl("td", "", (iface && iface.type) || "Unknown"));
+      var stTd = document.createElement("td");
+      var stVal = (iface && iface.state) || "UNKNOWN";
+      stTd.appendChild(makeEl("span", statePillClass(stVal), stVal));
+      tr.appendChild(stTd);
+
+      tr.appendChild(makeEl("td", "mono", String(cnt)));
+
+      var shareTd = document.createElement("td");
+      var pct = totalPeers > 0 ? (cnt / totalPeers) * 100 : 0;
+      var track = makeEl("div", "bar-track");
+      track.style.width = "120px";
+      track.style.display = "inline-block";
+      track.style.verticalAlign = "middle";
+      track.style.marginRight = "8px";
+      var fill = makeEl("div", "bar-fill");
+      fill.style.width = pct.toFixed(1) + "%";
+      fill.style.background = wanColor(wk, j);
+      track.appendChild(fill);
+      shareTd.appendChild(track);
+      shareTd.appendChild(makeEl("span", "mono", pct.toFixed(0) + "%"));
+      tr.appendChild(shareTd);
+
+      tr.appendChild(makeEl("td", "mono", iface ? fmtBitRate(iface.rx_bps || 0) : "--"));
+      tr.appendChild(makeEl("td", "mono", iface ? fmtBitRate(iface.tx_bps || 0) : "--"));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderInspectorSpeedChart(tid) {
+    var hist = state.torrentHistory[tid] || [];
+    var dlCurEl = $("insp-speed-dl-cur");
+    var dlPeakEl = $("insp-speed-dl-peak");
+    var ulCurEl = $("insp-speed-ul-cur");
+    var ulPeakEl = $("insp-speed-ul-peak");
+    var dlAvgEl = $("insp-speed-dl-avg");
+    var ymaxEl = $("insp-speed-ymax");
+    var ymidEl = $("insp-speed-ymid");
+    var dlLine = $("insp-speed-dl-line");
+    var ulLine = $("insp-speed-ul-line");
+    var dlArea = $("insp-speed-dl-area");
+    if (!dlLine || !ulLine || !dlArea) return;
+
+    if (!hist.length) {
+      dlLine.setAttribute("points", "");
+      ulLine.setAttribute("points", "");
+      dlArea.setAttribute("points", "");
+      return;
+    }
+
+    var peakDl = 0;
+    var peakUl = 0;
+    var sumDl = 0;
+    for (var i = 0; i < hist.length; i++) {
+      if (hist[i].dl > peakDl) peakDl = hist[i].dl;
+      if (hist[i].ul > peakUl) peakUl = hist[i].ul;
+      sumDl += hist[i].dl;
+    }
+    var last = hist[hist.length - 1];
+    if (dlCurEl) dlCurEl.textContent = fmtRate(last.dl);
+    if (dlPeakEl) dlPeakEl.textContent = fmtRate(peakDl);
+    if (ulCurEl) ulCurEl.textContent = fmtRate(last.ul);
+    if (ulPeakEl) ulPeakEl.textContent = fmtRate(peakUl);
+    if (dlAvgEl) dlAvgEl.textContent = fmtRate(sumDl / hist.length);
+
+    var maxRate = Math.max(1024, peakDl * 1.15, peakUl * 1.15);
+    if (ymaxEl) ymaxEl.textContent = fmtRate(maxRate);
+    if (ymidEl) ymidEl.textContent = fmtRate(maxRate / 2);
+
+    var x0 = 60;
+    var w = 608;
+    var yBot = 142;
+    var h = 128;
+    var maxSlots = 60;
+    var n = hist.length;
+    var dlPts = [];
+    var ulPts = [];
+    for (var j = 0; j < n; j++) {
+      var slotIdx = maxSlots - n + j;
+      var x = x0 + (slotIdx / (maxSlots - 1)) * w;
+      var yDl = yBot - (hist[j].dl / maxRate) * h;
+      var yUl = yBot - (hist[j].ul / maxRate) * h;
+      dlPts.push(x.toFixed(1) + "," + yDl.toFixed(1));
+      ulPts.push(x.toFixed(1) + "," + yUl.toFixed(1));
+    }
+    var firstX = x0 + ((maxSlots - n) / (maxSlots - 1)) * w;
+    if (n === 1) {
+      var xRight = x0 + w;
+      var xLeft = Math.max(x0, xRight - 8);
+      firstX = xLeft;
+      var yDl0 = yBot - (hist[0].dl / maxRate) * h;
+      var yUl0 = yBot - (hist[0].ul / maxRate) * h;
+      dlPts = [xLeft.toFixed(1) + "," + yDl0.toFixed(1), xRight.toFixed(1) + "," + yDl0.toFixed(1)];
+      ulPts = [xLeft.toFixed(1) + "," + yUl0.toFixed(1), xRight.toFixed(1) + "," + yUl0.toFixed(1)];
+    }
+    dlLine.setAttribute("points", dlPts.join(" "));
+    ulLine.setAttribute("points", ulPts.join(" "));
+    dlArea.setAttribute("points", firstX.toFixed(1) + "," + yBot + " " + dlPts.join(" ") + " " + (x0 + w).toFixed(1) + "," + yBot);
+  }
+
   function renderInspector(d) {
     state.inspectorData = d;
     var sum = (d && d.summary) || {};
-    $("insp-title").textContent = sum.name || state.inspectorId;
-    $("insp-subtitle").textContent = sum.infohash || "";
+    var tid = sum.id || sum.infohash || state.inspectorId;
+    if ($("insp-title")) $("insp-title").textContent = sum.name || state.inspectorId;
+    if ($("insp-subtitle")) $("insp-subtitle").textContent = sum.infohash || "";
 
     var gen = $("insp-pane-general");
     if (gen) {
@@ -1576,13 +4482,18 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         grid.appendChild(box);
       };
       addKv("Infohash", sum.infohash || "--");
-      addKv("Save Directory", sum.save_dir || "--");
-      addKv("State", sum.state || "--");
+)JUMPUP_HTML",
+    // Chunk 11 (13432 bytes)
+    R"JUMPUP_HTML(      addKv("Save Directory", sum.save_dir || "--");
+      addKv("State", classifyTorrent(sum).label + " (" + (sum.state || "--") + ")");
       addKv("Verified / Total", fmtBytes(sum.verified_bytes || 0) + " / " + fmtBytes(sum.total_bytes || 0));
       addKv("Speeds (DL / UL)", fmtRate(sum.dl_rate || 0) + " / " + fmtRate(sum.ul_rate || 0));
       addKv("Hash Fails / ETA", String(sum.hash_fail_count || 0) + " / " + fmtEta(sum.eta_sec));
       gen.appendChild(grid);
     }
+
+    renderInspectorWanPeers(d);
+    if (tid) renderInspectorSpeedChart(tid);
 
     var trTb = $("insp-trackers-tbody");
     if (trTb) {
@@ -1590,7 +4501,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       var trs = (d && d.trackers) || [];
       if (!trs.length) {
         var r0 = document.createElement("tr");
-        var d0 = makeEl("td", "", "No trackers reported.");
+        var d0 = makeEl("td", "empty-cell", "No trackers reported.");
         d0.setAttribute("colspan", "6");
         r0.appendChild(d0);
         trTb.appendChild(r0);
@@ -1614,7 +4525,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       var prs = (d && d.peers) || [];
       if (!prs.length) {
         var pr0 = document.createElement("tr");
-        var pd0 = makeEl("td", "", "No connected peers.");
+        var pd0 = makeEl("td", "empty-cell", "No connected peers.");
         pd0.setAttribute("colspan", "9");
         pr0.appendChild(pd0);
         prTb.appendChild(pr0);
@@ -1645,7 +4556,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       var fls = (d && d.files) || [];
       if (!fls.length) {
         var fl0 = document.createElement("tr");
-        var fd0 = makeEl("td", "", "File metadata not yet available.");
+        var fd0 = makeEl("td", "empty-cell", "File metadata not yet available.");
         fd0.setAttribute("colspan", "5");
         fl0.appendChild(fd0);
         flTb.appendChild(fl0);
@@ -1675,7 +4586,10 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
             var opt = document.createElement("option");
             opt.value = String(opts[o].v);
             opt.textContent = opts[o].l;
-            if (curP === opts[o].v) { opt.selected = true; matched = true; }
+            if (curP === opts[o].v) {
+              opt.selected = true;
+              matched = true;
+            }
             sel.appendChild(opt);
           }
           if (!matched) {
@@ -1696,23 +4610,29 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       }
     }
   }
-)JUMPUP_HTML",
 
-    // Chunk 13: Inspector API, Add Modal, Settings API, Alerts, Diagnostics, WebSocket & Boot
-    R"JUMPUP_HTML(  async function refreshInspector() {
+  async function refreshInspector() {
     if (!state.inspectorId) return;
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/torrents/" + encodeURIComponent(state.inspectorId) + "/details", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderInspector(d);
     } catch (_e) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       var fallback = null;
       for (var i = 0; i < state.torrents.length; i++) {
         var tid = state.torrents[i].id || state.torrents[i].infohash;
-        if (tid === state.inspectorId) { fallback = state.torrents[i]; break; }
+        if (tid === state.inspectorId) {
+          fallback = state.torrents[i];
+          break;
+        }
       }
       if (fallback) renderInspector({ summary: fallback, trackers: [], peers: [], files: [] });
     }
   }
+
   async function updateFilePriority(tid, fileIndex, priority) {
     try {
       await apiJson("/api/v1/torrents/" + encodeURIComponent(tid) + "/files", "POST", { index: fileIndex, priority: priority });
@@ -1721,26 +4641,47 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       toast("File priority update failed: " + err.message, "error");
     }
   }
-  function openAddModal() { $("add-torrent-modal").classList.remove("hidden"); }
-  function closeAddModal() { $("add-torrent-modal").classList.add("hidden"); }
+
+  // ============================================================================
+  // Modals, Settings, MPTCP, Log & Diagnostics
+  // ============================================================================
+
+  function openAddModal() {
+    $("add-torrent-modal").classList.remove("hidden");
+  }
+
+  function closeAddModal() {
+    $("add-torrent-modal").classList.add("hidden");
+  }
+
   function openSettingsModal() {
+    state.modSettingsDirty = false;
     if (state.general) renderGeneralSettings(state.general);
     $("settings-modal").classList.remove("hidden");
   }
-  function closeSettingsModal() { $("settings-modal").classList.add("hidden"); }
+
+  function closeSettingsModal() {
+    state.modSettingsDirty = false;
+    $("settings-modal").classList.add("hidden");
+  }
+
   function handleSelectedFile(file) {
-    if (!file || typeof FileReader === "undefined") { clearSelectedFile(); return; }
+    if (!file || typeof FileReader === "undefined") {
+      clearSelectedFile();
+      return;
+    }
     var reader = new FileReader();
     reader.onload = function() {
       var res = String(reader.result || "");
       var comma = res.indexOf(",");
       state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
       state.selectedFileName = file.name || "selected.torrent";
-      $("file-chosen-name").textContent = state.selectedFileName;
-      $("btn-clear-file").classList.remove("hidden");
+      if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
+      if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
     };
     reader.readAsDataURL(file);
   }
+
   function clearSelectedFile() {
     state.selectedBase64 = "";
     state.selectedFileName = "";
@@ -1748,14 +4689,21 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     if ($("file-chosen-name")) $("file-chosen-name").textContent = "";
     if ($("btn-clear-file")) $("btn-clear-file").classList.add("hidden");
   }
+
   async function submitAddTorrent() {
     if (state.addingTorrent) return;
     var magEl = $("magnet-input");
     var dirEl = $("save-dir-input");
     var magnet = magEl ? magEl.value.trim() : "";
     var saveDir = dirEl ? dirEl.value.trim() : "";
-    if (!magnet && !state.selectedBase64) { toast("Enter a magnet URI or choose a .torrent file", "warn"); return; }
-    if (magnet && state.selectedBase64) { toast("Provide either a Magnet URI or a .torrent file, not both", "warn"); return; }
+    if (!magnet && !state.selectedBase64) {
+      toast("Enter a magnet URI or choose a .torrent file", "warn");
+      return;
+    }
+    if (magnet && state.selectedBase64) {
+      toast("Provide either a Magnet URI or a .torrent file, not both", "warn");
+      return;
+    }
     var payload = magnet ? { magnet: magnet } : { torrent_base64: state.selectedBase64 };
     if (saveDir) payload.save_dir = saveDir;
     state.addingTorrent = true;
@@ -1775,6 +4723,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       if (btn) btn.disabled = false;
     }
   }
+
   async function saveGeneralSettingsFrom(prefix, closeModalOnSuccess) {
     var dlKib = Number($(prefix + "-max-dl-kib").value);
     var ulKib = Number($(prefix + "-max-ul-kib").value);
@@ -1790,6 +4739,8 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       toast("Connection limits must be >= 0", "error");
       return;
     }
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     try {
       var payload = {
         max_download_rate_bps: Math.floor(dlKib) * 1024,
@@ -1805,13 +4756,18 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       };
       if (saveDir) payload.save_dir = saveDir;
       var updated = await apiJson("/api/v1/settings", "POST", payload);
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+      if (prefix === "mod") state.modSettingsDirty = false;
+      else state.tabSettingsDirty = false;
       renderGeneralSettings(updated);
       if (closeModalOnSuccess) closeSettingsModal();
       toast("Settings saved", "success");
     } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Settings save failed: " + err.message, "error");
     }
   }
+
   function renderMptcp(m) {
     if (!m) return;
     state.mptcp = m;
@@ -1820,21 +4776,27 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       pill.className = m.tunnel_active ? "pill pill-live" : (m.supported ? "pill pill-violet" : "pill");
       pill.textContent = (m.supported ? "Supported" : "Unsupported") + " | " + (m.tunnel_active ? "Tunnel Active" : "Standby") + " | " + fmtHexMark(m.fwmark);
     }
-    var activeEl = typeof document !== "undefined" ? document.activeElement : null;
-    if (activeEl !== $("mptcp-vps-host") && activeEl !== $("mptcp-vps-port") && activeEl !== $("mptcp-path-mgr")) {
-      $("mptcp-enabled").checked = Boolean(m.enabled);
-      $("mptcp-vps-host").value = m.vps_host || "";
-      $("mptcp-vps-port").value = String(m.vps_port || 0);
-      $("mptcp-path-mgr").value = m.path_manager || "kernel";
+    if (!state.mptcpDirty) {
+      if ($("mptcp-enabled")) $("mptcp-enabled").checked = Boolean(m.enabled);
+      if ($("mptcp-vps-host")) $("mptcp-vps-host").value = m.vps_host || "";
+      if ($("mptcp-vps-port")) $("mptcp-vps-port").value = String(m.vps_port || 0);
+      if ($("mptcp-path-mgr")) $("mptcp-path-mgr").value = m.path_manager || "kernel";
     }
   }
+
   function updateAlertIfaceOptions() {
     var sel = $("alert-iface-filter");
     if (!sel) return;
     var prev = sel.value || "ALL";
-    var seen = { ALL: true };
-    for (var i = 0; i < state.interfaces.length; i++) seen[state.interfaces[i].ifname || state.interfaces[i].name] = true;
-    for (var j = 0; j < state.alerts.length; j++) if (state.alerts[j].ifname) seen[state.alerts[j].ifname] = true;
+    var seen = Object.create(null);
+    seen.ALL = true;
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var nm = state.interfaces[i].ifname || state.interfaces[i].name;
+      if (nm) seen[nm] = true;
+    }
+    for (var j = 0; j < state.alerts.length; j++) {
+      if (state.alerts[j].ifname) seen[state.alerts[j].ifname] = true;
+    }
     sel.innerHTML = "";
     var keys = Object.keys(seen);
     for (var k = 0; k < keys.length; k++) {
@@ -1843,8 +4805,9 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       opt.textContent = keys[k] === "ALL" ? "All Interfaces" : keys[k];
       sel.appendChild(opt);
     }
-    sel.value = seen[prev] ? prev : "ALL";
+    sel.value = Object.prototype.hasOwnProperty.call(seen, prev) ? prev : "ALL";
   }
+
   function renderAlerts(list) {
     state.alerts = Array.isArray(list) ? list : [];
     var cnt = $("alerts-count");
@@ -1858,15 +4821,16 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     var filtered = [];
     for (var i = state.alerts.length - 1; i >= 0; i--) {
       var a = state.alerts[i];
-      if (sevF !== "ALL" && String(a.severity).toUpperCase() !== sevF) continue;
+)JUMPUP_HTML",
+    // Chunk 12 (13487 bytes)
+    R"JUMPUP_HTML(      if (sevF !== "ALL" && String(a.severity).toUpperCase() !== sevF) continue;
       if (ifF !== "ALL" && String(a.ifname || "") !== ifF) continue;
       filtered.push(a);
     }
     if (!filtered.length) {
       var r = document.createElement("tr");
-      var d = makeEl("td", "", "No alerts match current filter.");
+      var d = makeEl("td", "empty-cell", "No log entries match current filter.");
       d.setAttribute("colspan", "6");
-      d.style.color = "var(--text-muted)";
       r.appendChild(d);
       tbody.appendChild(r);
       return;
@@ -1887,6 +4851,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       tbody.appendChild(tr);
     }
   }
+
   function renderDiagnostics(d) {
     if (!d) return;
     state.diagnostics = d;
@@ -1894,25 +4859,26 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     if (sum) {
       sum.innerHTML = "";
       var fw = d.firewall || {};
-      var addCard = function(lbl, val, sub) {
-        var c = makeEl("div", "card kpi-card");
-        c.appendChild(makeEl("div", "kpi-label", lbl));
-        c.appendChild(makeEl("div", "kpi-val", val));
-        c.appendChild(makeEl("div", "kpi-sub", sub));
+      var addCell = function(lbl, val, sub) {
+        var c = makeEl("div", "diag-cell");
+        c.appendChild(makeEl("div", "hud-lbl", lbl));
+        c.appendChild(makeEl("div", "hud-val", val));
+        c.appendChild(makeEl("div", "hud-meta", sub));
         sum.appendChild(c);
       };
-      addCard("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
-      addCard("Anti-Leak Firewall", fw.enforced ? "ENFORCED" : (fw.active ? "ACTIVE" : "INACTIVE"), (fw.backend_name || "none") + (fw.detail ? (" - " + fw.detail) : ""));
-      addCard("Active Sockets", String((d.sockets || []).length), "Tracked peer/session sockets");
-      addCard("Quarantined IPs", String((d.quarantined_ips || []).length), "Peer strikes: " + String((d.peer_strikes || []).length));
+      addCell("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
+      addCell("Anti-Leak Firewall", fw.enforced ? "ENFORCED" : (fw.active ? "ACTIVE" : "INACTIVE"), (fw.backend_name || "none") + (fw.detail ? (" - " + fw.detail) : ""));
+      addCell("Active Sockets", String((d.sockets || []).length), "Tracked peer/session sockets");
+      addCell("Quarantined IPs", String((d.quarantined_ips || []).length), "Peer strikes: " + String((d.peer_strikes || []).length));
     }
+
     var sockTb = $("diag-sockets-tbody");
     if (sockTb) {
       sockTb.innerHTML = "";
       var socks = d.sockets || [];
       if (!socks.length) {
         var sr = document.createElement("tr");
-        var sd = makeEl("td", "", "No active peer sockets reported.");
+        var sd = makeEl("td", "empty-cell", "No active peer sockets reported.");
         sd.setAttribute("colspan", "6");
         sr.appendChild(sd);
         sockTb.appendChild(sr);
@@ -1929,13 +4895,14 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         sockTb.appendChild(tr);
       }
     }
+
     var rtTb = $("diag-routes-tbody");
     if (rtTb) {
       rtTb.innerHTML = "";
       var rts = d.route_statuses || [];
       if (!rts.length) {
         var rr = document.createElement("tr");
-        var rd = makeEl("td", "", "No PBR route status entries (" + ((d.rules || []).length) + " rules, " + ((d.routes || []).length) + " routes).");
+        var rd = makeEl("td", "empty-cell", "No PBR route status entries (" + ((d.rules || []).length) + " rules, " + ((d.routes || []).length) + " routes).");
         rd.setAttribute("colspan", "7");
         rr.appendChild(rd);
         rtTb.appendChild(rr);
@@ -1953,6 +4920,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         rtTb.appendChild(rtr);
       }
     }
+
     var extra = $("diag-extra-box");
     if (extra) {
       var parts = [];
@@ -1964,39 +4932,69 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
           return (b.ifname || "?") + " " + (Number(b.ewma_block_latency_ms) || 0).toFixed(1) + "ms";
         }).join(", "));
       }
+      var rec = d.wan_recovery || [];
+      if (rec.length) {
+        parts.push("Recovery: " + rec.map(function(w) {
+          return (w.ifname || "?") + "=" + (w.health_state || "?") + (w.in_warmup ? (" (warmup " + ((Number(w.current_warmup_factor) || 0) * 100).toFixed(0) + "%)") : "");
+        }).join(", "));
+      }
       extra.textContent = parts.length ? parts.join(" | ") : "No quarantined IPs or diagnostic warnings.";
     }
   }
-)JUMPUP_HTML",
 
-    // Chunk 14: Refreshers, WebSocket & snapshot application
-    R"JUMPUP_HTML(  async function refreshTorrents() {
+  // ============================================================================
+  // Data Fetching, WebSocket & Simulated Demo Mode
+  // ============================================================================
+
+  async function refreshTorrents() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/torrents", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderTorrents(Array.isArray(d) ? d : (d && d.torrents) || []);
     } catch (_e) {}
   }
+
   async function refreshAlerts() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/alerts?limit=200", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderAlerts((d && d.alerts) || []);
     } catch (_e) {}
   }
+
   async function refreshSettings() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     try {
       var g = await apiJson("/api/v1/settings", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderGeneralSettings(g);
     } catch (_e) {}
   }
+
   async function refreshDiagnostics() {
+    var epoch = state.modeEpoch;
+    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/diagnostics", "GET");
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderDiagnostics(d);
     } catch (err) {
+      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Diagnostics fetch failed: " + err.message, "error");
     }
   }
+
   async function fetchAllCore() {
+    if (state.demoMode) {
+      applySnapshot(buildDemoSnapshot());
+      return;
+    }
+    var epoch = state.modeEpoch;
     var tasks = await Promise.allSettled([
       apiJson("/api/v1/status", "GET"),
       apiJson("/api/v1/interfaces", "GET"),
@@ -2005,13 +5003,21 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       apiJson("/api/v1/mptcp", "GET"),
       apiJson("/api/v1/settings", "GET")
     ]);
-    if (tasks[0].status === "fulfilled" && tasks[0].value) renderStatus(tasks[0].value);
-    if (tasks[1].status === "fulfilled" && tasks[1].value) renderInterfaces(tasks[1].value.interfaces || tasks[1].value);
-    if (tasks[2].status === "fulfilled" && tasks[2].value) renderTorrents(tasks[2].value.torrents || tasks[2].value);
-    if (tasks[3].status === "fulfilled" && tasks[3].value) renderAlerts(tasks[3].value.alerts || []);
-    if (tasks[4].status === "fulfilled" && tasks[4].value) renderMptcp(tasks[4].value);
-    if (tasks[5].status === "fulfilled" && tasks[5].value) renderGeneralSettings(tasks[5].value);
+    if (state.demoMode || epoch !== state.modeEpoch) return;
+    var anyOk = false;
+    if (tasks[0].status === "fulfilled" && tasks[0].value) { anyOk = true; renderStatus(tasks[0].value); }
+    if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
+    if (tasks[2].status === "fulfilled" && tasks[2].value) { anyOk = true; renderTorrents(tasks[2].value.torrents || tasks[2].value); }
+    if (tasks[3].status === "fulfilled" && tasks[3].value) { anyOk = true; renderAlerts(tasks[3].value.alerts || []); }
+    if (tasks[4].status === "fulfilled" && tasks[4].value) { anyOk = true; renderMptcp(tasks[4].value); }
+    if (tasks[5].status === "fulfilled" && tasks[5].value) { anyOk = true; renderGeneralSettings(tasks[5].value); }
+
+    if (!anyOk && !state.hadLiveSuccess) {
+      var offBanner = $("offline-banner");
+      if (offBanner) offBanner.classList.remove("hidden");
+    }
   }
+
   function applySnapshot(snap) {
     if (!snap || typeof snap !== "object") return;
     if (snap.status) renderStatus(snap.status);
@@ -2020,27 +5026,40 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     if (snap.alerts) renderAlerts(snap.alerts);
     if (snap.mptcp) renderMptcp(snap.mptcp);
     var txt = $("ws-status-text");
-    if (txt && snap.sequence !== undefined) txt.textContent = "LIVE #" + snap.sequence;
+    if (txt && snap.sequence !== undefined) {
+      txt.textContent = state.demoMode ? ("DEMO #" + snap.sequence) : ("LIVE #" + snap.sequence);
+    }
   }
+
   function connectWs() {
-    if (state.ws) return;
+    if (state.demoMode || state.ws || typeof WebSocket === "undefined") return;
+    if (typeof location !== "undefined" && location.protocol === "file:") return;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
     var wsUrl = proto + "//" + location.host + "/api/v1/ws";
     var badge = $("ws-badge");
     var txt = $("ws-status-text");
+    var epoch = state.modeEpoch;
     var ws = new WebSocket(wsUrl);
     state.ws = ws;
     ws.onopen = function() {
+      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
       state.wsBackoff = 1000;
       if (badge) badge.className = "pill pill-live";
       if (txt) txt.textContent = "LIVE";
-      if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
     };
     ws.onmessage = function(ev) {
-      try { applySnapshot(JSON.parse(ev.data)); } catch (_e) {}
+      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      try {
+        applySnapshot(JSON.parse(ev.data));
+      } catch (_e) {}
     };
     ws.onclose = function() {
-      state.ws = null;
+      if (state.ws === ws) state.ws = null;
+      if (state.demoMode || epoch !== state.modeEpoch) return;
       if (badge) badge.className = "pill pill-warn";
       if (txt) txt.textContent = "RECONNECTING";
       if (!state.pollTimer) state.pollTimer = setInterval(fetchAllCore, 2500);
@@ -2049,28 +5068,640 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
       if (state.wsTimer) clearTimeout(state.wsTimer);
       state.wsTimer = setTimeout(connectWs, delay);
     };
-    ws.onerror = function() { try { ws.close(); } catch (_e) {} };
+    ws.onerror = function() {
+      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      try {
+        ws.close();
+      } catch (_e) {}
+    };
   }
-)JUMPUP_HTML",
 
-    // Chunk 15: Event binding & boot
-    R"JUMPUP_HTML(  function bindEvents() {
+  // Simulated Demo Data Engine
+  function seedDemoData() {
+    state.demoSeq = 100;
+    state.wanStackHistory = [];
+    state.ifaceHistory = Object.create(null);
+    state.torrentHistory = Object.create(null);
+    state.globalHistory = [];
+    state.general = {
+      save_dir: "/var/lib/jumpup/downloads",
+      log_level: "info",
+      log_dir: "/var/log/jumpup",
+      listen_port: 6881,
+      enable_tcp: true,
+      enable_utp: true,
+      enable_dht: true,
+      strict_unmarked: true,
+      block_dns_leaks: true,
+      max_download_rate_bps: 0,
+      max_upload_rate_bps: 0,
+      max_connections: 250,
+      max_connections_per_torrent: 50,
+      enable_pex: true,
+      enable_lsd: false
+    };
+    state.mptcp = {
+      supported: true,
+      enabled: false,
+      tunnel_active: false,
+      vps_host: "203.0.113.42",
+      vps_port: 19045,
+      path_manager: "kernel",
+      fwmark: 8192
+    };
+    state.interfaces = [
+      {
+        ifname: "enp3s0", name: "enp3s0", native_id: "enp3s0", ifindex: 2, type: "Ethernet",
+        mac_addr: "02:00:00:00:00:01", gateway_v4: "192.168.1.1", gateway_v6: "fe80::1",
+        ipv4_addrs: ["192.168.1.42/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
+        ewma_rtt_ms: 19.0, ewma_jitter_ms: 2.5, ewma_loss: 0.002, stability_score: 0.96,
+        rx_bps: 6362500, tx_bps: 318000, total_rx_bytes: 1840000000, total_tx_bytes: 94000000,
+        torrent_rx_bytes: 1760000000, torrent_tx_bytes: 89000000, torrent_rx_bps: 6150000, torrent_tx_bps: 302000,
+        background_rx_bps: 212500, background_tx_bps: 16000, ewma_dl_capacity_mbps: 100, ewma_ul_capacity_mbps: 20,
+        dl_utilization: 0.51, ul_utilization: 0.13, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.0, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 12, connecting_peers: 0, established_peers: 12, score: 83.0,
+        ewma_block_latency_ms: 92.0, fwmark: 0x101, table_id: 201
+      },
+      {
+        ifname: "enx00e04c681a2b", name: "enx00e04c681a2b", native_id: "enx00e04c681a2b", ifindex: 3, type: "Ethernet",
+        mac_addr: "00:e0:4c:68:1a:2b", gateway_v4: "", gateway_v6: "",
+        ipv4_addrs: [], ipv6_addrs: [], admin_up: true, carrier_up: false,
+        mtu: 1500, is_eligible_wan: true, enabled: false, state: "DISABLED_BY_USER",
+        ewma_rtt_ms: 0, ewma_jitter_ms: 0, ewma_loss: 0, stability_score: 0,
+        rx_bps: 0, tx_bps: 0, total_rx_bytes: 0, total_tx_bytes: 0,
+        torrent_rx_bytes: 0, torrent_tx_bytes: 0, torrent_rx_bps: 0, torrent_tx_bps: 0,
+)JUMPUP_HTML",
+    // Chunk 13 (13418 bytes)
+    R"JUMPUP_HTML(        background_rx_bps: 0, background_tx_bps: 0, ewma_dl_capacity_mbps: 100, ewma_ul_capacity_mbps: 20,
+        dl_utilization: 0, ul_utilization: 0, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.0, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 0, connecting_peers: 0, established_peers: 0, score: 0,
+        ewma_block_latency_ms: 0, fwmark: 0x102, table_id: 202
+      },
+      {
+        ifname: "usb0", name: "usb0", native_id: "usb0", ifindex: 4, type: "UsbTether",
+        mac_addr: "02:00:00:00:00:02", gateway_v4: "10.172.20.1", gateway_v6: "",
+        ipv4_addrs: ["10.172.20.77/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
+        ewma_rtt_ms: 36.4, ewma_jitter_ms: 4.5, ewma_loss: 0.006, stability_score: 0.89,
+        rx_bps: 1862500, tx_bps: 93100, total_rx_bytes: 342000000, total_tx_bytes: 18500000,
+        torrent_rx_bytes: 325000000, torrent_tx_bytes: 17100000, torrent_rx_bps: 1790000, torrent_tx_bps: 87000,
+        background_rx_bps: 72500, background_tx_bps: 6100, ewma_dl_capacity_mbps: 45, ewma_ul_capacity_mbps: 12,
+        dl_utilization: 0.33, ul_utilization: 0.06, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.2, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 11, connecting_peers: 0, established_peers: 11, score: 69.0,
+        ewma_block_latency_ms: 145.0, fwmark: 0x103, table_id: 203
+      },
+      {
+        ifname: "wlan0", name: "wlan0", native_id: "wlan0", ifindex: 5, type: "WiFi",
+        mac_addr: "02:00:00:00:00:03", gateway_v4: "192.168.8.1", gateway_v6: "",
+        ipv4_addrs: ["192.168.8.114/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "DEGRADED",
+        ewma_rtt_ms: 96.2, ewma_jitter_ms: 18.0, ewma_loss: 0.024, stability_score: 0.64,
+        rx_bps: 2787500, tx_bps: 139000, total_rx_bytes: 512000000, total_tx_bytes: 27000000,
+        torrent_rx_bytes: 492000000, torrent_tx_bytes: 25400000, torrent_rx_bps: 2680000, torrent_tx_bps: 131000,
+        background_rx_bps: 107500, background_tx_bps: 8000, ewma_dl_capacity_mbps: 60, ewma_ul_capacity_mbps: 15,
+        dl_utilization: 0.37, ul_utilization: 0.07, metered: false, is_metered: false,
+        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
+        cost_weight: 1.5, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 11, connecting_peers: 1, established_peers: 10, score: 41.0,
+        ewma_block_latency_ms: 265.0, fwmark: 0x105, table_id: 205
+      },
+      {
+        ifname: "wwan0", name: "wwan0", native_id: "wwan0", ifindex: 6, type: "Cellular",
+        mac_addr: "02:00:00:00:00:04", gateway_v4: "192.168.4.1", gateway_v6: "",
+        ipv4_addrs: ["192.168.4.20/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
+        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
+        ewma_rtt_ms: 46.3, ewma_jitter_ms: 5.5, ewma_loss: 0.008, stability_score: 0.87,
+        rx_bps: 5550000, tx_bps: 277500, total_rx_bytes: 1480000000, total_tx_bytes: 78500000,
+        torrent_rx_bytes: 1435000000, torrent_tx_bytes: 73000000, torrent_rx_bps: 5450000, torrent_tx_bps: 263000,
+        background_rx_bps: 111000, background_tx_bps: 13900, ewma_dl_capacity_mbps: 80, ewma_ul_capacity_mbps: 20,
+        dl_utilization: 0.56, ul_utilization: 0.11, metered: true, is_metered: true,
+        metered_cap_mb: 5000, metered_limit_bytes: 5242880000, metered_bytes_used: 1481763840, metered_cap_reached: false,
+        cost_weight: 2.5, max_peers: 64, target_peers: 16, outbound_only: false,
+        active_peers: 19, connecting_peers: 1, established_peers: 18, score: 62.0,
+        ewma_block_latency_ms: 200.0, fwmark: 0x104, table_id: 204
+      }
+    ];
+
+    state.torrents = [
+      { id: "t01", infohash: "a1b2c3d4e5f60101010101010101010101010101", name: "alpine-standard-3.21.0-x86_64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 209715200, verified_bytes: 209715200, dl_rate: 0, ul_rate: 32972, active_peers: 1, peers_by_wan: { wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t02", infohash: "b2c3d4e5f6010202020202020202020202020202", name: "archlinux-2026.12.01-x86_64.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.443, total_bytes: 1202590842, verified_bytes: 532747743, dl_rate: 2967470, ul_rate: 57651, active_peers: 8, peers_by_wan: { enp3s0: 3, usb0: 2, wwan0: 2, wlan0: 1 }, eta_sec: 225, paused: false, hash_fail_count: 0 },
+      { id: "t03", infohash: "c3d4e5f601030303030303030303030303030303", name: "debian-12.8.0-amd64-netinst.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 650117120, verified_bytes: 650117120, dl_rate: 0, ul_rate: 65843, active_peers: 4, peers_by_wan: { enp3s0: 2, wwan0: 1, wlan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t04", infohash: "d4e5f60104040404040404040404040404040404", name: "enwiki-20261101-pages-articles-multistream.xml.bz2", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.121, total_bytes: 24910810316, verified_bytes: 3014208048, dl_rate: 2967470, ul_rate: 57651, active_peers: 8, peers_by_wan: { enp3s0: 2, usb0: 2, wlan0: 2, wwan0: 2 }, eta_sec: 7320, paused: false, hash_fail_count: 1 },
+      { id: "t05", infohash: "e5f6010505050505050505050505050505050505", name: "fedora-workstation-live-x86_64-41.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.786, total_bytes: 2297807503, verified_bytes: 1806076697, dl_rate: 3963617, ul_rate: 76800, active_peers: 11, peers_by_wan: { enp3s0: 3, usb0: 3, wwan0: 3, wlan0: 2 }, eta_sec: 124, paused: false, hash_fail_count: 0 },
+      { id: "t06", infohash: "f601060606060606060606060606060606060606", name: "freebsd-14.2-RELEASE-amd64-dvd1.iso", state: "stalled", save_dir: "/var/lib/jumpup/downloads", progress: 0.120, total_bytes: 4595615006, verified_bytes: 551473800, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t07", infohash: "0107070707070707070707070707070707070707", name: "gentoo-minimal-amd64-20261201.iso", state: "checking_files", save_dir: "/var/lib/jumpup/downloads", progress: 0.340, total_bytes: 500170752, verified_bytes: 170058055, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t08", infohash: "0108080808080808080808080808080808080808", name: "kali-linux-2026.4-installer-amd64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 4101693767, verified_bytes: 4101693767, dl_rate: 0, ul_rate: 197632, active_peers: 8, peers_by_wan: { enp3s0: 3, usb0: 2, wwan0: 3 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t09", infohash: "0109090909090909090909090909090909090909", name: "LibreOffice_25.8.2_Linux_x86-64_deb.tar.gz", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 260046848, verified_bytes: 260046848, dl_rate: 0, ul_rate: 32972, active_peers: 1, peers_by_wan: { wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t10", infohash: "010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", name: "linuxmint-22-cinnamon-64bit.iso", state: "paused", save_dir: "/var/lib/jumpup/downloads", progress: 0.050, total_bytes: 2802466816, verified_bytes: 140123340, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: true, hash_fail_count: 0 },
+      { id: "t11", infohash: "010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", name: "nixos-gnome-24.11-x86_64-linux.iso", state: "downloading_metadata", save_dir: "/var/lib/jumpup/downloads", progress: 0.0, total_bytes: 0, verified_bytes: 0, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
+      { id: "t12", infohash: "010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c", name: "opensuse-tumbleweed-dvd-x86_64-current.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.634, total_bytes: 4402341478, verified_bytes: 2791084497, dl_rate: 1981808, ul_rate: 38400, active_peers: 4, peers_by_wan: { enp3s0: 1, usb0: 1, wlan0: 1, wwan0: 1 }, eta_sec: 812, paused: false, hash_fail_count: 0 },
+      { id: "t13", infohash: "010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d", name: "sintel-4k-open-movie.mkv", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.918, total_bytes: 1095216660, verified_bytes: 1005408893, dl_rate: 990208, ul_rate: 19251, active_peers: 4, peers_by_wan: { enp3s0: 1, usb0: 1, wlan0: 1, wwan0: 1 }, eta_sec: 91, paused: false, hash_fail_count: 0 },
+      { id: "t14", infohash: "010e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", name: "tails-amd64-6.10.img", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.277, total_bytes: 1395864371, verified_bytes: 386654430, dl_rate: 990208, ul_rate: 19251, active_peers: 3, peers_by_wan: { enp3s0: 1, usb0: 1, wwan0: 1 }, eta_sec: 1022, paused: false, hash_fail_count: 0 },
+      { id: "t15", infohash: "010f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", name: "ubuntu-24.04.5-desktop-amd64.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.183, total_bytes: 6195490652, verified_bytes: 1133774789, dl_rate: 1981808, ul_rate: 38400, active_peers: 5, peers_by_wan: { wwan0: 2, enp3s0: 1, usb0: 1, wlan0: 1 }, eta_sec: 2557, paused: false, hash_fail_count: 0 },
+      { id: "t16", infohash: "0110101010101010101010101010101010101010", name: "ubuntu-server-24.04.5-live-server-amd64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 1997160448, verified_bytes: 1997160448, dl_rate: 0, ul_rate: 132096, active_peers: 4, peers_by_wan: { enp3s0: 2, usb0: 1, wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 }
+    ];
+
+    state.demoAlerts = [
+      { id: 1, timestamp_ms: Date.now() - 180000, timestamp: "2026-12-06T06:28:12.104Z", severity: "INFO", component: "net_discover", code: "WAN_DISCOVERED", message: "Eligible WAN interface discovered and bound to PBR table 201", ifname: "enp3s0" },
+      { id: 2, timestamp_ms: Date.now() - 140000, timestamp: "2026-12-06T06:28:52.411Z", severity: "INFO", component: "net_discover", code: "USB_TETHER_UP", message: "USB-tethered interface online at 10.172.20.77/24", ifname: "usb0" },
+      { id: 3, timestamp_ms: Date.now() - 95000, timestamp: "2026-12-06T06:29:37.800Z", severity: "WARNING", component: "health_mon", code: "WAN_DEGRADED", message: "EWMA RTT 96.2ms exceeds degraded threshold; peer target throttled", ifname: "wlan0" },
+      { id: 4, timestamp_ms: Date.now() - 52000, timestamp: "2026-12-06T06:30:20.044Z", severity: "INFO", component: "bw_meter", code: "METERED_QUOTA", message: "Metered usage at 28.3% of 5000 MiB monthly cap", ifname: "wwan0" },
+      { id: 5, timestamp_ms: Date.now() - 28000, timestamp: "2026-12-06T06:30:44.910Z", severity: "WARNING", component: "verifier", code: "HASH_MISMATCH", message: "Piece #4182 failed SHA-1 verification; peer 198.51.100.88 received strike 1/3", ifname: "wlan0" },
+      { id: 6, timestamp_ms: Date.now() - 12000, timestamp: "2026-12-06T06:31:00.312Z", severity: "INFO", component: "ui_server", code: "POLICY_APPLIED", message: "Interface enx00e04c681a2b disabled by operator policy", ifname: "enx00e04c681a2b" }
+    ];
+
+    state.demoDiagnostics = {
+      timestamp: new Date().toISOString(),
+      libtorrent_version: "2.1.3.0 (simulated)",
+      firewall: { available: true, active: true, enforced: true, backend_name: "nftables (demo)", detail: "Strict unmarked drop + DNS leak guard active" },
+      sockets: [
+        { proto: "tcp", state: "ESTAB", local_addr: "192.168.1.42:48210", remote_addr: "198.51.100.14:51413", fwmark: 0x101, process: "jumpup" },
+        { proto: "utp", state: "ESTAB", local_addr: "10.172.20.77:51842", remote_addr: "203.0.113.77:6881", fwmark: 0x103, process: "jumpup" },
+        { proto: "tcp", state: "ESTAB", local_addr: "192.168.4.20:39014", remote_addr: "192.0.2.99:51413", fwmark: 0x104, process: "jumpup" }
+      ],
+      route_statuses: [
+        { native_id: "enp3s0", active: true, link_up: true, fwmark: 0x101, table_id: 201, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] },
+        { native_id: "usb0", active: true, link_up: true, fwmark: 0x103, table_id: 203, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] },
+        { native_id: "wlan0", active: true, link_up: true, fwmark: 0x105, table_id: 205, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: ["Elevated EWMA RTT (96.2ms)"] },
+        { native_id: "wwan0", active: true, link_up: true, fwmark: 0x104, table_id: 204, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] }
+      ],
+      quarantined_ips: ["198.51.100.201"],
+      peer_strikes: [
+        { remote_ip: "198.51.100.88", strike_count: 1, ban_count: 0, quarantined: false },
+)JUMPUP_HTML",
+    // Chunk 14 (13481 bytes)
+    R"JUMPUP_HTML(        { remote_ip: "198.51.100.201", strike_count: 3, ban_count: 1, quarantined: true }
+      ],
+      wan_block_latency: [
+        { ifname: "enp3s0", ewma_block_latency_ms: 92.0, completed_blocks: 14210, timed_out_blocks: 2, pending_blocks: 12, healthy: true },
+        { ifname: "usb0", ewma_block_latency_ms: 145.0, completed_blocks: 4980, timed_out_blocks: 4, pending_blocks: 8, healthy: true },
+        { ifname: "wlan0", ewma_block_latency_ms: 265.0, completed_blocks: 3210, timed_out_blocks: 19, pending_blocks: 7, healthy: false },
+        { ifname: "wwan0", ewma_block_latency_ms: 200.0, completed_blocks: 9820, timed_out_blocks: 6, pending_blocks: 14, healthy: true }
+      ],
+      wan_recovery: [
+        { ifname: "enp3s0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 },
+        { ifname: "usb0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 },
+        { ifname: "wlan0", health_state: "DEGRADED", in_warmup: false, current_warmup_factor: 0.6 },
+        { ifname: "wwan0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 }
+      ],
+      warnings: []
+    };
+
+    // Pre-seed 120 samples of realistic multi-WAN history and per-torrent history
+    for (var s = 0; s < 120; s++) {
+      var wave = Math.sin(s * 0.14) * 0.16 + Math.cos(s * 0.07) * 0.09;
+      var byIface = Object.create(null);
+      var dlTot = 0;
+      var ulTot = 0;
+      for (var w = 0; w < state.interfaces.length; w++) {
+        var inf = state.interfaces[w];
+        var nm = inf.ifname;
+        var rx = inf.enabled ? Math.max(0, inf.rx_bps * (1 + wave + ((w % 2 === 0 ? 1 : -1) * Math.sin(s * 0.25 + w) * 0.1))) : 0;
+        var tx = inf.enabled ? Math.max(0, inf.tx_bps * (1 + wave * 0.7)) : 0;
+        byIface[nm] = { rx: rx, tx: tx };
+        dlTot += rx;
+        ulTot += tx;
+        if (!state.ifaceHistory[nm]) state.ifaceHistory[nm] = [];
+        state.ifaceHistory[nm].push({ rx: rx, tx: tx });
+      }
+      state.wanStackHistory.push({ ts: Date.now() - (120 - s) * 1000, dlTotal: dlTot, ulTotal: ulTot, byIface: byIface });
+      if (s >= 60) {
+        for (var t = 0; t < state.torrents.length; t++) {
+          var tor = state.torrents[t];
+          if (!state.torrentHistory[tor.id]) state.torrentHistory[tor.id] = [];
+          state.torrentHistory[tor.id].push({
+            dl: tor.dl_rate > 0 ? Math.max(0, tor.dl_rate * (1 + wave * 0.8)) : 0,
+            ul: tor.ul_rate > 0 ? Math.max(0, tor.ul_rate * (1 + wave * 0.5)) : 0
+          });
+        }
+      }
+    }
+  }
+
+  function stepDemoTick() {
+    state.demoSeq++;
+    var phase = state.demoSeq * 0.18;
+    var anyHealthy = false;
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var inf = state.interfaces[i];
+      if (!inf.enabled) {
+        inf.rx_bps = 0;
+        inf.tx_bps = 0;
+        inf.torrent_rx_bps = 0;
+        inf.torrent_tx_bps = 0;
+        inf.background_rx_bps = 0;
+        inf.background_tx_bps = 0;
+        inf.dl_utilization = 0;
+        inf.active_peers = 0;
+        continue;
+      }
+      anyHealthy = true;
+      var baseRx = inf.ifname === "enp3s0" ? 6200000 : (inf.ifname === "wwan0" ? 5400000 : (inf.ifname === "wlan0" ? 2700000 : 1850000));
+      var jitter = 1 + 0.15 * Math.sin(phase + i * 1.1) + 0.07 * Math.cos(phase * 1.7 + i);
+      inf.rx_bps = Math.max(100000, Math.round(baseRx * jitter));
+      inf.tx_bps = Math.round(inf.rx_bps * 0.05);
+      inf.torrent_rx_bps = Math.round(inf.rx_bps * 0.96);
+      inf.torrent_tx_bps = Math.round(inf.tx_bps * 0.94);
+      inf.background_rx_bps = inf.rx_bps - inf.torrent_rx_bps;
+      inf.background_tx_bps = inf.tx_bps - inf.torrent_tx_bps;
+      inf.total_rx_bytes += inf.rx_bps;
+      inf.total_tx_bytes += inf.tx_bps;
+      if (inf.metered) inf.metered_bytes_used += inf.torrent_rx_bps;
+      inf.dl_utilization = Math.min(0.95, (inf.rx_bps * 8 / 1e6) / Math.max(1, inf.ewma_dl_capacity_mbps));
+    }
+
+    for (var t = 0; t < state.torrents.length; t++) {
+      var tor = state.torrents[t];
+      if (tor.paused || tor.state === "checking_files" || tor.state === "stalled" || tor.state === "downloading_metadata") continue;
+      if (!anyHealthy) {
+        tor.dl_rate = 0;
+        tor.ul_rate = 0;
+        continue;
+      }
+      if (tor.state === "downloading") {
+        var factor = 1 + 0.12 * Math.sin(phase + t * 0.7);
+        var baseDl = tor.id === "t05" ? 3900000 : (tor.id === "t02" || tor.id === "t04" ? 2900000 : (tor.id === "t12" || tor.id === "t15" ? 1950000 : 980000));
+        tor.dl_rate = Math.round(baseDl * factor);
+        tor.ul_rate = Math.round(tor.dl_rate * 0.02);
+        if (tor.total_bytes > 0 && tor.progress < 1) {
+          tor.verified_bytes = Math.min(tor.total_bytes, tor.verified_bytes + tor.dl_rate);
+          tor.progress = tor.verified_bytes / tor.total_bytes;
+          tor.eta_sec = tor.dl_rate > 0 ? Math.round((tor.total_bytes - tor.verified_bytes) / tor.dl_rate) : -1;
+          if (tor.progress >= 1) {
+            tor.progress = 1;
+            tor.state = "seeding";
+            tor.dl_rate = 0;
+            tor.eta_sec = -1;
+          }
+        }
+      } else if (tor.state === "seeding") {
+        tor.ul_rate = Math.round(Math.max(18000, tor.ul_rate * (0.96 + 0.08 * Math.random())));
+      }
+    }
+    applySnapshot(buildDemoSnapshot());
+  }
+
+  function buildDemoSnapshot() {
+    var totalDl = 0;
+    var totalUl = 0;
+    var activePeers = 0;
+    var activeTorrents = 0;
+    var verified = 0;
+    var totalRx = 0;
+    var totalTx = 0;
+    var anyWanUp = false;
+
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var inf = state.interfaces[i];
+      totalRx += inf.total_rx_bytes || 0;
+      totalTx += inf.total_tx_bytes || 0;
+      if (inf.enabled && inf.state !== "DOWN") anyWanUp = true;
+    }
+    for (var t = 0; t < state.torrents.length; t++) {
+      var tor = state.torrents[t];
+      totalDl += Number(tor.dl_rate) || 0;
+      totalUl += Number(tor.ul_rate) || 0;
+      activePeers += Number(tor.active_peers) || 0;
+      verified += Number(tor.verified_bytes) || 0;
+      if (!tor.paused) activeTorrents++;
+    }
+
+    return {
+      sequence: state.demoSeq,
+      status: {
+        platform: "linux",
+        capabilities: {
+          pbr_supported: true,
+          antileak_supported: true,
+          fwmark_supported: true,
+          mptcp_supported: true,
+          has_elevation: false
+        },
+        active_torrents: activeTorrents,
+        total_torrents: state.torrents.length,
+        active_peers: activePeers,
+        dl_rate: totalDl,
+        ul_rate: totalUl,
+        verified_bytes: verified,
+        total_rx_bytes: totalRx,
+        total_tx_bytes: totalTx,
+        all_wans_down_paused: !anyWanUp,
+        mptcp: state.mptcp,
+        general: state.general
+      },
+      interfaces: state.interfaces,
+      torrents: state.torrents,
+      alerts: state.demoAlerts,
+      mptcp: state.mptcp
+    };
+  }
+
+  function buildDemoDetails(tid) {
+    var sum = null;
+    for (var i = 0; i < state.torrents.length; i++) {
+      if (state.torrents[i].id === tid || state.torrents[i].infohash === tid) {
+        sum = state.torrents[i];
+        break;
+      }
+    }
+    if (!sum) sum = state.torrents[0] || {};
+    var peers = [];
+    var pbw = sum.peers_by_wan || {};
+    var wKeys = Object.keys(pbw);
+    for (var w = 0; w < wKeys.length; w++) {
+      var wk = wKeys[w];
+      var cnt = Number(pbw[wk]) || 0;
+      for (var p = 0; p < cnt; p++) {
+        peers.push({
+          remote_endpoint: "198.51." + (100 + w) + "." + (10 + p) + ":51413",
+          local_endpoint: "10.0." + w + ".2:" + (41000 + p),
+          wan_ifname: wk,
+          client: p % 2 === 0 ? "libtorrent 2.1" : "qBittorrent 5.0",
+          proto: p % 3 === 0 ? "utp" : "tcp",
+          flags: "I D",
+          dl_rate: sum.dl_rate ? Math.round(sum.dl_rate / Math.max(1, sum.active_peers)) : 0,
+          ul_rate: sum.ul_rate ? Math.round(sum.ul_rate / Math.max(1, sum.active_peers)) : 0,
+          progress: Math.min(1, sum.progress + 0.15)
+        });
+      }
+    }
+    return {
+      summary: sum,
+      trackers: [
+        { url: "https://tracker.linux.org:443/announce", tier: 0, status: "working", peers: Math.max(12, sum.active_peers * 4), next_announce_sec: 420, message: "ok" },
+        { url: "udp://tracker.opentrackr.org:1337/announce", tier: 1, status: "working", peers: Math.max(8, sum.active_peers * 3), next_announce_sec: 195, message: "ok" }
+      ],
+      peers: peers,
+      files: [
+        { index: 0, path: sum.name || "payload.iso", size_bytes: sum.total_bytes || 1048576, progress: sum.progress || 0, priority: 1 },
+        { index: 1, path: "SHA256SUMS", size_bytes: 4096, progress: 1.0, priority: 4 }
+      ]
+    };
+  }
+
+  function handleDemoApi(path, method, body) {
+    if (path === "/api/v1/status") return buildDemoSnapshot().status;
+    if (path === "/api/v1/interfaces") return { interfaces: state.interfaces };
+    if (path === "/api/v1/torrents" && method === "GET") return { torrents: state.torrents };
+    if (path === "/api/v1/torrents" && method === "POST") {
+      var id = "demo-" + Date.now();
+      var nm = body && body.magnet ? "demo-magnet-transfer.iso" : (state.selectedFileName || "uploaded.iso");
+      var newT = {
+        id: id, infohash: id, name: nm, state: "downloading", save_dir: (body && body.save_dir) || state.general.save_dir,
+        progress: 0.02, total_bytes: 1073741824, verified_bytes: 21474836, dl_rate: 1250000, ul_rate: 42000,
+        active_peers: 4, peers_by_wan: { enp3s0: 2, usb0: 1, wwan0: 1 }, eta_sec: 840, paused: false, hash_fail_count: 0
+      };
+      state.torrents.unshift(newT);
+      return { id: id, infohash: id, name: nm, save_dir: newT.save_dir, already_existed: false };
+    }
+    if (path === "/api/v1/torrents/bulk" && method === "POST") {
+      var act = body && body.action;
+      var ids = body && body.all ? state.torrents.map(function(t) { return t.id; }) : ((body && body.ids) || []);
+      var affected = 0;
+      for (var i = state.torrents.length - 1; i >= 0; i--) {
+        if (ids.indexOf(state.torrents[i].id) === -1) continue;
+        affected++;
+        if (act === "pause") {
+          state.torrents[i].paused = true;
+          state.torrents[i].state = "paused";
+          state.torrents[i].dl_rate = 0;
+          state.torrents[i].ul_rate = 0;
+        } else if (act === "resume") {
+          state.torrents[i].paused = false;
+          state.torrents[i].state = state.torrents[i].progress >= 1 ? "seeding" : "downloading";
+        } else if (act === "remove") {
+          state.torrents.splice(i, 1);
+        }
+      }
+      return { ok: true, affected: affected, errors: [] };
+    }
+    if (path.indexOf("/api/v1/torrents/") === 0) {
+      var rest = path.slice("/api/v1/torrents/".length).split("/");
+      var tid = decodeURIComponent(rest[0]);
+      var sub = rest[1] || "";
+      if (sub === "details") return buildDemoDetails(tid);
+      if (sub === "files") return { ok: true, id: tid, updated: 1 };
+      for (var k = 0; k < state.torrents.length; k++) {
+        if (state.torrents[k].id !== tid && state.torrents[k].infohash !== tid) continue;
+        if (sub === "pause") {
+          state.torrents[k].paused = true;
+          state.torrents[k].state = "paused";
+          state.torrents[k].dl_rate = 0;
+          state.torrents[k].ul_rate = 0;
+        } else if (sub === "resume") {
+          state.torrents[k].paused = false;
+          state.torrents[k].state = state.torrents[k].progress >= 1 ? "seeding" : "downloading";
+        } else if (sub === "remove") {
+          state.torrents.splice(k, 1);
+        }
+        break;
+      }
+      return { ok: true, id: tid };
+    }
+    if (path.indexOf("/api/v1/interfaces/") === 0) {
+      var iRest = path.slice("/api/v1/interfaces/".length).split("/");
+      var iName = decodeURIComponent(iRest[0]);
+      var iAct = iRest[1] || "";
+      var target = findInterfaceByName(iName);
+      if (!target) throw new Error("Interface not found");
+      if (iAct === "disable") {
+        target.enabled = false;
+        target.state = "DISABLED_BY_USER";
+        target.rx_bps = 0;
+        target.tx_bps = 0;
+      } else if (iAct === "enable") {
+        target.enabled = true;
+        target.state = target.ifname === "wlan0" ? "DEGRADED" : "UP_HEALTHY";
+      } else if (iAct === "config" && body) {
+        target.metered = Boolean(body.metered);
+        target.is_metered = target.metered;
+        target.metered_cap_mb = Number(body.metered_cap_mb) || 0;
+        target.metered_limit_bytes = target.metered_cap_mb * 1048576;
+        target.cost_weight = Number(body.cost_weight) || 1.0;
+        target.max_peers = Number(body.max_peers != null ? body.max_peers : 64);
+        target.target_peers = Number(body.target_peers != null ? body.target_peers : 16);
+        target.outbound_only = Boolean(body.outbound_only);
+      }
+      return target;
+    }
+    if (path.indexOf("/api/v1/alerts") === 0) return { alerts: state.demoAlerts };
+    if (path === "/api/v1/diagnostics") return state.demoDiagnostics;
+    if (path === "/api/v1/mptcp") {
+      if (method === "POST" && body) {
+        state.mptcp.enabled = Boolean(body.enabled);
+        state.mptcp.tunnel_active = Boolean(body.enabled && body.vps_host);
+        state.mptcp.vps_host = body.vps_host || "";
+        state.mptcp.vps_port = Number(body.vps_port) || 0;
+        state.mptcp.path_manager = body.path_manager || "kernel";
+      }
+      return state.mptcp;
+    }
+)JUMPUP_HTML",
+    // Chunk 15 (13301 bytes)
+    R"JUMPUP_HTML(    if (path === "/api/v1/settings") {
+      if (method === "POST" && body) {
+        var bKeys = Object.keys(body);
+        for (var bk = 0; bk < bKeys.length; bk++) {
+          state.general[bKeys[bk]] = body[bKeys[bk]];
+        }
+      }
+      return state.general;
+    }
+    return {};
+  }
+
+  function enterDemoMode() {
+    if (state.demoMode) return;
+    state.demoMode = true;
+    state.modeEpoch++;
+    state.tabSettingsDirty = false;
+    state.modSettingsDirty = false;
+    state.mptcpDirty = false;
+    state.sessionToggledWans = Object.create(null);
+    state.lastActiveIfaceSig = "";
+    if (state.ws) {
+      var oldWs = state.ws;
+      state.ws = null;
+      oldWs.onopen = null;
+      oldWs.onmessage = null;
+      oldWs.onerror = null;
+      oldWs.onclose = null;
+      try { oldWs.close(); } catch (_e) {}
+    }
+    if (state.wsTimer) { clearTimeout(state.wsTimer); state.wsTimer = null; }
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+
+    var offBanner = $("offline-banner");
+    if (offBanner) offBanner.classList.add("hidden");
+    var demoBanner = $("demo-banner");
+    if (demoBanner) demoBanner.classList.remove("hidden");
+    var demoBtn = $("btn-demo-toggle");
+    if (demoBtn) {
+      demoBtn.setAttribute("aria-pressed", "true");
+      demoBtn.classList.add("btn-active-toggle");
+    }
+    var badge = $("ws-badge");
+    if (badge) badge.className = "pill pill-warn";
+
+    seedDemoData();
+    applySnapshot(buildDemoSnapshot());
+    state.demoTimer = setInterval(stepDemoTick, 1000);
+  }
+
+  function exitDemoMode() {
+    if (!state.demoMode) return;
+    state.demoMode = false;
+    state.modeEpoch++;
+    state.tabSettingsDirty = false;
+    state.modSettingsDirty = false;
+    state.mptcpDirty = false;
+    state.sessionToggledWans = Object.create(null);
+    state.lastActiveIfaceSig = "";
+    if (state.demoTimer) {
+      clearInterval(state.demoTimer);
+      state.demoTimer = null;
+    }
+    var demoBanner = $("demo-banner");
+    if (demoBanner) demoBanner.classList.add("hidden");
+    var demoBtn = $("btn-demo-toggle");
+    if (demoBtn) {
+      demoBtn.setAttribute("aria-pressed", "false");
+      demoBtn.classList.remove("btn-active-toggle");
+    }
+    state.wanStackHistory = [];
+    state.ifaceHistory = Object.create(null);
+    state.torrentHistory = Object.create(null);
+    state.globalHistory = [];
+    state.railNodes = Object.create(null);
+    state.matrixRefs = Object.create(null);
+    state.sessionToggledWans = Object.create(null);
+    state.lastActiveIfaceSig = "";
+    state.inspectorId = "";
+    if ($("torrent-inspector")) $("torrent-inspector").classList.add("hidden");
+    fetchAllCore();
+    connectWs();
+  }
+
+  // ============================================================================
+  // Event Binding & Boot
+  // ============================================================================
+
+  function bindEvents() {
     $("btn-theme-toggle").addEventListener("click", function() {
       var cur = document.documentElement.getAttribute("data-theme") || "dark";
       applyTheme(cur === "dark" ? "light" : "dark");
     });
-    $("btn-refresh-now").addEventListener("click", function() { fetchAllCore(); });
+    $("btn-refresh-now").addEventListener("click", function() {
+      state.tabSettingsDirty = false;
+      state.modSettingsDirty = false;
+      state.mptcpDirty = false;
+      fetchAllCore();
+    });
+
+    $("btn-demo-toggle").addEventListener("click", function() {
+      if (state.demoMode) exitDemoMode();
+      else enterDemoMode();
+    });
+    $("btn-exit-demo").addEventListener("click", exitDemoMode);
+    $("btn-offline-demo").addEventListener("click", enterDemoMode);
+
     $("tab-btn-torrents").addEventListener("click", function() { switchTab("torrents"); });
     $("tab-btn-wans").addEventListener("click", function() { switchTab("wans"); });
     $("tab-btn-settings").addEventListener("click", function() { switchTab("settings"); });
     $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
     $("tab-btn-diag").addEventListener("click", function() { switchTab("diagnostics"); });
 
+    var toggleInactiveBtn = $("btn-toggle-inactive-wans");
+    if (toggleInactiveBtn) {
+      toggleInactiveBtn.addEventListener("click", function() {
+        state.showInactiveWans = !state.showInactiveWans;
+        syncActiveInterfaceViews();
+      });
+    }
+
+    $("mc-mode-dl").addEventListener("click", function() {
+      state.mcChartMode = "dl";
+      $("mc-mode-dl").classList.add("active");
+      $("mc-mode-ul").classList.remove("active");
+      updateStackedCharts();
+    });
+    $("mc-mode-ul").addEventListener("click", function() {
+      state.mcChartMode = "ul";
+      $("mc-mode-ul").classList.add("active");
+      $("mc-mode-dl").classList.remove("active");
+      updateStackedCharts();
+    });
+    $("wans-mode-dl").addEventListener("click", function() {
+      state.wansChartMode = "dl";
+      $("wans-mode-dl").classList.add("active");
+      $("wans-mode-ul").classList.remove("active");
+      updateStackedCharts();
+    });
+    $("wans-mode-ul").addEventListener("click", function() {
+      state.wansChartMode = "ul";
+      $("wans-mode-ul").classList.add("active");
+      $("wans-mode-dl").classList.remove("active");
+      updateStackedCharts();
+    });
+
+    bindChartHover("mc-hover-overlay", "mc-chart-svg", 64, 604, 60, function(i) { state.mcHoverIdx = i; });
+    bindChartHover("wans-hover-overlay", "wans-chart-svg", 68, 878, 120, function(i) { state.wansHoverIdx = i; });
+
     $("btn-open-new-modal").addEventListener("click", openAddModal);
     $("btn-close-new-modal").addEventListener("click", closeAddModal);
     $("btn-cancel-new-modal").addEventListener("click", closeAddModal);
     $("btn-add-torrent").addEventListener("click", submitAddTorrent);
-    $("add-torrent-form").addEventListener("submit", function(ev) { ev.preventDefault(); submitAddTorrent(); });
+    $("add-torrent-form").addEventListener("submit", function(ev) {
+      ev.preventDefault();
+      submitAddTorrent();
+    });
     $("btn-clear-file").addEventListener("click", clearSelectedFile);
     $("file-picker").addEventListener("change", function(ev) {
       var files = ev.target && ev.target.files;
@@ -2119,6 +5750,7 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         if (chk) state.selectedIds[tid] = true;
         else delete state.selectedIds[tid];
       }
+      updateSelectionSummary();
       renderTorrents(state.torrents);
     });
 
@@ -2141,7 +5773,10 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
         th.addEventListener("click", function() {
           var key = th.getAttribute("data-sort") || "name";
           if (state.sortKey === key) state.sortAsc = !state.sortAsc;
-          else { state.sortKey = key; state.sortAsc = true; }
+          else {
+            state.sortKey = key;
+            state.sortAsc = true;
+          }
           renderTorrents(state.torrents);
         });
       })(sortThs[s]);
@@ -2150,14 +5785,28 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
     var inspBtns = document.querySelectorAll(".insp-tab-btn");
     for (var ib = 0; ib < inspBtns.length; ib++) {
       (function(btn) {
-        btn.addEventListener("click", function() { switchInspectorTab(btn.getAttribute("data-insp") || "general"); });
+        btn.addEventListener("click", function() {
+          switchInspectorTab(btn.getAttribute("data-insp") || "general");
+        });
       })(inspBtns[ib]);
     }
     $("btn-insp-refresh").addEventListener("click", refreshInspector);
     $("btn-insp-close").addEventListener("click", closeInspector);
 
+    var markDirty = function(formEl, key) {
+      if (!formEl) return;
+      var setDirty = function() { state[key] = true; };
+      formEl.addEventListener("input", setDirty);
+      formEl.addEventListener("change", setDirty);
+    };
+    markDirty($("panel-settings-form"), "tabSettingsDirty");
+    markDirty($("modal-settings-form"), "modSettingsDirty");
+    markDirty($("mptcp-form"), "mptcpDirty");
+
     $("btn-save-mptcp").addEventListener("click", async function() {
       var btn = $("btn-save-mptcp");
+      var epoch = state.modeEpoch;
+      var wasDemo = state.demoMode;
       btn.disabled = true;
       try {
         var payload = {
@@ -2167,25 +5816,59 @@ tbody tr.torrent-row.selected-row { background: var(--bg-selected); }
           path_manager: $("mptcp-path-mgr").value || "kernel"
         };
         var res = await apiJson("/api/v1/mptcp", "POST", payload);
+        if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
+        state.mptcpDirty = false;
         renderMptcp(res);
         toast("MPTCP settings saved", "success");
       } catch (err) {
+        if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
         toast("MPTCP save failed: " + err.message, "error");
       } finally {
         btn.disabled = false;
       }
     });
+
     $("alert-sev-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
     $("alert-iface-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
     $("btn-refresh-alerts").addEventListener("click", refreshAlerts);
     $("btn-refresh-diag").addEventListener("click", refreshDiagnostics);
+
+    document.addEventListener("keydown", function(ev) {
+      if (ev.key === "Escape") {
+        if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
+        else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
+        else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();
+        else if (state.inspectorId) closeInspector();
+      } else if (ev.key === "/") {
+        var active = typeof document !== "undefined" ? document.activeElement : null;
+        var tag = active && active.tagName ? active.tagName.toUpperCase() : "";
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          ev.preventDefault();
+          var fq = $("filter-query");
+          if (fq && typeof fq.focus === "function") fq.focus();
+        }
+      }
+    });
   }
+
   function boot() {
     initTheme();
     bindEvents();
+    var wantDemo = false;
+    if (typeof location !== "undefined" && typeof URLSearchParams !== "undefined") {
+      try {
+        var params = new URLSearchParams(location.search || "");
+        if (params.get("demo") === "1") wantDemo = true;
+      } catch (_e) {}
+    }
+    if (wantDemo || (typeof location !== "undefined" && location.protocol === "file:")) {
+      enterDemoMode();
+      return;
+    }
     fetchAllCore();
     connectWs();
   }
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot);
   } else {

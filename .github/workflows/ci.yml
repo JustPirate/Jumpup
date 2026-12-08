@@ -43,6 +43,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify UI dashboard asset synchronization
+        run: python3 tools/sync_dashboard_assets.py --check
+
       - name: Configure, build, and test with GCC (CMake + Ninja)
         run: |
           cmake -B build-gcc -G Ninja \
