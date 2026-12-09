@@ -268,6 +268,20 @@ public:
         return common::Result<void>::ok();
     }
 
+    struct PrimaryBindContext {
+        std::string ifname{};
+        std::string ipv4{};
+        std::string ipv6{};
+    };
+
+    void set_primary_bind_context(std::string_view ifname,
+                                  std::string_view ipv4,
+                                  std::string_view ipv6) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        primary_bind_calls.push_back(PrimaryBindContext{
+            std::string(ifname), std::string(ipv4), std::string(ipv6)});
+    }
+
     MptcpProbeResult probe_vps_mptcp(std::string_view host,
                                      uint16_t port,
                                      uint32_t fwmark,
@@ -306,6 +320,7 @@ public:
     uint8_t last_max_subflows = 0;
     int flush_calls = 0;
     std::vector<ProbeCall> probe_calls{};
+    std::vector<PrimaryBindContext> primary_bind_calls{};
 };
 
 net_discover::DiscoveredInterface make_wan(std::string ifname,
@@ -985,8 +1000,8 @@ TEST(MptcpTest, LocalLoopbackRawRelayRoundtrip) {
                          .mptcp_capable = true,
                          .socks5_supported = false};
 
-    disc.set_interfaces({make_wan("wan0", 10, "10.201.0.2", 1010)});
-    health.set_state("wan0", 10, common::WanState::UP_HEALTHY);
+    disc.set_interfaces({make_wan("lo", 1, "127.0.0.1", 1001)});
+    health.set_state("lo", 1, common::WanState::UP_HEALTHY);
 
     MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, nullptr, std::move(ops),
                      MptcpOptions{.allow_unpriv_fallback = true});
@@ -1035,8 +1050,8 @@ TEST(MptcpTest, RegisterRedirectAndSocks5LoopbackRelayRoundtrip) {
                          .mptcp_capable = true,
                          .socks5_supported = true};
 
-    disc.set_interfaces({make_wan("wan0", 10, "10.201.0.2", 1010)});
-    health.set_state("wan0", 10, common::WanState::UP_HEALTHY);
+    disc.set_interfaces({make_wan("lo", 1, "127.0.0.1", 1001)});
+    health.set_state("lo", 1, common::WanState::UP_HEALTHY);
 
     MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, nullptr, std::move(ops),
                      MptcpOptions{.allow_unpriv_fallback = true});
@@ -1147,8 +1162,8 @@ TEST(MptcpTest, ConsecutiveRelayFailuresTriggerArchitectureAFallback) {
                          .mptcp_capable = true,
                          .socks5_supported = false};
 
-    disc.set_interfaces({make_wan("wan0", 10, "10.201.0.2", 1010)});
-    health.set_state("wan0", 10, common::WanState::UP_HEALTHY);
+    disc.set_interfaces({make_wan("lo", 1, "127.0.0.1", 1001)});
+    health.set_state("lo", 1, common::WanState::UP_HEALTHY);
 
     MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, &alerts, std::move(ops),
                      MptcpOptions{.allow_unpriv_fallback = true});
@@ -1319,6 +1334,178 @@ TEST(MptcpTest, ActiveFwmarkPublishedBeforeSyncFwmarkRuleForConcurrentRouteSync)
     EXPECT_TRUE(saw_sync.load(std::memory_order_acquire));
     EXPECT_EQ(observed_fwmark_during_sync, std::optional<uint32_t>(0x2000u));
     EXPECT_TRUE(mgr.tunnel_active());
+    mgr.stop();
+}
+
+TEST(MptcpTest, RecordsPrimaryBindContextOnOpsAndDeactivation) {
+    config::JumpUpConfig cfg{};
+    cfg.mptcp.enabled = true;
+    cfg.mptcp.vps_host = "198.51.100.10";
+    cfg.mptcp.vps_port = 19045;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+    FakeNetDiscovery disc;
+    FakeHealthMonitor health;
+
+    auto ops = std::make_unique<FakeMptcpNetlinkOps>();
+    auto* ops_ptr = ops.get();
+    ops_ptr->probe_result = {.reachable = true, .mptcp_capable = true};
+
+    auto wan0 = make_wan("wan0", 10, "10.201.0.2", 1010, true, 3.0, 50000000ULL);
+    auto wan1 =
+        make_wan("wan1", 11, "10.202.0.2", 1011, false, 1.0, 200000000ULL);
+    wan1.platform_info.ipv6_addrs.push_back({"2001:db8::2", 64});
+    disc.set_interfaces({wan0, wan1});
+    health.set_state("wan0", 10, common::WanState::UP_HEALTHY);
+    health.set_state("wan1", 11, common::WanState::UP_HEALTHY);
+
+    MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, nullptr, std::move(ops),
+                     MptcpOptions{.start_local_relay = false});
+    mgr.sync_now();
+
+    {
+        std::lock_guard<std::mutex> lock(ops_ptr->mutex_);
+        ASSERT_FALSE(ops_ptr->primary_bind_calls.empty());
+        const auto& last = ops_ptr->primary_bind_calls.back();
+        EXPECT_EQ(last.ifname, "wan1");
+        EXPECT_EQ(last.ipv4, "10.202.0.2");
+        EXPECT_EQ(last.ipv6, "2001:db8::2");
+    }
+
+    health.set_state("wan1", 11, common::WanState::DOWN);
+    mgr.sync_now();
+    {
+        std::lock_guard<std::mutex> lock(ops_ptr->mutex_);
+        const auto& last = ops_ptr->primary_bind_calls.back();
+        EXPECT_EQ(last.ifname, "wan0");
+        EXPECT_EQ(last.ipv4, "10.201.0.2");
+        EXPECT_EQ(last.ipv6, "");
+    }
+
+    health.set_state("wan0", 10, common::WanState::DOWN);
+    mgr.sync_now();
+    {
+        std::lock_guard<std::mutex> lock(ops_ptr->mutex_);
+        const auto& last = ops_ptr->primary_bind_calls.back();
+        EXPECT_EQ(last.ifname, "");
+        EXPECT_EQ(last.ipv4, "");
+        EXPECT_EQ(last.ipv6, "");
+    }
+}
+
+TEST(MptcpTest, UnprivilegedProbeBindsPrimaryInterfaceAndSkipsMissingFamily) {
+    auto ops = create_default_mptcp_ops(nullptr, nullptr, true);
+    if (!ops->is_kernel_mptcp_enabled()) {
+        GTEST_SKIP()
+            << "Kernel net.mptcp.enabled != 1; skipping live MPTCP probe test";
+    }
+
+    const int mfd =
+        ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_MPTCP);
+    ASSERT_GE(mfd, 0);
+    int one = 1;
+    ::setsockopt(mfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    ASSERT_EQ(
+        ::bind(mfd, reinterpret_cast<const struct sockaddr*>(&addr), sizeof(addr)),
+        0);
+    ASSERT_EQ(::listen(mfd, 8), 0);
+    socklen_t alen = sizeof(addr);
+    ASSERT_EQ(
+        ::getsockname(mfd, reinterpret_cast<struct sockaddr*>(&addr), &alen), 0);
+    const uint16_t mport = ntohs(addr.sin_port);
+
+    std::atomic<bool> stop_srv{false};
+    std::thread srv_thread([&]() {
+        while (!stop_srv) {
+            struct pollfd pfd{mfd, POLLIN, 0};
+            if (::poll(&pfd, 1, 50) <= 0) {
+                continue;
+            }
+            const int cfd = ::accept(mfd, nullptr, nullptr);
+            if (cfd >= 0) {
+                ::close(cfd);
+            }
+        }
+    });
+
+    // 1. Primary context with IPv4 ("lo", "127.0.0.1") succeeds even with
+    //    non-zero fwmark when unprivileged via SO_BINDTODEVICE + bind(127.0.0.1).
+    ops->set_primary_bind_context("lo", "127.0.0.1", "");
+    const auto r_ok = ops->probe_vps_mptcp(
+        "127.0.0.1", mport, 0x2000u, std::chrono::milliseconds(1000), false);
+    EXPECT_TRUE(r_ok.reachable) << r_ok.error;
+    EXPECT_TRUE(r_ok.mptcp_capable) << r_ok.error;
+
+    if (::geteuid() != 0) {
+        // 2. Primary context missing IPv4 must skip AF_INET instead of leaking
+        //    unmarked over main.
+        ops->set_primary_bind_context("lo", "", "::1");
+        const auto r_no_v4 = ops->probe_vps_mptcp(
+            "127.0.0.1", mport, 0x2000u, std::chrono::milliseconds(1000), false);
+        EXPECT_FALSE(r_no_v4.reachable);
+        EXPECT_EQ(r_no_v4.err_no, EADDRNOTAVAIL);
+
+        // 3. Empty primary context must fail rather than leaking unmarked.
+        ops->set_primary_bind_context("", "", "");
+        const auto r_empty = ops->probe_vps_mptcp(
+            "127.0.0.1", mport, 0x2000u, std::chrono::milliseconds(1000), false);
+        EXPECT_FALSE(r_empty.reachable);
+        EXPECT_EQ(r_empty.err_no, EPERM);
+    }
+
+    stop_srv = true;
+    ::shutdown(mfd, SHUT_RDWR);
+    ::close(mfd);
+    srv_thread.join();
+}
+
+TEST(MptcpTest, UnprivilegedRelayRejectsUpstreamWhenPrimaryIpMissingForFamily) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "Test requires unprivileged SO_MARK EPERM";
+    }
+
+    LoopbackEchoServer echo_srv(IPPROTO_TCP);
+    ASSERT_NE(echo_srv.port(), 0u);
+
+    config::JumpUpConfig cfg{};
+    cfg.mptcp.enabled = true;
+    cfg.mptcp.vps_host = "127.0.0.1";
+    cfg.mptcp.vps_port = echo_srv.port();
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+    FakeNetDiscovery disc;
+    FakeHealthMonitor health;
+
+    auto ops = std::make_unique<FakeMptcpNetlinkOps>();
+    ops->probe_result = {.reachable = true,
+                         .mptcp_capable = true,
+                         .socks5_supported = false};
+
+    // Provide only an IPv6 address on "lo" so AF_INET upstream (127.0.0.1) has
+    // no matching primary IPv4 and must be skipped rather than leaking unmarked.
+    auto lo_v6_only = make_wan("lo", 1, "127.0.0.1", 1001);
+    lo_v6_only.platform_info.ipv4_addrs.clear();
+    lo_v6_only.platform_info.ipv6_addrs.push_back({"::1", 128});
+    disc.set_interfaces({lo_v6_only});
+    health.set_state("lo", 1, common::WanState::UP_HEALTHY);
+
+    MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, nullptr, std::move(ops),
+                     MptcpOptions{.allow_unpriv_fallback = true});
+    mgr.sync_now();
+    ASSERT_TRUE(mgr.tunnel_active());
+    const uint16_t rport = mgr.local_relay_port();
+    ASSERT_NE(rport, 0u);
+
+    uint16_t cport = 0;
+    const int cfd = connect_bound_loopback(rport, &cport);
+    ASSERT_GE(cfd, 0);
+    struct pollfd pfd{cfd, POLLIN, 0};
+    ASSERT_GT(::poll(&pfd, 1, 2000), 0);
+    std::array<uint8_t, 16> buf{};
+    EXPECT_EQ(::recv(cfd, buf.data(), buf.size(), 0), 0);
+    ::close(cfd);
     mgr.stop();
 }
 

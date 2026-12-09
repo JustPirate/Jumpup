@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <memory>
 #include <mutex>
@@ -18,6 +19,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -821,6 +823,161 @@ TEST(SteerBridgeInProcessHookTest,
 
     bridge.uninstall_in_process();
     ::close(listen_fd);
+}
+
+TEST(SteerBridgeInProcessHookTest,
+     UnprivBindModeAndDeduplicatedFallbackWarningWithoutLdPreload) {
+    ::unsetenv("LD_PRELOAD");
+    ::unsetenv("JUMPUP_STEER_POLICY");
+    ::unsetenv("JUMPUP_STEER_DISABLE");
+    const auto ext_target = make_v4("198.51.100.10", 19201);
+
+    if (std::getenv("JUMPUP_STEER_DEDUP_CHILD") != nullptr) {
+        SteerPolicyBridge child_bridge;
+        ASSERT_TRUE(child_bridge.install_in_process());
+        child_bridge.set_mode(SteerMode::Mark);
+        child_bridge.set_allow_unpriv_fallback(true);
+        child_bridge.set_resolver(
+            [](const SteerRequest&) -> std::optional<BridgeDecision> {
+                return BridgeDecision{
+                    .allow = true,
+                    .bypass = false,
+                    .mark = 0x1005u,
+                    .bind_ip = "127.0.0.1",
+                    .ifname = "lo",
+                };
+            });
+
+        for (int i = 0; i < 3; ++i) {
+            const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+            ASSERT_GE(fd, 0);
+            const int rc = ::connect(
+                fd, reinterpret_cast<const sockaddr*>(&ext_target),
+                sizeof(ext_target));
+            if (rc == -1) {
+                EXPECT_NE(errno, EPERM);
+            }
+            ::close(fd);
+        }
+        child_bridge.uninstall_in_process();
+        return;
+    }
+
+    const char* preload = std::getenv("LD_PRELOAD");
+    EXPECT_TRUE(preload == nullptr ||
+                std::string_view(preload).find("jumpup_steer") ==
+                    std::string_view::npos);
+
+    SteerPolicyBridge bridge;
+    ASSERT_TRUE(bridge.install_in_process());
+    bridge.set_mode(SteerMode::Bind);
+    bridge.set_allow_unpriv_fallback(true);
+    bridge.set_resolver([](const SteerRequest&) -> std::optional<BridgeDecision> {
+        return BridgeDecision{
+            .allow = true,
+            .bypass = false,
+            .mark = 0x1005u,
+            .bind_ip = "127.0.0.1",
+            .ifname = "lo",
+        };
+    });
+
+    for (int stype : {SOCK_STREAM, SOCK_DGRAM}) {
+        const int fd = ::socket(AF_INET, stype | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        errno = 0;
+        const int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&ext_target),
+                                 sizeof(ext_target));
+        if (rc == -1) {
+            EXPECT_NE(errno, EPERM);
+        }
+
+        char dev[IFNAMSIZ]{};
+        socklen_t dlen = sizeof(dev);
+        ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dlen), 0);
+        EXPECT_STREQ(dev, "lo");
+
+        sockaddr_in local_v4{};
+        socklen_t llen = sizeof(local_v4);
+        ASSERT_EQ(::getsockname(fd, reinterpret_cast<sockaddr*>(&local_v4), &llen),
+                  0);
+        char ip_buf[INET_ADDRSTRLEN]{};
+        ASSERT_NE(::inet_ntop(AF_INET, &local_v4.sin_addr, ip_buf, sizeof(ip_buf)),
+                  nullptr);
+        EXPECT_STREQ(ip_buf, "127.0.0.1");
+        ::close(fd);
+    }
+
+    bridge.uninstall_in_process();
+
+    // Verify stderr fallback warning deduplication vs JUMPUP_STEER_LOG in a
+    // clean re-execed child process so g_warned_mark_fallback starts at false.
+    if (::geteuid() != 0) {
+        const std::string log_path =
+            "/tmp/jumpup_steer_dedup_" + std::to_string(::getpid()) + ".log";
+        ::unlink(log_path.c_str());
+
+        int stderr_pipe[2]{-1, -1};
+        ASSERT_EQ(::pipe(stderr_pipe), 0);
+        const pid_t pid = ::fork();
+        ASSERT_GE(pid, 0);
+        if (pid == 0) {
+            ::close(stderr_pipe[0]);
+            if (::dup2(stderr_pipe[1], STDERR_FILENO) < 0) {
+                ::_exit(10);
+            }
+            ::close(stderr_pipe[1]);
+            ::setenv("JUMPUP_STEER_LOG", log_path.c_str(), 1);
+            ::setenv("JUMPUP_STEER_DEDUP_CHILD", "1", 1);
+            ::execl(
+                "/proc/self/exe",
+                "/proc/self/exe",
+                "--gtest_filter=SteerBridgeInProcessHookTest.UnprivBindModeAndDeduplicatedFallbackWarningWithoutLdPreload",
+                nullptr);
+            ::_exit(127);
+        }
+
+        ::close(stderr_pipe[1]);
+        std::string stderr_out;
+        char buf[512]{};
+        while (true) {
+            const ssize_t n = ::read(stderr_pipe[0], buf, sizeof(buf));
+            if (n > 0) {
+                stderr_out.append(buf, static_cast<std::size_t>(n));
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        ::close(stderr_pipe[0]);
+
+        int status = 0;
+        ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 0);
+
+        auto count_occurrences = [](std::string_view hay,
+                                    std::string_view needle) {
+            std::size_t count = 0;
+            std::size_t pos = 0;
+            while ((pos = hay.find(needle, pos)) != std::string_view::npos) {
+                ++count;
+                pos += needle.size();
+            }
+            return count;
+        };
+
+        const std::string_view needle = "falling back to SO_BINDTODEVICE(lo)";
+        EXPECT_EQ(count_occurrences(stderr_out, needle), 1u) << stderr_out;
+
+        std::ifstream ifs(log_path);
+        ASSERT_TRUE(ifs.is_open());
+        std::string file_log((std::istreambuf_iterator<char>(ifs)),
+                             std::istreambuf_iterator<char>());
+        ::unlink(log_path.c_str());
+        EXPECT_EQ(count_occurrences(file_log, needle), 3u) << file_log;
+    }
 }
 
 }  // namespace

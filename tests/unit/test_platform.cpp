@@ -35,8 +35,10 @@
 #include <vector>
 
 #ifdef __linux__
+#include <filesystem>
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
+#include <sys/wait.h>
 #endif
 
 namespace {
@@ -739,6 +741,60 @@ TEST(PlatformProbeTransportTest, ValidatesInputsAndProbesLoopbackTcpAndHttp) {
     server_thread.join();
 }
 
+#ifdef __linux__
+TEST(PlatformCapabilitiesAndFactoriesTest,
+     ReportsUnprivilegedWhenEuidZeroWithoutCapNetAdmin) {
+    if (std::getenv("JUMPUP_TEST_CAP_ELEV_CHILD") != nullptr) {
+        EXPECT_EQ(::geteuid(), 0u);
+        const auto caps = platform_capabilities();
+        EXPECT_FALSE(caps.has_elevation);
+        return;
+    }
+
+    // Probe whether unshare -Ur + setpriv is permitted in this environment.
+    {
+        const pid_t probe_pid = ::fork();
+        ASSERT_GE(probe_pid, 0);
+        if (probe_pid == 0) {
+            ::execlp("unshare", "unshare", "-Ur", "setpriv",
+                     "--bounding-set=-all", "--inh-caps=-all",
+                     "--ambient-caps=-all", "/bin/true", nullptr);
+            ::_exit(127);
+        }
+        int probe_status = 0;
+        ASSERT_EQ(::waitpid(probe_pid, &probe_status, 0), probe_pid);
+        if (!WIFEXITED(probe_status) || WEXITSTATUS(probe_status) != 0) {
+            GTEST_SKIP() << "unshare -Ur setpriv unsupported or restricted on host";
+        }
+    }
+
+    std::error_code ec;
+    const std::filesystem::path self_exe =
+        std::filesystem::read_symlink("/proc/self/exe", ec);
+    ASSERT_FALSE(ec);
+    ASSERT_FALSE(self_exe.empty());
+
+    const pid_t pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        ::setenv("JUMPUP_TEST_CAP_ELEV_CHILD", "1", 1);
+        ::execlp(
+            "unshare", "unshare", "-Ur", "setpriv", "--bounding-set=-all",
+            "--inh-caps=-all", "--ambient-caps=-all", "--", self_exe.c_str(),
+            "--gtest_filter="
+            "PlatformCapabilitiesAndFactoriesTest."
+            "ReportsUnprivilegedWhenEuidZeroWithoutCapNetAdmin",
+            nullptr);
+        ::_exit(127);
+    }
+
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+#endif
+
 #endif  // !defined(_WIN32)
 
 // -----------------------------------------------------------------------------
@@ -966,6 +1022,80 @@ TEST(PlatformLinuxRouteAndAntiLeakAdapterTest,
     const auto after_td_ac = ac.status();
     ASSERT_TRUE(after_td_ac.has_value());
     EXPECT_FALSE(after_td_ac.value().active);
+}
+
+TEST(PlatformProbeTransportTest,
+     UnprivilegedLinuxProbeRetriesWithoutFwmarkOnLoopback) {
+    auto binder_res = create_socket_binder();
+    ASSERT_TRUE(binder_res.has_value()) << binder_res.error().message;
+    auto& binder = *binder_res.value();
+
+    auto probe_res = create_probe_transport();
+    ASSERT_TRUE(probe_res.has_value()) << probe_res.error().message;
+    auto& transport = *probe_res.value();
+
+    // Confirm LinuxSocketBinder remains strict when unprivileged and fwmark != 0.
+    if (!binder.capabilities().has_elevation) {
+        FdCloser raw_sock(create_cloexec_socket(AF_INET, SOCK_STREAM, 0));
+        ASSERT_GE(raw_sock.fd, 0);
+        const auto bind_res = binder.bind_socket_to_interface(
+            static_cast<NativeSocket>(raw_sock.fd), AddressFamily::IPv4, "lo",
+            0x1001u, "127.0.0.1");
+        ASSERT_FALSE(bind_res.has_value());
+        EXPECT_EQ(bind_res.error().err_no, EPERM);
+    }
+
+    FdCloser listen_fd(create_cloexec_socket(AF_INET, SOCK_STREAM, 0));
+    ASSERT_GE(listen_fd.fd, 0);
+    struct sockaddr_in sa {};
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = 0;
+    ASSERT_EQ(
+        ::bind(listen_fd.fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa)),
+        0);
+    ASSERT_EQ(::listen(listen_fd.fd, 8), 0);
+
+    socklen_t sa_len = sizeof(sa);
+    ASSERT_EQ(::getsockname(listen_fd.fd,
+                            reinterpret_cast<struct sockaddr*>(&sa), &sa_len),
+              0);
+    const uint16_t port = ntohs(sa.sin_port);
+    ASSERT_GT(port, 0u);
+
+    std::thread server_thread([fd = listen_fd.fd]() {
+        for (int i = 0; i < 2; ++i) {
+            const int client = ::accept(fd, nullptr, nullptr);
+            if (client < 0) {
+                break;
+            }
+            ::close(client);
+        }
+    });
+
+    ProbeTarget t{};
+    t.protocol = ProbeProtocol::TcpConnect;
+    t.host = "127.0.0.1";
+    t.port = port;
+    t.family = AddressFamily::IPv4;
+
+    // Case 1: iface_native_id="lo" + source_ip="127.0.0.1" + non-zero fwmark
+    {
+        const auto r = transport.probe(
+            t, "lo", 0x1001u, std::chrono::milliseconds(2000), "127.0.0.1");
+        ASSERT_TRUE(r.has_value()) << r.error().message;
+        EXPECT_TRUE(r.value().success) << r.value().error_message;
+    }
+
+    // Case 2: source_ip="127.0.0.1" only + non-zero fwmark
+    {
+        const auto r = transport.probe(
+            t, "", 0x1001u, std::chrono::milliseconds(2000), "127.0.0.1");
+        ASSERT_TRUE(r.has_value()) << r.error().message;
+        EXPECT_TRUE(r.value().success) << r.value().error_message;
+    }
+
+    server_thread.join();
 }
 
 #endif  // __linux__

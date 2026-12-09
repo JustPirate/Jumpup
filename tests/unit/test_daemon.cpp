@@ -2,6 +2,10 @@
 #include "../../src/app/main.cpp"
 
 #include "jumpup/stats/json.hpp"
+#if defined(__linux__)
+#include "jumpup/nethelper/server.hpp"
+#include <sys/wait.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -31,8 +35,13 @@
 namespace {
 
 std::filesystem::path make_temp_dir(const std::string& name) {
+#if defined(_WIN32)
+    const unsigned long pid = static_cast<unsigned long>(::GetCurrentProcessId());
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
     const auto base = std::filesystem::temp_directory_path() /
-                      ("jumpup_daemon_test_" + name);
+                      ("jumpup_daemon_test_" + std::to_string(pid) + "_" + name);
     std::error_code ec;
     std::filesystem::remove_all(base, ec);
     std::filesystem::create_directories(base, ec);
@@ -260,6 +269,10 @@ TEST(DaemonCliTest, VersionAndHelp) {
     EXPECT_NE(help_res.value().stdout_text.find("--ui-port"), std::string::npos);
     EXPECT_NE(help_res.value().stdout_text.find("--non-interactive"),
               std::string::npos);
+    EXPECT_NE(help_res.value().stdout_text.find("--nethelper-sock"),
+              std::string::npos);
+    EXPECT_NE(help_res.value().stdout_text.find("--no-pkexec"),
+              std::string::npos);
 }
 
 TEST(DaemonCliTest, ParsesValidOptionsAndOverrides) {
@@ -287,6 +300,28 @@ TEST(DaemonCliTest, ParsesValidOptionsAndOverrides) {
     ASSERT_TRUE(ni_res.has_value()) << ni_res.error().message;
     EXPECT_FALSE(ni_res.value().exit_early);
     EXPECT_TRUE(ni_res.value().options.non_interactive);
+    EXPECT_FALSE(ni_res.value().options.no_pkexec);
+    EXPECT_FALSE(ni_res.value().options.nethelper_socket_path.has_value());
+
+    const char* nh_argv[] = {
+        "jumpup",
+        "--nethelper-sock",
+        "/tmp/custom-nethelper.sock",
+        "--no-pkexec",
+    };
+    const auto nh_res = jumpup::app::parse_cli_args(4, nh_argv);
+    ASSERT_TRUE(nh_res.has_value()) << nh_res.error().message;
+    EXPECT_TRUE(nh_res.value().options.no_pkexec);
+    ASSERT_TRUE(nh_res.value().options.nethelper_socket_path.has_value());
+    EXPECT_EQ(nh_res.value().options.nethelper_socket_path->string(),
+              "/tmp/custom-nethelper.sock");
+
+    const char* nh_eq_argv[] = {"jumpup", "--nethelper-sock=/run/nh.sock"};
+    const auto nh_eq_res = jumpup::app::parse_cli_args(2, nh_eq_argv);
+    ASSERT_TRUE(nh_eq_res.has_value()) << nh_eq_res.error().message;
+    ASSERT_TRUE(nh_eq_res.value().options.nethelper_socket_path.has_value());
+    EXPECT_EQ(nh_eq_res.value().options.nethelper_socket_path->string(),
+              "/run/nh.sock");
 }
 
 TEST(DaemonCliTest, RejectsInvalidFlagsBindAndPorts) {
@@ -324,6 +359,18 @@ TEST(DaemonCliTest, RejectsInvalidFlagsBindAndPorts) {
     }
     {
         const char* argv[] = {"jumpup", "--ui-port", "08080"};
+        EXPECT_FALSE(jumpup::app::parse_cli_args(3, argv).has_value());
+    }
+    {
+        const char* argv[] = {"jumpup", "--nethelper-sock"};
+        EXPECT_FALSE(jumpup::app::parse_cli_args(2, argv).has_value());
+    }
+    {
+        const char* argv[] = {"jumpup", "--nethelper-sock="};
+        EXPECT_FALSE(jumpup::app::parse_cli_args(2, argv).has_value());
+    }
+    {
+        const char* argv[] = {"jumpup", "--nethelper-sock", ""};
         EXPECT_FALSE(jumpup::app::parse_cli_args(3, argv).has_value());
     }
 }
@@ -914,6 +961,204 @@ TEST(DaemonSubprocessTest, VersionFlagOutputsExpectedBanner) {
     EXPECT_EQ(status, 0);
     EXPECT_EQ(out, "jumpup 0.1.0\n");
 }
+#endif
+
+#if defined(__linux__)
+
+class MockNethelperBackend final : public jumpup::nethelper::INethelperBackend {
+public:
+    bool has_cap_net_admin() const noexcept override { return true; }
+
+    jumpup::common::Result<jumpup::nethelper::ApplyWanRouteResult>
+    apply_wan_route(const jumpup::platform::WanRouteSpec& spec) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++apply_route_calls;
+        jumpup::nethelper::ApplyWanRouteResult res{};
+        res.route_status.native_id = spec.native_id;
+        res.route_status.ifindex = spec.ifindex;
+        res.route_status.active = true;
+        return jumpup::common::Result<
+            jumpup::nethelper::ApplyWanRouteResult>::ok(res);
+    }
+
+    jumpup::common::Result<void> remove_wan_route(
+        const jumpup::nethelper::RemoveWanRouteRequest&) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++remove_route_calls;
+        return jumpup::common::Result<void>::ok();
+    }
+
+    jumpup::common::Result<jumpup::route::AntileakPolicy> sync_antileak(
+        const jumpup::platform::AntileakPolicy& policy) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        antileak_policies.push_back(policy);
+        jumpup::route::AntileakPolicy out{};
+        out.uid = policy.uid;
+        out.strict_unmarked = policy.strict_unmarked;
+        out.denied_ifaces = policy.denied_native_ids;
+        for (const auto& b : policy.allowed_wans) {
+            out.allowed_bindings.push_back(
+                jumpup::route::AllowedBinding{b.fwmark, b.native_id});
+        }
+        return jumpup::common::Result<jumpup::route::AntileakPolicy>::ok(
+            std::move(out));
+    }
+
+    jumpup::common::Result<void> teardown() override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++teardown_calls;
+        return jumpup::common::Result<void>::ok();
+    }
+
+    jumpup::common::Result<jumpup::route::RouteSystemStatus> status() override {
+        std::lock_guard<std::mutex> lock(mu_);
+        jumpup::route::RouteSystemStatus st{};
+        st.antileak_active = !antileak_policies.empty();
+        return jumpup::common::Result<jumpup::route::RouteSystemStatus>::ok(
+            std::move(st));
+    }
+
+    jumpup::common::Result<void> mptcp_sync_fwmark_rule(
+        const jumpup::nethelper::MptcpFwmarkRuleSpec&) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++mptcp_rule_sync_calls;
+        return jumpup::common::Result<void>::ok();
+    }
+
+    jumpup::common::Result<void> mptcp_remove_fwmark_rule(
+        const jumpup::nethelper::MptcpRemoveFwmarkRuleSpec&) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++mptcp_rule_remove_calls;
+        return jumpup::common::Result<void>::ok();
+    }
+
+    jumpup::common::Result<void> mptcp_sync_endpoints(
+        const jumpup::nethelper::MptcpEndpointSyncSpec&) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++mptcp_ep_sync_calls;
+        return jumpup::common::Result<void>::ok();
+    }
+
+    jumpup::common::Result<void> mptcp_flush_endpoints() override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++mptcp_flush_calls;
+        return jumpup::common::Result<void>::ok();
+    }
+
+    std::mutex mu_{};
+    int apply_route_calls = 0;
+    int remove_route_calls = 0;
+    int teardown_calls = 0;
+    int mptcp_rule_sync_calls = 0;
+    int mptcp_rule_remove_calls = 0;
+    int mptcp_ep_sync_calls = 0;
+    int mptcp_flush_calls = 0;
+    std::vector<jumpup::platform::AntileakPolicy> antileak_policies{};
+};
+
+TEST(DaemonNethelperTest,
+     WiresMockNethelperOverUnixSocketAndClampsStrictUnmarked) {
+    ScopedTempDir tmp("nh_ok");
+    const auto sock_path = tmp.path / "nh.sock";
+
+    auto backend = std::make_shared<MockNethelperBackend>();
+    jumpup::nethelper::NethelperServerOptions sopts{};
+    sopts.mode = jumpup::nethelper::NethelperServerOptions::Mode::UnixSocket;
+    sopts.socket_path = sock_path;
+    jumpup::nethelper::NethelperServer server(backend, sopts);
+    ASSERT_TRUE(server.start().has_value());
+
+    const uint16_t ui_port = allocate_free_ui_port();
+    ASSERT_NE(ui_port, 0u);
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir = (tmp.path / "dl").string();
+    cfg.general.log_dir = (tmp.path / "logs").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.general.strict_unmarked = true;
+    cfg.ui.bind = "127.0.0.1";
+    cfg.ui.port = ui_port;
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = true;
+    rt_opts.enable_nethelper = true;
+    rt_opts.nethelper_socket_path = sock_path;
+    rt_opts.allow_pkexec_fallback = false;
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    const auto start_res = runner.start(cfg);
+    ASSERT_TRUE(start_res.has_value()) << start_res.error().message;
+    runner.tick_once();
+    runner.stop();
+    server.stop();
+
+    const bool elevated = jumpup::platform::platform_capabilities().has_elevation;
+    std::lock_guard<std::mutex> lock(backend->mu_);
+    ASSERT_FALSE(backend->antileak_policies.empty());
+    for (const auto& pol : backend->antileak_policies) {
+        EXPECT_EQ(pol.strict_unmarked, elevated);
+    }
+    EXPECT_GE(backend->teardown_calls, 1);
+}
+
+TEST(DaemonNethelperTest,
+     MissingNethelperReturnsEpermUnprivilegedAndExits77InSubprocess) {
+    if (jumpup::platform::platform_capabilities().has_elevation) {
+        GTEST_SKIP() << "Requires unprivileged process";
+    }
+
+    ScopedTempDir tmp("nh_missing");
+    const auto missing_sock = tmp.path / "missing.sock";
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir = (tmp.path / "dl").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.ui.bind = "127.0.0.1";
+    cfg.ui.port = 18080;
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = true;
+    rt_opts.enable_nethelper = true;
+    rt_opts.nethelper_socket_path = missing_sock;
+    rt_opts.allow_pkexec_fallback = false;
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    const auto start_res = runner.start(cfg);
+    ASSERT_FALSE(start_res.has_value());
+    EXPECT_EQ(start_res.error().err_no, EPERM);
+    EXPECT_NE(start_res.error().message.find("jumpup-nethelper.socket"),
+              std::string::npos);
+
+#if defined(JUMPUP_DAEMON_BIN)
+    const auto cfg_path = tmp.path / "config.toml";
+    ASSERT_TRUE(jumpup::config::save_config(cfg_path, cfg).has_value());
+
+    const pid_t pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        std::string bin_s(JUMPUP_DAEMON_BIN);
+        std::string cfg_s = cfg_path.string();
+        std::string sock_s = missing_sock.string();
+        std::string a1 = "--non-interactive";
+        std::string a2 = "--no-pkexec";
+        std::string a3 = "--config";
+        std::string a4 = "--nethelper-sock";
+        char* const argv[] = {
+            bin_s.data(), a1.data(), a2.data(), a3.data(),
+            cfg_s.data(), a4.data(), sock_s.data(), nullptr};
+        ::execv(bin_s.c_str(), argv);
+        ::_exit(127);
+    }
+
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 77);
+#endif
+}
+
 #endif
 
 }  // namespace

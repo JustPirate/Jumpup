@@ -32,6 +32,8 @@ add_test(NAME jumpup_unit_tests COMMAND jumpup_unit_tests)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include("${CMAKE_CURRENT_LIST_DIR}/route_tests.cmake" OPTIONAL)
     include("${CMAKE_CURRENT_LIST_DIR}/steer_tests.cmake" OPTIONAL)
+    include("${CMAKE_CURRENT_LIST_DIR}/nethelper_tests.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/packaging_tests.cmake")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/platform_tests.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_LIST_DIR}/config_tests.cmake" OPTIONAL)
@@ -83,6 +85,8 @@ if(TARGET jumpup)
             PRIVATE
                 jumpup_steer
                 jumpup_steer_core
+                jumpup_nethelper_client
+                jumpup_nethelper_server
         )
         target_link_options(jumpup_daemon_tests PRIVATE -Wl,--no-as-needed)
         set_target_properties(jumpup_daemon_tests PROPERTIES
