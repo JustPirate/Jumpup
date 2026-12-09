@@ -131,7 +131,7 @@ flowchart TB
 | **`engine`** | Unified `libtorrent::session` wrapper | `JumpUpSessionPlugin`, per-WAN `listen_interfaces` |
 | **`stats`** | Central telemetry & streaming | `StatsAggregator`, RFC 6455 WS, `AF_UNIX` / Pipes |
 | **`ui`** | Embedded local Web Dashboard | HTTP/REST API, WebSocket SPA (`127.0.0.1:8080`) |
-| **`config`** | User preferences & per-WAN policy | TOML (`/etc/jumpup/config.toml`) |
+| **`config`** | User preferences & per-WAN policy | TOML (`$XDG_CONFIG_HOME/jumpup/config.toml` / `~/.config/jumpup/config.toml`, `/etc/jumpup/config.toml` fallback) |
 | **`diag`** | Structured logging & packet-mark audit | `journald`, rotating files, diagnostic snapshots |
 | **`platform`** | OS abstraction layer (6 PAL interfaces) | Linux (verified) · Windows & macOS (`NOT TESTED` live) |
 | **`app` (`jumpup`)** | Production daemon entrypoint | CLI (`--config`, `--ui-bind`, `--ui-port`), lifecycle |
@@ -140,22 +140,90 @@ flowchart TB
 
 ## 🚀 Quick Start
 
-### Prerequisites
+### 1. User Prerequisites
 
-**Arch Linux** (primary target):
+**Arch Linux** (primary target — build & runtime dependencies):
 
 ```bash
 sudo pacman -Syu --noconfirm --needed \
   git base-devel cmake ninja pkgconf gcc \
   boost boost-libs libtorrent-rasterbar tomlplusplus \
   iproute2 nftables libmnl libnftnl libnetfilter_conntrack libnl \
-  openssl zlib gtest procps-ng python nodejs tcpdump util-linux
+  openssl zlib polkit xdg-utils curl
 ```
 
-### Build
+- `polkit` provides `pkexec` as an interactive privilege-escalation fallback when `jumpup-nethelper.socket` is not enabled.
+- `xdg-utils` provides `xdg-open` for `jumpup-launch` and the desktop application entry to open the Web UI.
+- `curl` is used by `jumpup-launch` to check Web UI readiness before opening your browser.
+
+### 2. Build & System Install
 
 ```bash
-# Full build (with libtorrent engine)
+cmake -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/usr \
+  -DJUMPUP_ENABLE_ENGINE=ON \
+  -DJUMPUP_BUILD_TESTS=OFF
+
+cmake --build build
+sudo cmake --install build
+```
+
+> **Tip:** To inspect the installed layout before writing to `/usr`, stage into a temporary directory with `DESTDIR="$PWD/stage" cmake --install build`.
+
+### 3. Enable Helper & Launch
+
+```bash
+# Enable the socket-activated privileged helper (recommended for zero-prompt launch)
+sudo systemctl enable --now jumpup-nethelper.socket
+
+# Launch JumpUp (starts the daemon if needed and opens http://127.0.0.1:8080)
+jumpup-launch
+```
+
+You can also launch **JumpUp** directly from your desktop application menu, or open **`http://127.0.0.1:8080`** in your browser once running.
+
+To start the unprivileged `jumpup` daemon automatically on login:
+
+```bash
+systemctl --user enable --now jumpup.service
+```
+
+#### How Launching & Privilege Separation Work
+
+- `jumpup` runs `libtorrent`, peer/piece scheduling, health probing, and the local Web UI **unprivileged** (no `root`, no `CAP_NET_ADMIN`, and no manual `LD_PRELOAD` — `libjumpup_steer.so` is linked with `INSTALL_RPATH`).
+- Privileged routing (`ip rule`), `nftables` anti-leak rules, and `ip mptcp` operations are delegated to `jumpup-nethelper` over `/run/jumpup/nethelper.sock` (via `jumpup-nethelper.socket`), or via Polkit (`pkexec`) if the socket unit is not enabled.
+- `jumpup-launch` reads `[ui]` `bind` and `port` from `$XDG_CONFIG_HOME/jumpup/config.toml` or `~/.config/jumpup/config.toml` (defaulting to `http://127.0.0.1:8080`), starts `jumpup.service` (or `jumpup --non-interactive` in the background if `systemd --user` is unavailable, logging to `${XDG_STATE_HOME:-~/.local/state}/jumpup/launcher.log`), waits until the Web UI responds, and opens it via `xdg-open`.
+
+### 4. Configuration
+
+JumpUp resolves TOML configuration in the following order:
+
+1. Explicit `--config <path>` (when passed on the CLI)
+2. `$XDG_CONFIG_HOME/jumpup/config.toml` (or `~/.config/jumpup/config.toml` when `XDG_CONFIG_HOME` is unset)
+3. `/etc/jumpup/config.toml` (system-wide fallback)
+
+On first run without an existing configuration file, `jumpup` automatically creates `~/.config/jumpup/config.toml` (and initializes your default download directory). Any settings changed in the Web UI are saved back to your user config file, even if a read-only `/etc/jumpup/config.toml` is present.
+
+---
+
+## 🛠️ Testing & Developer Guide
+
+### Developer & Test-Only Dependencies
+
+Running the unit, integration, and browser/SPA test suites additionally requires:
+
+```bash
+sudo pacman -Syu --noconfirm --needed \
+  gtest procps-ng python nodejs tcpdump util-linux
+```
+
+See [DEPENDENCIES.md](docs/DEPENDENCIES.md) for optional diagnostic tools (`clang`, `wireshark-cli`, `sysstat`, `iperf3`) and exact package/license records.
+
+### Developer Builds & Variants
+
+```bash
+# Full developer build (with libtorrent engine and unit tests)
 cmake -B build -G Ninja \
   -DCMAKE_CXX_COMPILER=g++ \
   -DJUMPUP_ENABLE_ENGINE=ON \
@@ -200,44 +268,23 @@ ctest --test-dir build-asan --output-on-failure
 
 </details>
 
-### Run (`jumpup` Daemon, Privilege Separation, & Desktop Launch)
-
-`jumpup` runs `libtorrent`, peer/piece scheduling, health probing, and the local Web UI **unprivileged** (no `root`, no `CAP_NET_ADMIN`, and no manual `LD_PRELOAD`). `libjumpup_steer.so` is linked directly with `BUILD_RPATH` / `INSTALL_RPATH` for automatic in-process socket steering, while privileged routing (`ip rule`), `nftables` anti-leak rules, and `ip mptcp` commands are delegated to the tiny `jumpup-nethelper` service over `AF_UNIX` (`/run/jumpup/nethelper.sock`) or Polkit (`pkexec`).
+### Running from the Build Tree (Developer CLI)
 
 ```bash
 # Inspect CLI flags and version
 ./build/jumpup --version
 ./build/jumpup --help
 
-# Run unprivileged from the build tree (prompts via Polkit if jumpup-nethelper.socket is not enabled,
+# Run unprivileged from the build tree (uses BUILD_RPATH for libjumpup_steer.so;
+# prompts via Polkit if jumpup-nethelper.socket is not enabled,
 # or pass --nethelper-sock /path/to/sock for a pre-started helper)
 ./build/jumpup --ui-bind 127.0.0.1 --ui-port 8080
 
-# Non-interactive service/launcher mode
+# Non-interactive mode with an explicit config path
 ./build/jumpup --non-interactive --config ~/.config/jumpup/config.toml
 ```
 
-#### System Install, `systemd`, & Desktop Launcher
-
-```bash
-# Install to /usr (or use DESTDIR="$PWD/stage" to inspect staged files first)
-cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON
-cmake --build build
-sudo cmake --install build
-
-# Enable the socket-activated privileged helper (recommended for zero-prompt launch)
-sudo systemctl enable --now jumpup-nethelper.socket
-
-# Optional: enable the unprivileged user daemon on login
-systemctl --user enable --now jumpup.service
-
-# Or launch from your desktop application menu ("JumpUp") / CLI launcher:
-jumpup-launch
-```
-
-`jumpup-launch` checks whether the Web UI is already running (reading `[ui]` `bind` and `port` from `$XDG_CONFIG_HOME/jumpup/config.toml` or `~/.config/jumpup/config.toml`, defaulting to `http://127.0.0.1:8080`), starts `jumpup.service` (or `jumpup --non-interactive` in the background if `systemd --user` is unavailable), and opens the UI via `xdg-open`.
-
-### Test
+### Test Suites
 
 ```bash
 # Rootless unit, packaging, & nethelper tests
@@ -249,13 +296,11 @@ bash tests/integration/test_nethelper_netns.sh
 # Phase 0–1 netns E2E tests (requires root / CAP_NET_ADMIN)
 sudo bash tests/e2e/run_e2e.sh --tier all --build-dir build
 
-# Phase 2–4 full-stack netns E2E tests (198 tests across Tiers 1–4, requires root / CAP_NET_ADMIN)
+# Phase 2–4 full-stack netns E2E tests (requires root / CAP_NET_ADMIN)
 sudo bash tests/e2e_full/run_e2e_full.sh --tier all --build-dir build
 ```
 
----
-
-## 🧪 Testing Strategy
+### Testing Strategy
 
 JumpUp has a layered test suite — from fast unit tests to full multi-WAN simulations:
 
