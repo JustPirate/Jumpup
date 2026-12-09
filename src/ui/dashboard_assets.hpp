@@ -12,8 +12,8 @@ namespace jumpup::ui {
 
 namespace detail {
 
-inline constexpr std::array<std::string_view, 16> kDashboardHtmlChunks = {
-    // Chunk 0 (13483 bytes)
+inline constexpr std::array<std::string_view, 14> kDashboardHtmlChunks = {
+    // Chunk 0 (13485 bytes)
     R"JUMPUP_HTML(<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -517,12 +517,6 @@ body {
   flex-wrap: wrap;
 }
 
-.banner-demo {
-  background: var(--bg-selected);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
 .banner-danger {
   background: var(--err-soft);
   border-color: var(--err);
@@ -752,9 +746,7 @@ body {
 }
 
 /* Flow diagram animation */
-)JUMPUP_HTML",
-    // Chunk 1 (13471 bytes)
-    R"JUMPUP_HTML(@keyframes flowDash {
+@keyframes flowDash {
   from {
     stroke-dashoffset: 24;
   }
@@ -764,7 +756,9 @@ body {
 }
 
 .flow-stream-anim {
-  stroke-dasharray: 7 5;
+)JUMPUP_HTML",
+    // Chunk 1 (13482 bytes)
+    R"JUMPUP_HTML(  stroke-dasharray: 7 5;
   animation: flowDash 1.2s linear infinite;
 }
 
@@ -1523,9 +1517,7 @@ select:focus {
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 18px;
-)JUMPUP_HTML",
-    // Chunk 2 (13322 bytes)
-    R"JUMPUP_HTML(  box-shadow: var(--shadow-overlay);
+  box-shadow: var(--shadow-overlay);
   max-height: 90vh;
   overflow-y: auto;
 }
@@ -1533,7 +1525,9 @@ select:focus {
 .modal-hdr {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+)JUMPUP_HTML",
+    // Chunk 2 (13473 bytes)
+    R"JUMPUP_HTML(  justify-content: space-between;
   margin-bottom: 14px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
@@ -1717,7 +1711,6 @@ select:focus {
         <input id="filter-query" name="filter_query" class="search-input" type="text" placeholder="Search by name or hash (/)" aria-label="Filter items" autocomplete="off">
       </div>
       <button id="btn-open-new-modal" type="button" class="btn btn-primary btn-sm">+ New Torrent</button>
-      <button id="btn-demo-toggle" type="button" class="btn btn-sm" aria-pressed="false">Demo data</button>
       <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
       <button id="btn-refresh-now" type="button" class="btn btn-sm" aria-label="Refresh telemetry">Refresh</button>
       <button id="btn-theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Light Theme</button>
@@ -1777,14 +1770,6 @@ select:focus {
 </header>
 
 <main class="workspace">
-  <div id="demo-banner" class="banner banner-demo hidden" role="status">
-    <div class="banner-body">
-      <span class="pill pill-warn">DEMO DATA</span>
-      <span>Simulated by this page. Nothing shown here is real telemetry, and no daemon is being controlled.</span>
-    </div>
-    <button id="btn-exit-demo" type="button" class="btn btn-sm">Exit demo</button>
-  </div>
-
   <div id="all-down-banner" class="banner banner-danger hidden" role="alert">
     <div class="banner-body">
       <span class="pill pill-err">PAUSED</span>
@@ -1797,7 +1782,7 @@ select:focus {
       <span class="pill">OFFLINE</span>
       <span id="offline-msg">Unable to reach JumpUp daemon telemetry API.</span>
     </div>
-    <button id="btn-offline-demo" type="button" class="btn btn-primary btn-sm">Load demo data</button>
+    <button id="btn-offline-retry" type="button" class="btn btn-primary btn-sm">Retry</button>
   </div>
 
   <section id="panel-torrents">
@@ -1863,9 +1848,7 @@ select:focus {
               <button id="flt-paused" type="button" class="filter-btn" data-filter="paused"><span>Paused</span><span id="cnt-paused" class="filter-count">0</span></button>
               <button id="flt-checking" type="button" class="filter-btn" data-filter="checking"><span>Checking</span><span id="cnt-checking" class="filter-count">0</span></button>
               <button id="flt-active" type="button" class="filter-btn" data-filter="active"><span>Active</span><span id="cnt-active" class="filter-count">0</span></button>
-)JUMPUP_HTML",
-    // Chunk 3 (13494 bytes)
-    R"JUMPUP_HTML(              <button id="flt-inactive" type="button" class="filter-btn" data-filter="inactive"><span>Inactive</span><span id="cnt-inactive" class="filter-count">0</span></button>
+              <button id="flt-inactive" type="button" class="filter-btn" data-filter="inactive"><span>Inactive</span><span id="cnt-inactive" class="filter-count">0</span></button>
               <button id="flt-hash_failures" type="button" class="filter-btn" data-filter="hash_failures"><span>Hash failures</span><span id="cnt-hash_failures" class="filter-count">0</span></button>
               <button id="flt-errored" type="button" class="filter-btn" data-filter="errored"><span>Errored</span><span id="cnt-errored" class="filter-count">0</span></button>
             </div>
@@ -1873,7 +1856,9 @@ select:focus {
             <div class="deck-subbar">
               <div id="wan-filter-chips" class="wan-filter-chips" aria-label="Filter transfers by WAN interface"></div>
               <div class="bulk-actions">
-                <span id="selection-count" class="hud-meta hidden">0 selected</span>
+)JUMPUP_HTML",
+    // Chunk 3 (13412 bytes)
+    R"JUMPUP_HTML(                <span id="selection-count" class="hud-meta hidden">0 selected</span>
                 <button id="btn-bulk-resume" type="button" class="btn btn-sm">Resume Selected</button>
                 <button id="btn-bulk-pause" type="button" class="btn btn-sm">Pause Selected</button>
                 <button id="btn-bulk-remove" type="button" class="btn btn-sm btn-danger">Remove Selected</button>
@@ -2097,9 +2082,7 @@ select:focus {
           <label for="tab-max-conn-item">Max Connections per Swarm (0=unlimited)</label>
           <input id="tab-max-conn-item" type="number" min="0" value="50">
         </div>
-)JUMPUP_HTML",
-    // Chunk 4 (13423 bytes)
-    R"JUMPUP_HTML(        <div class="field">
+        <div class="field">
           <label for="tab-listen-port">Listen Port</label>
           <input id="tab-listen-port" type="number" min="0" max="65535" value="6881">
         </div>
@@ -2110,7 +2093,9 @@ select:focus {
         <label class="field-row"><input id="tab-enable-tcp" type="checkbox" checked> Enable TCP</label>
         <label class="field-row"><input id="tab-enable-utp" type="checkbox" checked> Enable uTP</label>
         <label class="field-row"><input id="tab-enable-dht" type="checkbox" checked> Enable DHT</label>
-        <label class="field-row"><input id="tab-enable-pex" type="checkbox" checked> Enable PEX</label>
+)JUMPUP_HTML",
+    // Chunk 4 (13499 bytes)
+    R"JUMPUP_HTML(        <label class="field-row"><input id="tab-enable-pex" type="checkbox" checked> Enable PEX</label>
         <label class="field-row"><input id="tab-enable-lsd" type="checkbox"> Enable LSD</label>
         <div style="display:flex;align-items:end;">
           <button id="btn-save-tab-settings" type="button" class="btn btn-primary">Save Settings</button>
@@ -2292,12 +2277,6 @@ select:focus {
 
   var state = {
     theme: "dark",
-    demoMode: false,
-    modeEpoch: 0,
-    demoTimer: null,
-    demoSeq: 100,
-    demoAlerts: [],
-    demoDiagnostics: null,
     tabSettingsDirty: false,
     modSettingsDirty: false,
     mptcpDirty: false,
@@ -2449,9 +2428,7 @@ select:focus {
       return pal[state.wanColorSlot[str] % pal.length];
     }
     var h = 0;
-)JUMPUP_HTML",
-    // Chunk 5 (13496 bytes)
-    R"JUMPUP_HTML(    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
     var slot = typeof idxHint === "number" ? idxHint : h;
     return pal[slot % pal.length];
   }
@@ -2478,7 +2455,9 @@ select:focus {
     var t = theme === "light" ? "light" : "dark";
     state.theme = t;
     document.documentElement.setAttribute("data-theme", t);
-    var btn = $("btn-theme-toggle");
+)JUMPUP_HTML",
+    // Chunk 5 (13475 bytes)
+    R"JUMPUP_HTML(    var btn = $("btn-theme-toggle");
     if (btn) btn.textContent = t === "dark" ? "Light Theme" : "Dark Theme";
     if (typeof localStorage !== "undefined") {
       try {
@@ -2543,9 +2522,6 @@ select:focus {
 
   async function apiJson(relPath, method, body) {
     var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
-    if (state.demoMode) {
-      return handleDemoApi(cleanPath, method || "GET", body);
-    }
     var url = cleanPath;
     var init = { method: method || "GET", headers: {} };
     if (body !== undefined) {
@@ -2812,9 +2788,7 @@ select:focus {
     tip.classList.remove("hidden");
   }
 
-)JUMPUP_HTML",
-    // Chunk 6 (13481 bytes)
-    R"JUMPUP_HTML(  function updateStackedCharts() {
+  function updateStackedCharts() {
     renderStackedChartInto({
       svgId: "mc-chart-svg",
       layersId: "mc-stacked-layers",
@@ -2847,7 +2821,9 @@ select:focus {
         peakId: null,
         crosshairId: "wans-crosshair",
         tooltipId: "wans-chart-tooltip",
-        hoverIdx: state.wansHoverIdx,
+)JUMPUP_HTML",
+    // Chunk 6 (13440 bytes)
+    R"JUMPUP_HTML(        hoverIdx: state.wansHoverIdx,
         mode: state.wansChartMode,
         windowSamples: 120,
         x0: 68,
@@ -3118,9 +3094,7 @@ select:focus {
       if (elMc && activeEl !== elMc) elMc.value = String(g.max_connections != null ? g.max_connections : 200);
       if (elMct && activeEl !== elMct) elMct.value = String(g.max_connections_per_torrent != null ? g.max_connections_per_torrent : 50);
       if (elLp && activeEl !== elLp) elLp.value = String(g.listen_port != null ? g.listen_port : 6881);
-)JUMPUP_HTML",
-    // Chunk 7 (13498 bytes)
-    R"JUMPUP_HTML(      if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "";
+      if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "";
       if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
       if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
       if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
@@ -3136,7 +3110,9 @@ select:focus {
     state.status = st;
     if ($("all-down-banner")) $("all-down-banner").classList.toggle("hidden", !st.all_wans_down_paused);
     if ($("kpi-dl-rate")) $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
-    if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
+)JUMPUP_HTML",
+    // Chunk 7 (13478 bytes)
+    R"JUMPUP_HTML(    if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
     if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
     if ($("kpi-tx-total")) $("kpi-tx-total").textContent = "Tx: " + fmtBytes(st.total_tx_bytes || 0);
     if ($("kpi-torrents")) $("kpi-torrents").textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0);
@@ -3441,9 +3417,7 @@ select:focus {
     var quotaBox = makeEl("div", "quota-box");
     var quotaHdr = makeEl("div", "quota-hdr");
     quotaHdr.appendChild(makeEl("span", "", "Metered quota"));
-)JUMPUP_HTML",
-    // Chunk 8 (13487 bytes)
-    R"JUMPUP_HTML(    var quotaTxt = makeEl("span", "mono", "Unmetered");
+    var quotaTxt = makeEl("span", "mono", "Unmetered");
     quotaHdr.appendChild(quotaTxt);
     var quotaTrack = makeEl("div", "bar-track");
     var quotaFill = makeEl("div", "bar-fill bar-fill-warn");
@@ -3465,7 +3439,9 @@ select:focus {
       if (type === "checkbox") inp.checked = Boolean(val);
       else inp.value = String(val);
       if (step) inp.setAttribute("step", step);
-      wrapF.appendChild(inp);
+)JUMPUP_HTML",
+    // Chunk 8 (13479 bytes)
+    R"JUMPUP_HTML(      wrapF.appendChild(inp);
       pForm.appendChild(wrapF);
       return inp;
     };
@@ -3765,9 +3741,7 @@ select:focus {
 
     var mKeys = Object.keys(state.matrixRefs);
     for (var mk = 0; mk < mKeys.length; mk++) {
-)JUMPUP_HTML",
-    // Chunk 9 (13478 bytes)
-    R"JUMPUP_HTML(      if (!matSeen[mKeys[mk]]) {
+      if (!matSeen[mKeys[mk]]) {
         state.matrixRefs[mKeys[mk]].root.remove();
         delete state.matrixRefs[mKeys[mk]];
       }
@@ -3790,7 +3764,9 @@ select:focus {
           : ("Show inactive (" + inactiveCount + ")");
         toggleInactiveBtn.classList.toggle("btn-active-toggle", state.showInactiveWans);
       } else {
-        toggleInactiveBtn.classList.add("hidden");
+)JUMPUP_HTML",
+    // Chunk 9 (13463 bytes)
+    R"JUMPUP_HTML(        toggleInactiveBtn.classList.add("hidden");
       }
     }
 
@@ -3809,12 +3785,9 @@ select:focus {
 
   async function handleToggleIface(name, btn) {
     var action = btn.getAttribute("data-action") === "enable" ? "enable" : "disable";
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     btn.disabled = true;
     try {
       var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/" + action, "POST", {});
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       state.sessionToggledWans[name] = true;
       if (updated) {
         for (var i = 0; i < state.interfaces.length; i++) {
@@ -3827,7 +3800,6 @@ select:focus {
       }
       toast("Interface " + name + " " + action + "d", "success");
     } catch (err) {
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Failed to " + action + " " + name + ": " + err.message, "error");
     } finally {
       btn.disabled = false;
@@ -3847,8 +3819,6 @@ select:focus {
       toast("metered_cap_mb must be >= 0", "error");
       return;
     }
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     ref.btnSave.disabled = true;
     try {
       var payload = {
@@ -3860,7 +3830,6 @@ select:focus {
         outbound_only: Boolean(ref.inpOut.checked)
       };
       var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/config", "POST", payload);
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       state.expandedWans[name] = false;
       if (updated) {
         for (var i = 0; i < state.interfaces.length; i++) {
@@ -3873,7 +3842,6 @@ select:focus {
       }
       toast("Saved policy for " + name, "success");
     } catch (err) {
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Policy error on " + name + ": " + err.message, "error");
     } finally {
       ref.btnSave.disabled = false;
@@ -4129,9 +4097,7 @@ select:focus {
         pTrack.style.marginTop = "3px";
         var pFill = makeEl("div", "bar-fill" + (cls.seeding || cls.completed ? " bar-fill-ok" : (cls.checking ? " bar-fill-warn" : "")));
         pFill.style.width = pct.toFixed(1) + "%";
-)JUMPUP_HTML",
-    // Chunk 10 (13490 bytes)
-    R"JUMPUP_HTML(        pTrack.appendChild(pFill);
+        pTrack.appendChild(pFill);
         tdProg.appendChild(pTrack);
         tr.appendChild(tdProg);
 
@@ -4158,7 +4124,9 @@ select:focus {
             if (cnt <= 0) continue;
             var col = wanColor(wk, j);
             var seg = document.createElement("div");
-            seg.style.width = ((cnt / totalWanPeers) * 100).toFixed(1) + "%";
+)JUMPUP_HTML",
+    // Chunk 10 (13469 bytes)
+    R"JUMPUP_HTML(            seg.style.width = ((cnt / totalWanPeers) * 100).toFixed(1) + "%";
             seg.style.background = col;
             stack.appendChild(seg);
             var chip = makeEl("span", "wan-chip");
@@ -4482,9 +4450,7 @@ select:focus {
         grid.appendChild(box);
       };
       addKv("Infohash", sum.infohash || "--");
-)JUMPUP_HTML",
-    // Chunk 11 (13432 bytes)
-    R"JUMPUP_HTML(      addKv("Save Directory", sum.save_dir || "--");
+      addKv("Save Directory", sum.save_dir || "--");
       addKv("State", classifyTorrent(sum).label + " (" + (sum.state || "--") + ")");
       addKv("Verified / Total", fmtBytes(sum.verified_bytes || 0) + " / " + fmtBytes(sum.total_bytes || 0));
       addKv("Speeds (DL / UL)", fmtRate(sum.dl_rate || 0) + " / " + fmtRate(sum.ul_rate || 0));
@@ -4513,7 +4479,9 @@ select:focus {
         tr.appendChild(makeEl("td", "mono", String(t.tier || 0)));
         tr.appendChild(makeEl("td", "", t.status || ""));
         tr.appendChild(makeEl("td", "mono", String(t.peers || 0)));
-        tr.appendChild(makeEl("td", "mono", fmtEta(t.next_announce_sec)));
+)JUMPUP_HTML",
+    // Chunk 11 (13470 bytes)
+    R"JUMPUP_HTML(        tr.appendChild(makeEl("td", "mono", fmtEta(t.next_announce_sec)));
         tr.appendChild(makeEl("td", "", t.message || ""));
         trTb.appendChild(tr);
       }
@@ -4613,14 +4581,10 @@ select:focus {
 
   async function refreshInspector() {
     if (!state.inspectorId) return;
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/torrents/" + encodeURIComponent(state.inspectorId) + "/details", "GET");
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderInspector(d);
     } catch (_e) {
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       var fallback = null;
       for (var i = 0; i < state.torrents.length; i++) {
         var tid = state.torrents[i].id || state.torrents[i].infohash;
@@ -4739,8 +4703,6 @@ select:focus {
       toast("Connection limits must be >= 0", "error");
       return;
     }
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     try {
       var payload = {
         max_download_rate_bps: Math.floor(dlKib) * 1024,
@@ -4756,14 +4718,12 @@ select:focus {
       };
       if (saveDir) payload.save_dir = saveDir;
       var updated = await apiJson("/api/v1/settings", "POST", payload);
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       if (prefix === "mod") state.modSettingsDirty = false;
       else state.tabSettingsDirty = false;
       renderGeneralSettings(updated);
       if (closeModalOnSuccess) closeSettingsModal();
       toast("Settings saved", "success");
     } catch (err) {
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Settings save failed: " + err.message, "error");
     }
   }
@@ -4821,9 +4781,7 @@ select:focus {
     var filtered = [];
     for (var i = state.alerts.length - 1; i >= 0; i--) {
       var a = state.alerts[i];
-)JUMPUP_HTML",
-    // Chunk 12 (13487 bytes)
-    R"JUMPUP_HTML(      if (sevF !== "ALL" && String(a.severity).toUpperCase() !== sevF) continue;
+      if (sevF !== "ALL" && String(a.severity).toUpperCase() !== sevF) continue;
       if (ifF !== "ALL" && String(a.ifname || "") !== ifF) continue;
       filtered.push(a);
     }
@@ -4866,7 +4824,9 @@ select:focus {
         c.appendChild(makeEl("div", "hud-meta", sub));
         sum.appendChild(c);
       };
-      addCell("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
+)JUMPUP_HTML",
+    // Chunk 12 (13483 bytes)
+    R"JUMPUP_HTML(      addCell("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
       addCell("Anti-Leak Firewall", fw.enforced ? "ENFORCED" : (fw.active ? "ACTIVE" : "INACTIVE"), (fw.backend_name || "none") + (fw.detail ? (" - " + fw.detail) : ""));
       addCell("Active Sockets", String((d.sockets || []).length), "Tracked peer/session sockets");
       addCell("Quarantined IPs", String((d.quarantined_ips || []).length), "Peer strikes: " + String((d.peer_strikes || []).length));
@@ -4943,58 +4903,40 @@ select:focus {
   }
 
   // ============================================================================
-  // Data Fetching, WebSocket & Simulated Demo Mode
+  // Data Fetching & WebSocket
   // ============================================================================
 
   async function refreshTorrents() {
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/torrents", "GET");
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderTorrents(Array.isArray(d) ? d : (d && d.torrents) || []);
     } catch (_e) {}
   }
 
   async function refreshAlerts() {
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/alerts?limit=200", "GET");
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderAlerts((d && d.alerts) || []);
     } catch (_e) {}
   }
 
   async function refreshSettings() {
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     try {
       var g = await apiJson("/api/v1/settings", "GET");
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderGeneralSettings(g);
     } catch (_e) {}
   }
 
   async function refreshDiagnostics() {
-    var epoch = state.modeEpoch;
-    var wasDemo = state.demoMode;
     try {
       var d = await apiJson("/api/v1/diagnostics", "GET");
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       renderDiagnostics(d);
     } catch (err) {
-      if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
       toast("Diagnostics fetch failed: " + err.message, "error");
     }
   }
 
   async function fetchAllCore() {
-    if (state.demoMode) {
-      applySnapshot(buildDemoSnapshot());
-      return;
-    }
-    var epoch = state.modeEpoch;
     var tasks = await Promise.allSettled([
       apiJson("/api/v1/status", "GET"),
       apiJson("/api/v1/interfaces", "GET"),
@@ -5003,7 +4945,6 @@ select:focus {
       apiJson("/api/v1/mptcp", "GET"),
       apiJson("/api/v1/settings", "GET")
     ]);
-    if (state.demoMode || epoch !== state.modeEpoch) return;
     var anyOk = false;
     if (tasks[0].status === "fulfilled" && tasks[0].value) { anyOk = true; renderStatus(tasks[0].value); }
     if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
@@ -5027,22 +4968,21 @@ select:focus {
     if (snap.mptcp) renderMptcp(snap.mptcp);
     var txt = $("ws-status-text");
     if (txt && snap.sequence !== undefined) {
-      txt.textContent = state.demoMode ? ("DEMO #" + snap.sequence) : ("LIVE #" + snap.sequence);
+      txt.textContent = "LIVE #" + snap.sequence;
     }
   }
 
   function connectWs() {
-    if (state.demoMode || state.ws || typeof WebSocket === "undefined") return;
-    if (typeof location !== "undefined" && location.protocol === "file:") return;
+    if (state.ws || typeof WebSocket === "undefined") return;
+    if (typeof location !== "undefined" && (location.protocol === "file:" || !location.host)) return;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
     var wsUrl = proto + "//" + location.host + "/api/v1/ws";
     var badge = $("ws-badge");
     var txt = $("ws-status-text");
-    var epoch = state.modeEpoch;
     var ws = new WebSocket(wsUrl);
     state.ws = ws;
     ws.onopen = function() {
-      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      if (state.ws !== ws) return;
       state.wsBackoff = 1000;
       if (badge) badge.className = "pill pill-live";
       if (txt) txt.textContent = "LIVE";
@@ -5052,14 +4992,13 @@ select:focus {
       }
     };
     ws.onmessage = function(ev) {
-      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      if (state.ws !== ws) return;
       try {
         applySnapshot(JSON.parse(ev.data));
       } catch (_e) {}
     };
     ws.onclose = function() {
       if (state.ws === ws) state.ws = null;
-      if (state.demoMode || epoch !== state.modeEpoch) return;
       if (badge) badge.className = "pill pill-warn";
       if (txt) txt.textContent = "RECONNECTING";
       if (!state.pollTimer) state.pollTimer = setInterval(fetchAllCore, 2500);
@@ -5069,564 +5008,11 @@ select:focus {
       state.wsTimer = setTimeout(connectWs, delay);
     };
     ws.onerror = function() {
-      if (state.demoMode || epoch !== state.modeEpoch || state.ws !== ws) return;
+      if (state.ws !== ws) return;
       try {
         ws.close();
       } catch (_e) {}
     };
-  }
-
-  // Simulated Demo Data Engine
-  function seedDemoData() {
-    state.demoSeq = 100;
-    state.wanStackHistory = [];
-    state.ifaceHistory = Object.create(null);
-    state.torrentHistory = Object.create(null);
-    state.globalHistory = [];
-    state.general = {
-      save_dir: "/var/lib/jumpup/downloads",
-      log_level: "info",
-      log_dir: "/var/log/jumpup",
-      listen_port: 6881,
-      enable_tcp: true,
-      enable_utp: true,
-      enable_dht: true,
-      strict_unmarked: true,
-      block_dns_leaks: true,
-      max_download_rate_bps: 0,
-      max_upload_rate_bps: 0,
-      max_connections: 250,
-      max_connections_per_torrent: 50,
-      enable_pex: true,
-      enable_lsd: false
-    };
-    state.mptcp = {
-      supported: true,
-      enabled: false,
-      tunnel_active: false,
-      vps_host: "203.0.113.42",
-      vps_port: 19045,
-      path_manager: "kernel",
-      fwmark: 8192
-    };
-    state.interfaces = [
-      {
-        ifname: "enp3s0", name: "enp3s0", native_id: "enp3s0", ifindex: 2, type: "Ethernet",
-        mac_addr: "02:00:00:00:00:01", gateway_v4: "192.168.1.1", gateway_v6: "fe80::1",
-        ipv4_addrs: ["192.168.1.42/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
-        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
-        ewma_rtt_ms: 19.0, ewma_jitter_ms: 2.5, ewma_loss: 0.002, stability_score: 0.96,
-        rx_bps: 6362500, tx_bps: 318000, total_rx_bytes: 1840000000, total_tx_bytes: 94000000,
-        torrent_rx_bytes: 1760000000, torrent_tx_bytes: 89000000, torrent_rx_bps: 6150000, torrent_tx_bps: 302000,
-        background_rx_bps: 212500, background_tx_bps: 16000, ewma_dl_capacity_mbps: 100, ewma_ul_capacity_mbps: 20,
-        dl_utilization: 0.51, ul_utilization: 0.13, metered: false, is_metered: false,
-        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
-        cost_weight: 1.0, max_peers: 64, target_peers: 16, outbound_only: false,
-        active_peers: 12, connecting_peers: 0, established_peers: 12, score: 83.0,
-        ewma_block_latency_ms: 92.0, fwmark: 0x101, table_id: 201
-      },
-      {
-        ifname: "enx00e04c681a2b", name: "enx00e04c681a2b", native_id: "enx00e04c681a2b", ifindex: 3, type: "Ethernet",
-        mac_addr: "00:e0:4c:68:1a:2b", gateway_v4: "", gateway_v6: "",
-        ipv4_addrs: [], ipv6_addrs: [], admin_up: true, carrier_up: false,
-        mtu: 1500, is_eligible_wan: true, enabled: false, state: "DISABLED_BY_USER",
-        ewma_rtt_ms: 0, ewma_jitter_ms: 0, ewma_loss: 0, stability_score: 0,
-        rx_bps: 0, tx_bps: 0, total_rx_bytes: 0, total_tx_bytes: 0,
-        torrent_rx_bytes: 0, torrent_tx_bytes: 0, torrent_rx_bps: 0, torrent_tx_bps: 0,
-)JUMPUP_HTML",
-    // Chunk 13 (13418 bytes)
-    R"JUMPUP_HTML(        background_rx_bps: 0, background_tx_bps: 0, ewma_dl_capacity_mbps: 100, ewma_ul_capacity_mbps: 20,
-        dl_utilization: 0, ul_utilization: 0, metered: false, is_metered: false,
-        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
-        cost_weight: 1.0, max_peers: 64, target_peers: 16, outbound_only: false,
-        active_peers: 0, connecting_peers: 0, established_peers: 0, score: 0,
-        ewma_block_latency_ms: 0, fwmark: 0x102, table_id: 202
-      },
-      {
-        ifname: "usb0", name: "usb0", native_id: "usb0", ifindex: 4, type: "UsbTether",
-        mac_addr: "02:00:00:00:00:02", gateway_v4: "10.172.20.1", gateway_v6: "",
-        ipv4_addrs: ["10.172.20.77/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
-        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
-        ewma_rtt_ms: 36.4, ewma_jitter_ms: 4.5, ewma_loss: 0.006, stability_score: 0.89,
-        rx_bps: 1862500, tx_bps: 93100, total_rx_bytes: 342000000, total_tx_bytes: 18500000,
-        torrent_rx_bytes: 325000000, torrent_tx_bytes: 17100000, torrent_rx_bps: 1790000, torrent_tx_bps: 87000,
-        background_rx_bps: 72500, background_tx_bps: 6100, ewma_dl_capacity_mbps: 45, ewma_ul_capacity_mbps: 12,
-        dl_utilization: 0.33, ul_utilization: 0.06, metered: false, is_metered: false,
-        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
-        cost_weight: 1.2, max_peers: 64, target_peers: 16, outbound_only: false,
-        active_peers: 11, connecting_peers: 0, established_peers: 11, score: 69.0,
-        ewma_block_latency_ms: 145.0, fwmark: 0x103, table_id: 203
-      },
-      {
-        ifname: "wlan0", name: "wlan0", native_id: "wlan0", ifindex: 5, type: "WiFi",
-        mac_addr: "02:00:00:00:00:03", gateway_v4: "192.168.8.1", gateway_v6: "",
-        ipv4_addrs: ["192.168.8.114/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
-        mtu: 1500, is_eligible_wan: true, enabled: true, state: "DEGRADED",
-        ewma_rtt_ms: 96.2, ewma_jitter_ms: 18.0, ewma_loss: 0.024, stability_score: 0.64,
-        rx_bps: 2787500, tx_bps: 139000, total_rx_bytes: 512000000, total_tx_bytes: 27000000,
-        torrent_rx_bytes: 492000000, torrent_tx_bytes: 25400000, torrent_rx_bps: 2680000, torrent_tx_bps: 131000,
-        background_rx_bps: 107500, background_tx_bps: 8000, ewma_dl_capacity_mbps: 60, ewma_ul_capacity_mbps: 15,
-        dl_utilization: 0.37, ul_utilization: 0.07, metered: false, is_metered: false,
-        metered_cap_mb: 0, metered_limit_bytes: 0, metered_bytes_used: 0, metered_cap_reached: false,
-        cost_weight: 1.5, max_peers: 64, target_peers: 16, outbound_only: false,
-        active_peers: 11, connecting_peers: 1, established_peers: 10, score: 41.0,
-        ewma_block_latency_ms: 265.0, fwmark: 0x105, table_id: 205
-      },
-      {
-        ifname: "wwan0", name: "wwan0", native_id: "wwan0", ifindex: 6, type: "Cellular",
-        mac_addr: "02:00:00:00:00:04", gateway_v4: "192.168.4.1", gateway_v6: "",
-        ipv4_addrs: ["192.168.4.20/24"], ipv6_addrs: [], admin_up: true, carrier_up: true,
-        mtu: 1500, is_eligible_wan: true, enabled: true, state: "UP_HEALTHY",
-        ewma_rtt_ms: 46.3, ewma_jitter_ms: 5.5, ewma_loss: 0.008, stability_score: 0.87,
-        rx_bps: 5550000, tx_bps: 277500, total_rx_bytes: 1480000000, total_tx_bytes: 78500000,
-        torrent_rx_bytes: 1435000000, torrent_tx_bytes: 73000000, torrent_rx_bps: 5450000, torrent_tx_bps: 263000,
-        background_rx_bps: 111000, background_tx_bps: 13900, ewma_dl_capacity_mbps: 80, ewma_ul_capacity_mbps: 20,
-        dl_utilization: 0.56, ul_utilization: 0.11, metered: true, is_metered: true,
-        metered_cap_mb: 5000, metered_limit_bytes: 5242880000, metered_bytes_used: 1481763840, metered_cap_reached: false,
-        cost_weight: 2.5, max_peers: 64, target_peers: 16, outbound_only: false,
-        active_peers: 19, connecting_peers: 1, established_peers: 18, score: 62.0,
-        ewma_block_latency_ms: 200.0, fwmark: 0x104, table_id: 204
-      }
-    ];
-
-    state.torrents = [
-      { id: "t01", infohash: "a1b2c3d4e5f60101010101010101010101010101", name: "alpine-standard-3.21.0-x86_64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 209715200, verified_bytes: 209715200, dl_rate: 0, ul_rate: 32972, active_peers: 1, peers_by_wan: { wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t02", infohash: "b2c3d4e5f6010202020202020202020202020202", name: "archlinux-2026.12.01-x86_64.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.443, total_bytes: 1202590842, verified_bytes: 532747743, dl_rate: 2967470, ul_rate: 57651, active_peers: 8, peers_by_wan: { enp3s0: 3, usb0: 2, wwan0: 2, wlan0: 1 }, eta_sec: 225, paused: false, hash_fail_count: 0 },
-      { id: "t03", infohash: "c3d4e5f601030303030303030303030303030303", name: "debian-12.8.0-amd64-netinst.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 650117120, verified_bytes: 650117120, dl_rate: 0, ul_rate: 65843, active_peers: 4, peers_by_wan: { enp3s0: 2, wwan0: 1, wlan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t04", infohash: "d4e5f60104040404040404040404040404040404", name: "enwiki-20261101-pages-articles-multistream.xml.bz2", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.121, total_bytes: 24910810316, verified_bytes: 3014208048, dl_rate: 2967470, ul_rate: 57651, active_peers: 8, peers_by_wan: { enp3s0: 2, usb0: 2, wlan0: 2, wwan0: 2 }, eta_sec: 7320, paused: false, hash_fail_count: 1 },
-      { id: "t05", infohash: "e5f6010505050505050505050505050505050505", name: "fedora-workstation-live-x86_64-41.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.786, total_bytes: 2297807503, verified_bytes: 1806076697, dl_rate: 3963617, ul_rate: 76800, active_peers: 11, peers_by_wan: { enp3s0: 3, usb0: 3, wwan0: 3, wlan0: 2 }, eta_sec: 124, paused: false, hash_fail_count: 0 },
-      { id: "t06", infohash: "f601060606060606060606060606060606060606", name: "freebsd-14.2-RELEASE-amd64-dvd1.iso", state: "stalled", save_dir: "/var/lib/jumpup/downloads", progress: 0.120, total_bytes: 4595615006, verified_bytes: 551473800, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t07", infohash: "0107070707070707070707070707070707070707", name: "gentoo-minimal-amd64-20261201.iso", state: "checking_files", save_dir: "/var/lib/jumpup/downloads", progress: 0.340, total_bytes: 500170752, verified_bytes: 170058055, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t08", infohash: "0108080808080808080808080808080808080808", name: "kali-linux-2026.4-installer-amd64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 4101693767, verified_bytes: 4101693767, dl_rate: 0, ul_rate: 197632, active_peers: 8, peers_by_wan: { enp3s0: 3, usb0: 2, wwan0: 3 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t09", infohash: "0109090909090909090909090909090909090909", name: "LibreOffice_25.8.2_Linux_x86-64_deb.tar.gz", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 260046848, verified_bytes: 260046848, dl_rate: 0, ul_rate: 32972, active_peers: 1, peers_by_wan: { wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t10", infohash: "010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", name: "linuxmint-22-cinnamon-64bit.iso", state: "paused", save_dir: "/var/lib/jumpup/downloads", progress: 0.050, total_bytes: 2802466816, verified_bytes: 140123340, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: true, hash_fail_count: 0 },
-      { id: "t11", infohash: "010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", name: "nixos-gnome-24.11-x86_64-linux.iso", state: "downloading_metadata", save_dir: "/var/lib/jumpup/downloads", progress: 0.0, total_bytes: 0, verified_bytes: 0, dl_rate: 0, ul_rate: 0, active_peers: 0, peers_by_wan: {}, eta_sec: -1, paused: false, hash_fail_count: 0 },
-      { id: "t12", infohash: "010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c", name: "opensuse-tumbleweed-dvd-x86_64-current.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.634, total_bytes: 4402341478, verified_bytes: 2791084497, dl_rate: 1981808, ul_rate: 38400, active_peers: 4, peers_by_wan: { enp3s0: 1, usb0: 1, wlan0: 1, wwan0: 1 }, eta_sec: 812, paused: false, hash_fail_count: 0 },
-      { id: "t13", infohash: "010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d", name: "sintel-4k-open-movie.mkv", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.918, total_bytes: 1095216660, verified_bytes: 1005408893, dl_rate: 990208, ul_rate: 19251, active_peers: 4, peers_by_wan: { enp3s0: 1, usb0: 1, wlan0: 1, wwan0: 1 }, eta_sec: 91, paused: false, hash_fail_count: 0 },
-      { id: "t14", infohash: "010e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", name: "tails-amd64-6.10.img", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.277, total_bytes: 1395864371, verified_bytes: 386654430, dl_rate: 990208, ul_rate: 19251, active_peers: 3, peers_by_wan: { enp3s0: 1, usb0: 1, wwan0: 1 }, eta_sec: 1022, paused: false, hash_fail_count: 0 },
-      { id: "t15", infohash: "010f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", name: "ubuntu-24.04.5-desktop-amd64.iso", state: "downloading", save_dir: "/var/lib/jumpup/downloads", progress: 0.183, total_bytes: 6195490652, verified_bytes: 1133774789, dl_rate: 1981808, ul_rate: 38400, active_peers: 5, peers_by_wan: { wwan0: 2, enp3s0: 1, usb0: 1, wlan0: 1 }, eta_sec: 2557, paused: false, hash_fail_count: 0 },
-      { id: "t16", infohash: "0110101010101010101010101010101010101010", name: "ubuntu-server-24.04.5-live-server-amd64.iso", state: "seeding", save_dir: "/var/lib/jumpup/downloads", progress: 1.0, total_bytes: 1997160448, verified_bytes: 1997160448, dl_rate: 0, ul_rate: 132096, active_peers: 4, peers_by_wan: { enp3s0: 2, usb0: 1, wwan0: 1 }, eta_sec: -1, paused: false, hash_fail_count: 0 }
-    ];
-
-    state.demoAlerts = [
-      { id: 1, timestamp_ms: Date.now() - 180000, timestamp: "2026-12-06T06:28:12.104Z", severity: "INFO", component: "net_discover", code: "WAN_DISCOVERED", message: "Eligible WAN interface discovered and bound to PBR table 201", ifname: "enp3s0" },
-      { id: 2, timestamp_ms: Date.now() - 140000, timestamp: "2026-12-06T06:28:52.411Z", severity: "INFO", component: "net_discover", code: "USB_TETHER_UP", message: "USB-tethered interface online at 10.172.20.77/24", ifname: "usb0" },
-      { id: 3, timestamp_ms: Date.now() - 95000, timestamp: "2026-12-06T06:29:37.800Z", severity: "WARNING", component: "health_mon", code: "WAN_DEGRADED", message: "EWMA RTT 96.2ms exceeds degraded threshold; peer target throttled", ifname: "wlan0" },
-      { id: 4, timestamp_ms: Date.now() - 52000, timestamp: "2026-12-06T06:30:20.044Z", severity: "INFO", component: "bw_meter", code: "METERED_QUOTA", message: "Metered usage at 28.3% of 5000 MiB monthly cap", ifname: "wwan0" },
-      { id: 5, timestamp_ms: Date.now() - 28000, timestamp: "2026-12-06T06:30:44.910Z", severity: "WARNING", component: "verifier", code: "HASH_MISMATCH", message: "Piece #4182 failed SHA-1 verification; peer 198.51.100.88 received strike 1/3", ifname: "wlan0" },
-      { id: 6, timestamp_ms: Date.now() - 12000, timestamp: "2026-12-06T06:31:00.312Z", severity: "INFO", component: "ui_server", code: "POLICY_APPLIED", message: "Interface enx00e04c681a2b disabled by operator policy", ifname: "enx00e04c681a2b" }
-    ];
-
-    state.demoDiagnostics = {
-      timestamp: new Date().toISOString(),
-      libtorrent_version: "2.1.3.0 (simulated)",
-      firewall: { available: true, active: true, enforced: true, backend_name: "nftables (demo)", detail: "Strict unmarked drop + DNS leak guard active" },
-      sockets: [
-        { proto: "tcp", state: "ESTAB", local_addr: "192.168.1.42:48210", remote_addr: "198.51.100.14:51413", fwmark: 0x101, process: "jumpup" },
-        { proto: "utp", state: "ESTAB", local_addr: "10.172.20.77:51842", remote_addr: "203.0.113.77:6881", fwmark: 0x103, process: "jumpup" },
-        { proto: "tcp", state: "ESTAB", local_addr: "192.168.4.20:39014", remote_addr: "192.0.2.99:51413", fwmark: 0x104, process: "jumpup" }
-      ],
-      route_statuses: [
-        { native_id: "enp3s0", active: true, link_up: true, fwmark: 0x101, table_id: 201, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] },
-        { native_id: "usb0", active: true, link_up: true, fwmark: 0x103, table_id: 203, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] },
-        { native_id: "wlan0", active: true, link_up: true, fwmark: 0x105, table_id: 205, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: ["Elevated EWMA RTT (96.2ms)"] },
-        { native_id: "wwan0", active: true, link_up: true, fwmark: 0x104, table_id: 204, ipv4_rules: 1, ipv6_rules: 0, ipv4_routes: 2, ipv6_routes: 0, warnings: [] }
-      ],
-      quarantined_ips: ["198.51.100.201"],
-      peer_strikes: [
-        { remote_ip: "198.51.100.88", strike_count: 1, ban_count: 0, quarantined: false },
-)JUMPUP_HTML",
-    // Chunk 14 (13481 bytes)
-    R"JUMPUP_HTML(        { remote_ip: "198.51.100.201", strike_count: 3, ban_count: 1, quarantined: true }
-      ],
-      wan_block_latency: [
-        { ifname: "enp3s0", ewma_block_latency_ms: 92.0, completed_blocks: 14210, timed_out_blocks: 2, pending_blocks: 12, healthy: true },
-        { ifname: "usb0", ewma_block_latency_ms: 145.0, completed_blocks: 4980, timed_out_blocks: 4, pending_blocks: 8, healthy: true },
-        { ifname: "wlan0", ewma_block_latency_ms: 265.0, completed_blocks: 3210, timed_out_blocks: 19, pending_blocks: 7, healthy: false },
-        { ifname: "wwan0", ewma_block_latency_ms: 200.0, completed_blocks: 9820, timed_out_blocks: 6, pending_blocks: 14, healthy: true }
-      ],
-      wan_recovery: [
-        { ifname: "enp3s0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 },
-        { ifname: "usb0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 },
-        { ifname: "wlan0", health_state: "DEGRADED", in_warmup: false, current_warmup_factor: 0.6 },
-        { ifname: "wwan0", health_state: "UP_HEALTHY", in_warmup: false, current_warmup_factor: 1.0 }
-      ],
-      warnings: []
-    };
-
-    // Pre-seed 120 samples of realistic multi-WAN history and per-torrent history
-    for (var s = 0; s < 120; s++) {
-      var wave = Math.sin(s * 0.14) * 0.16 + Math.cos(s * 0.07) * 0.09;
-      var byIface = Object.create(null);
-      var dlTot = 0;
-      var ulTot = 0;
-      for (var w = 0; w < state.interfaces.length; w++) {
-        var inf = state.interfaces[w];
-        var nm = inf.ifname;
-        var rx = inf.enabled ? Math.max(0, inf.rx_bps * (1 + wave + ((w % 2 === 0 ? 1 : -1) * Math.sin(s * 0.25 + w) * 0.1))) : 0;
-        var tx = inf.enabled ? Math.max(0, inf.tx_bps * (1 + wave * 0.7)) : 0;
-        byIface[nm] = { rx: rx, tx: tx };
-        dlTot += rx;
-        ulTot += tx;
-        if (!state.ifaceHistory[nm]) state.ifaceHistory[nm] = [];
-        state.ifaceHistory[nm].push({ rx: rx, tx: tx });
-      }
-      state.wanStackHistory.push({ ts: Date.now() - (120 - s) * 1000, dlTotal: dlTot, ulTotal: ulTot, byIface: byIface });
-      if (s >= 60) {
-        for (var t = 0; t < state.torrents.length; t++) {
-          var tor = state.torrents[t];
-          if (!state.torrentHistory[tor.id]) state.torrentHistory[tor.id] = [];
-          state.torrentHistory[tor.id].push({
-            dl: tor.dl_rate > 0 ? Math.max(0, tor.dl_rate * (1 + wave * 0.8)) : 0,
-            ul: tor.ul_rate > 0 ? Math.max(0, tor.ul_rate * (1 + wave * 0.5)) : 0
-          });
-        }
-      }
-    }
-  }
-
-  function stepDemoTick() {
-    state.demoSeq++;
-    var phase = state.demoSeq * 0.18;
-    var anyHealthy = false;
-    for (var i = 0; i < state.interfaces.length; i++) {
-      var inf = state.interfaces[i];
-      if (!inf.enabled) {
-        inf.rx_bps = 0;
-        inf.tx_bps = 0;
-        inf.torrent_rx_bps = 0;
-        inf.torrent_tx_bps = 0;
-        inf.background_rx_bps = 0;
-        inf.background_tx_bps = 0;
-        inf.dl_utilization = 0;
-        inf.active_peers = 0;
-        continue;
-      }
-      anyHealthy = true;
-      var baseRx = inf.ifname === "enp3s0" ? 6200000 : (inf.ifname === "wwan0" ? 5400000 : (inf.ifname === "wlan0" ? 2700000 : 1850000));
-      var jitter = 1 + 0.15 * Math.sin(phase + i * 1.1) + 0.07 * Math.cos(phase * 1.7 + i);
-      inf.rx_bps = Math.max(100000, Math.round(baseRx * jitter));
-      inf.tx_bps = Math.round(inf.rx_bps * 0.05);
-      inf.torrent_rx_bps = Math.round(inf.rx_bps * 0.96);
-      inf.torrent_tx_bps = Math.round(inf.tx_bps * 0.94);
-      inf.background_rx_bps = inf.rx_bps - inf.torrent_rx_bps;
-      inf.background_tx_bps = inf.tx_bps - inf.torrent_tx_bps;
-      inf.total_rx_bytes += inf.rx_bps;
-      inf.total_tx_bytes += inf.tx_bps;
-      if (inf.metered) inf.metered_bytes_used += inf.torrent_rx_bps;
-      inf.dl_utilization = Math.min(0.95, (inf.rx_bps * 8 / 1e6) / Math.max(1, inf.ewma_dl_capacity_mbps));
-    }
-
-    for (var t = 0; t < state.torrents.length; t++) {
-      var tor = state.torrents[t];
-      if (tor.paused || tor.state === "checking_files" || tor.state === "stalled" || tor.state === "downloading_metadata") continue;
-      if (!anyHealthy) {
-        tor.dl_rate = 0;
-        tor.ul_rate = 0;
-        continue;
-      }
-      if (tor.state === "downloading") {
-        var factor = 1 + 0.12 * Math.sin(phase + t * 0.7);
-        var baseDl = tor.id === "t05" ? 3900000 : (tor.id === "t02" || tor.id === "t04" ? 2900000 : (tor.id === "t12" || tor.id === "t15" ? 1950000 : 980000));
-        tor.dl_rate = Math.round(baseDl * factor);
-        tor.ul_rate = Math.round(tor.dl_rate * 0.02);
-        if (tor.total_bytes > 0 && tor.progress < 1) {
-          tor.verified_bytes = Math.min(tor.total_bytes, tor.verified_bytes + tor.dl_rate);
-          tor.progress = tor.verified_bytes / tor.total_bytes;
-          tor.eta_sec = tor.dl_rate > 0 ? Math.round((tor.total_bytes - tor.verified_bytes) / tor.dl_rate) : -1;
-          if (tor.progress >= 1) {
-            tor.progress = 1;
-            tor.state = "seeding";
-            tor.dl_rate = 0;
-            tor.eta_sec = -1;
-          }
-        }
-      } else if (tor.state === "seeding") {
-        tor.ul_rate = Math.round(Math.max(18000, tor.ul_rate * (0.96 + 0.08 * Math.random())));
-      }
-    }
-    applySnapshot(buildDemoSnapshot());
-  }
-
-  function buildDemoSnapshot() {
-    var totalDl = 0;
-    var totalUl = 0;
-    var activePeers = 0;
-    var activeTorrents = 0;
-    var verified = 0;
-    var totalRx = 0;
-    var totalTx = 0;
-    var anyWanUp = false;
-
-    for (var i = 0; i < state.interfaces.length; i++) {
-      var inf = state.interfaces[i];
-      totalRx += inf.total_rx_bytes || 0;
-      totalTx += inf.total_tx_bytes || 0;
-      if (inf.enabled && inf.state !== "DOWN") anyWanUp = true;
-    }
-    for (var t = 0; t < state.torrents.length; t++) {
-      var tor = state.torrents[t];
-      totalDl += Number(tor.dl_rate) || 0;
-      totalUl += Number(tor.ul_rate) || 0;
-      activePeers += Number(tor.active_peers) || 0;
-      verified += Number(tor.verified_bytes) || 0;
-      if (!tor.paused) activeTorrents++;
-    }
-
-    return {
-      sequence: state.demoSeq,
-      status: {
-        platform: "linux",
-        capabilities: {
-          pbr_supported: true,
-          antileak_supported: true,
-          fwmark_supported: true,
-          mptcp_supported: true,
-          has_elevation: false
-        },
-        active_torrents: activeTorrents,
-        total_torrents: state.torrents.length,
-        active_peers: activePeers,
-        dl_rate: totalDl,
-        ul_rate: totalUl,
-        verified_bytes: verified,
-        total_rx_bytes: totalRx,
-        total_tx_bytes: totalTx,
-        all_wans_down_paused: !anyWanUp,
-        mptcp: state.mptcp,
-        general: state.general
-      },
-      interfaces: state.interfaces,
-      torrents: state.torrents,
-      alerts: state.demoAlerts,
-      mptcp: state.mptcp
-    };
-  }
-
-  function buildDemoDetails(tid) {
-    var sum = null;
-    for (var i = 0; i < state.torrents.length; i++) {
-      if (state.torrents[i].id === tid || state.torrents[i].infohash === tid) {
-        sum = state.torrents[i];
-        break;
-      }
-    }
-    if (!sum) sum = state.torrents[0] || {};
-    var peers = [];
-    var pbw = sum.peers_by_wan || {};
-    var wKeys = Object.keys(pbw);
-    for (var w = 0; w < wKeys.length; w++) {
-      var wk = wKeys[w];
-      var cnt = Number(pbw[wk]) || 0;
-      for (var p = 0; p < cnt; p++) {
-        peers.push({
-          remote_endpoint: "198.51." + (100 + w) + "." + (10 + p) + ":51413",
-          local_endpoint: "10.0." + w + ".2:" + (41000 + p),
-          wan_ifname: wk,
-          client: p % 2 === 0 ? "libtorrent 2.1" : "qBittorrent 5.0",
-          proto: p % 3 === 0 ? "utp" : "tcp",
-          flags: "I D",
-          dl_rate: sum.dl_rate ? Math.round(sum.dl_rate / Math.max(1, sum.active_peers)) : 0,
-          ul_rate: sum.ul_rate ? Math.round(sum.ul_rate / Math.max(1, sum.active_peers)) : 0,
-          progress: Math.min(1, sum.progress + 0.15)
-        });
-      }
-    }
-    return {
-      summary: sum,
-      trackers: [
-        { url: "https://tracker.linux.org:443/announce", tier: 0, status: "working", peers: Math.max(12, sum.active_peers * 4), next_announce_sec: 420, message: "ok" },
-        { url: "udp://tracker.opentrackr.org:1337/announce", tier: 1, status: "working", peers: Math.max(8, sum.active_peers * 3), next_announce_sec: 195, message: "ok" }
-      ],
-      peers: peers,
-      files: [
-        { index: 0, path: sum.name || "payload.iso", size_bytes: sum.total_bytes || 1048576, progress: sum.progress || 0, priority: 1 },
-        { index: 1, path: "SHA256SUMS", size_bytes: 4096, progress: 1.0, priority: 4 }
-      ]
-    };
-  }
-
-  function handleDemoApi(path, method, body) {
-    if (path === "/api/v1/status") return buildDemoSnapshot().status;
-    if (path === "/api/v1/interfaces") return { interfaces: state.interfaces };
-    if (path === "/api/v1/torrents" && method === "GET") return { torrents: state.torrents };
-    if (path === "/api/v1/torrents" && method === "POST") {
-      var id = "demo-" + Date.now();
-      var nm = body && body.magnet ? "demo-magnet-transfer.iso" : (state.selectedFileName || "uploaded.iso");
-      var newT = {
-        id: id, infohash: id, name: nm, state: "downloading", save_dir: (body && body.save_dir) || state.general.save_dir,
-        progress: 0.02, total_bytes: 1073741824, verified_bytes: 21474836, dl_rate: 1250000, ul_rate: 42000,
-        active_peers: 4, peers_by_wan: { enp3s0: 2, usb0: 1, wwan0: 1 }, eta_sec: 840, paused: false, hash_fail_count: 0
-      };
-      state.torrents.unshift(newT);
-      return { id: id, infohash: id, name: nm, save_dir: newT.save_dir, already_existed: false };
-    }
-    if (path === "/api/v1/torrents/bulk" && method === "POST") {
-      var act = body && body.action;
-      var ids = body && body.all ? state.torrents.map(function(t) { return t.id; }) : ((body && body.ids) || []);
-      var affected = 0;
-      for (var i = state.torrents.length - 1; i >= 0; i--) {
-        if (ids.indexOf(state.torrents[i].id) === -1) continue;
-        affected++;
-        if (act === "pause") {
-          state.torrents[i].paused = true;
-          state.torrents[i].state = "paused";
-          state.torrents[i].dl_rate = 0;
-          state.torrents[i].ul_rate = 0;
-        } else if (act === "resume") {
-          state.torrents[i].paused = false;
-          state.torrents[i].state = state.torrents[i].progress >= 1 ? "seeding" : "downloading";
-        } else if (act === "remove") {
-          state.torrents.splice(i, 1);
-        }
-      }
-      return { ok: true, affected: affected, errors: [] };
-    }
-    if (path.indexOf("/api/v1/torrents/") === 0) {
-      var rest = path.slice("/api/v1/torrents/".length).split("/");
-      var tid = decodeURIComponent(rest[0]);
-      var sub = rest[1] || "";
-      if (sub === "details") return buildDemoDetails(tid);
-      if (sub === "files") return { ok: true, id: tid, updated: 1 };
-      for (var k = 0; k < state.torrents.length; k++) {
-        if (state.torrents[k].id !== tid && state.torrents[k].infohash !== tid) continue;
-        if (sub === "pause") {
-          state.torrents[k].paused = true;
-          state.torrents[k].state = "paused";
-          state.torrents[k].dl_rate = 0;
-          state.torrents[k].ul_rate = 0;
-        } else if (sub === "resume") {
-          state.torrents[k].paused = false;
-          state.torrents[k].state = state.torrents[k].progress >= 1 ? "seeding" : "downloading";
-        } else if (sub === "remove") {
-          state.torrents.splice(k, 1);
-        }
-        break;
-      }
-      return { ok: true, id: tid };
-    }
-    if (path.indexOf("/api/v1/interfaces/") === 0) {
-      var iRest = path.slice("/api/v1/interfaces/".length).split("/");
-      var iName = decodeURIComponent(iRest[0]);
-      var iAct = iRest[1] || "";
-      var target = findInterfaceByName(iName);
-      if (!target) throw new Error("Interface not found");
-      if (iAct === "disable") {
-        target.enabled = false;
-        target.state = "DISABLED_BY_USER";
-        target.rx_bps = 0;
-        target.tx_bps = 0;
-      } else if (iAct === "enable") {
-        target.enabled = true;
-        target.state = target.ifname === "wlan0" ? "DEGRADED" : "UP_HEALTHY";
-      } else if (iAct === "config" && body) {
-        target.metered = Boolean(body.metered);
-        target.is_metered = target.metered;
-        target.metered_cap_mb = Number(body.metered_cap_mb) || 0;
-        target.metered_limit_bytes = target.metered_cap_mb * 1048576;
-        target.cost_weight = Number(body.cost_weight) || 1.0;
-        target.max_peers = Number(body.max_peers != null ? body.max_peers : 64);
-        target.target_peers = Number(body.target_peers != null ? body.target_peers : 16);
-        target.outbound_only = Boolean(body.outbound_only);
-      }
-      return target;
-    }
-    if (path.indexOf("/api/v1/alerts") === 0) return { alerts: state.demoAlerts };
-    if (path === "/api/v1/diagnostics") return state.demoDiagnostics;
-    if (path === "/api/v1/mptcp") {
-      if (method === "POST" && body) {
-        state.mptcp.enabled = Boolean(body.enabled);
-        state.mptcp.tunnel_active = Boolean(body.enabled && body.vps_host);
-        state.mptcp.vps_host = body.vps_host || "";
-        state.mptcp.vps_port = Number(body.vps_port) || 0;
-        state.mptcp.path_manager = body.path_manager || "kernel";
-      }
-      return state.mptcp;
-    }
-)JUMPUP_HTML",
-    // Chunk 15 (13301 bytes)
-    R"JUMPUP_HTML(    if (path === "/api/v1/settings") {
-      if (method === "POST" && body) {
-        var bKeys = Object.keys(body);
-        for (var bk = 0; bk < bKeys.length; bk++) {
-          state.general[bKeys[bk]] = body[bKeys[bk]];
-        }
-      }
-      return state.general;
-    }
-    return {};
-  }
-
-  function enterDemoMode() {
-    if (state.demoMode) return;
-    state.demoMode = true;
-    state.modeEpoch++;
-    state.tabSettingsDirty = false;
-    state.modSettingsDirty = false;
-    state.mptcpDirty = false;
-    state.sessionToggledWans = Object.create(null);
-    state.lastActiveIfaceSig = "";
-    if (state.ws) {
-      var oldWs = state.ws;
-      state.ws = null;
-      oldWs.onopen = null;
-      oldWs.onmessage = null;
-      oldWs.onerror = null;
-      oldWs.onclose = null;
-      try { oldWs.close(); } catch (_e) {}
-    }
-    if (state.wsTimer) { clearTimeout(state.wsTimer); state.wsTimer = null; }
-    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
-
-    var offBanner = $("offline-banner");
-    if (offBanner) offBanner.classList.add("hidden");
-    var demoBanner = $("demo-banner");
-    if (demoBanner) demoBanner.classList.remove("hidden");
-    var demoBtn = $("btn-demo-toggle");
-    if (demoBtn) {
-      demoBtn.setAttribute("aria-pressed", "true");
-      demoBtn.classList.add("btn-active-toggle");
-    }
-    var badge = $("ws-badge");
-    if (badge) badge.className = "pill pill-warn";
-
-    seedDemoData();
-    applySnapshot(buildDemoSnapshot());
-    state.demoTimer = setInterval(stepDemoTick, 1000);
-  }
-
-  function exitDemoMode() {
-    if (!state.demoMode) return;
-    state.demoMode = false;
-    state.modeEpoch++;
-    state.tabSettingsDirty = false;
-    state.modSettingsDirty = false;
-    state.mptcpDirty = false;
-    state.sessionToggledWans = Object.create(null);
-    state.lastActiveIfaceSig = "";
-    if (state.demoTimer) {
-      clearInterval(state.demoTimer);
-      state.demoTimer = null;
-    }
-    var demoBanner = $("demo-banner");
-    if (demoBanner) demoBanner.classList.add("hidden");
-    var demoBtn = $("btn-demo-toggle");
-    if (demoBtn) {
-      demoBtn.setAttribute("aria-pressed", "false");
-      demoBtn.classList.remove("btn-active-toggle");
-    }
-    state.wanStackHistory = [];
-    state.ifaceHistory = Object.create(null);
-    state.torrentHistory = Object.create(null);
-    state.globalHistory = [];
-    state.railNodes = Object.create(null);
-    state.matrixRefs = Object.create(null);
-    state.sessionToggledWans = Object.create(null);
-    state.lastActiveIfaceSig = "";
-    state.inspectorId = "";
-    if ($("torrent-inspector")) $("torrent-inspector").classList.add("hidden");
-    fetchAllCore();
-    connectWs();
   }
 
   // ============================================================================
@@ -5645,12 +5031,13 @@ select:focus {
       fetchAllCore();
     });
 
-    $("btn-demo-toggle").addEventListener("click", function() {
-      if (state.demoMode) exitDemoMode();
-      else enterDemoMode();
-    });
-    $("btn-exit-demo").addEventListener("click", exitDemoMode);
-    $("btn-offline-demo").addEventListener("click", enterDemoMode);
+    var retryBtn = $("btn-offline-retry");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", function() {
+        fetchAllCore();
+        connectWs();
+      });
+    }
 
     $("tab-btn-torrents").addEventListener("click", function() { switchTab("torrents"); });
     $("tab-btn-wans").addEventListener("click", function() { switchTab("wans"); });
@@ -5747,7 +5134,9 @@ select:focus {
       for (var i = 0; i < view.length; i++) {
         var tid = view[i].id || view[i].infohash || "";
         if (!tid) continue;
-        if (chk) state.selectedIds[tid] = true;
+)JUMPUP_HTML",
+    // Chunk 13 (4249 bytes)
+    R"JUMPUP_HTML(        if (chk) state.selectedIds[tid] = true;
         else delete state.selectedIds[tid];
       }
       updateSelectionSummary();
@@ -5805,8 +5194,6 @@ select:focus {
 
     $("btn-save-mptcp").addEventListener("click", async function() {
       var btn = $("btn-save-mptcp");
-      var epoch = state.modeEpoch;
-      var wasDemo = state.demoMode;
       btn.disabled = true;
       try {
         var payload = {
@@ -5816,12 +5203,10 @@ select:focus {
           path_manager: $("mptcp-path-mgr").value || "kernel"
         };
         var res = await apiJson("/api/v1/mptcp", "POST", payload);
-        if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
         state.mptcpDirty = false;
         renderMptcp(res);
         toast("MPTCP settings saved", "success");
       } catch (err) {
-        if (epoch !== state.modeEpoch || state.demoMode !== wasDemo) return;
         toast("MPTCP save failed: " + err.message, "error");
       } finally {
         btn.disabled = false;
@@ -5854,17 +5239,6 @@ select:focus {
   function boot() {
     initTheme();
     bindEvents();
-    var wantDemo = false;
-    if (typeof location !== "undefined" && typeof URLSearchParams !== "undefined") {
-      try {
-        var params = new URLSearchParams(location.search || "");
-        if (params.get("demo") === "1") wantDemo = true;
-      } catch (_e) {}
-    }
-    if (wantDemo || (typeof location !== "undefined" && location.protocol === "file:")) {
-      enterDemoMode();
-      return;
-    }
     fetchAllCore();
     connectWs();
   }

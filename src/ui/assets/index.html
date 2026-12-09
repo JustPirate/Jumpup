@@ -41,7 +41,6 @@
         <input id="filter-query" name="filter_query" class="search-input" type="text" placeholder="Search by name or hash (/)" aria-label="Filter items" autocomplete="off">
       </div>
       <button id="btn-open-new-modal" type="button" class="btn btn-primary btn-sm">+ New Torrent</button>
-      <button id="btn-demo-toggle" type="button" class="btn btn-sm" aria-pressed="false">Demo data</button>
       <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
       <button id="btn-refresh-now" type="button" class="btn btn-sm" aria-label="Refresh telemetry">Refresh</button>
       <button id="btn-theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Light Theme</button>
@@ -101,14 +100,6 @@
 </header>
 
 <main class="workspace">
-  <div id="demo-banner" class="banner banner-demo hidden" role="status">
-    <div class="banner-body">
-      <span class="pill pill-warn">DEMO DATA</span>
-      <span>Simulated by this page. Nothing shown here is real telemetry, and no daemon is being controlled.</span>
-    </div>
-    <button id="btn-exit-demo" type="button" class="btn btn-sm">Exit demo</button>
-  </div>
-
   <div id="all-down-banner" class="banner banner-danger hidden" role="alert">
     <div class="banner-body">
       <span class="pill pill-err">PAUSED</span>
@@ -121,7 +112,7 @@
       <span class="pill">OFFLINE</span>
       <span id="offline-msg">Unable to reach JumpUp daemon telemetry API.</span>
     </div>
-    <button id="btn-offline-demo" type="button" class="btn btn-primary btn-sm">Load demo data</button>
+    <button id="btn-offline-retry" type="button" class="btn btn-primary btn-sm">Retry</button>
   </div>
 
   <section id="panel-torrents">

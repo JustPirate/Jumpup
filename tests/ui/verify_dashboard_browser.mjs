@@ -1212,119 +1212,162 @@ async function main() {
     await setViewport(cdp, 1440, 900);
     await setTheme(cdp, "dark");
 
-    // 13. Simulated / Demo Mode verification (toggle + ?demo=1)
-    const demoToggled = await cdp.eval(`(() => {
-      const btn = [...document.querySelectorAll("header button")].find(b => /demo data|demo/i.test(b.textContent + " " + b.id));
-      if (!btn) return false;
-      btn.click();
-      return true;
-    })()`);
-    assert(demoToggled, "Could not locate Demo data toggle button");
-    await waitFor(
-      async () =>
-        await cdp.eval(`(() => {
-          const b = document.getElementById("demo-banner");
-          const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
-          const wans = document.querySelectorAll("[data-iface][data-action]");
-          return b && getComputedStyle(b).display !== "none" && !b.hidden && rows.length >= 16 && wans.length >= 5;
-        })()`),
-      4000,
-      80,
-      "demo mode activated (5 WANs, 16 torrents)"
-    );
-    const demoRx0 = await cdp.eval(`document.getElementById("kpi-rx-total")?.textContent?.trim() || ""`);
-    await waitFor(
-      async () => {
-        const demoRx1 = await cdp.eval(`document.getElementById("kpi-rx-total")?.textContent?.trim() || ""`);
-        return demoRx1 !== "" && demoRx1 !== demoRx0;
-      },
-      3500,
-      150,
-      "demo mode live 1s tick update"
-    );
-
-    // Regression check: #offline-banner must stay .hidden while #demo-banner is visible
-    const demoOfflineState = await cdp.eval(`(() => {
-      const demo = document.getElementById("demo-banner");
-      const off = document.getElementById("offline-banner");
+    // 13. Demo Mode removal, ?demo=1 inertness, and offline-banner verification
+    const demoElements = await cdp.eval(`(() => {
+      const headerDemoBtns = [...document.querySelectorAll("header button")].filter(b =>
+        /demo/i.test((b.textContent || "") + " " + (b.id || ""))
+      );
       return {
-        demoVisible: Boolean(demo && !demo.classList.contains("hidden") && getComputedStyle(demo).display !== "none"),
-        offlineHidden: Boolean(!off || off.classList.contains("hidden") || getComputedStyle(off).display === "none"),
+        btnDemoToggle: Boolean(document.getElementById("btn-demo-toggle")),
+        demoBanner: Boolean(document.getElementById("demo-banner")),
+        btnExitDemo: Boolean(document.getElementById("btn-exit-demo")),
+        btnOfflineDemo: Boolean(document.getElementById("btn-offline-demo")),
+        headerDemoBtnCount: headerDemoBtns.length,
       };
     })()`);
     assert(
-      demoOfflineState.demoVisible && demoOfflineState.offlineHidden,
-      `Demo/offline banner mutual exclusion failed: ${JSON.stringify(demoOfflineState)}`
+      !demoElements.btnDemoToggle &&
+        !demoElements.demoBanner &&
+        !demoElements.btnExitDemo &&
+        !demoElements.btnOfflineDemo &&
+        demoElements.headerDemoBtnCount === 0,
+      `Demo UI controls/banners must be removed from DOM: ${JSON.stringify(demoElements)}`
     );
 
-    // Regression check: unsaved #tab-enable-utp and #mptcp-enabled persist across 1200ms demo ticks
-    await selectNavTab(cdp, "settings|mptcp");
-    await sleep(100);
-    const demoDirty = await cdp.eval(`(() => {
-      const utp = document.getElementById("tab-enable-utp");
-      const mptcp = document.getElementById("mptcp-enabled");
-      if (!utp || !mptcp) return null;
-      const expUtp = !utp.checked;
-      const expMptcp = !mptcp.checked;
-      utp.click();
-      mptcp.click();
-      return { expUtp, expMptcp };
-    })()`);
-    assert(demoDirty !== null, "Could not locate #tab-enable-utp or #mptcp-enabled in Demo Mode");
-    await sleep(1300);
-    const demoDirtyAfter = await cdp.eval(`(() => ({
-      utp: document.getElementById("tab-enable-utp")?.checked,
-      mptcp: document.getElementById("mptcp-enabled")?.checked,
-    }))()`);
-    assert(
-      demoDirtyAfter.utp === demoDirty.expUtp && demoDirtyAfter.mptcp === demoDirty.expMptcp,
-      `Demo mode dirty-form preservation failed across 1.3s tick: expected=${JSON.stringify(demoDirty)}, actual=${JSON.stringify(demoDirtyAfter)}`
-    );
-    await selectNavTab(cdp, "mission|transfers");
-
-    await cdp.eval(`(() => {
-      const b = document.getElementById("demo-banner");
-      const exitBtn = [...b.querySelectorAll("button")].find(el => /exit/i.test(el.textContent));
-      if (exitBtn) exitBtn.click();
-    })()`);
-    await waitFor(
-      async () =>
-        await cdp.eval(`(() => {
-          const b = document.getElementById("demo-banner");
-          return !b || getComputedStyle(b).display === "none" || b.hidden;
-        })()`),
-      3000,
-      80,
-      "exit demo mode"
-    );
-
-    // Also verify ?demo=1 URL boot + mutual exclusion across async fetch/demo transition
+    // Navigating to /?demo=1 must load live daemon telemetry without fake demo data
     await cdp.send("Page.navigate", { url: `${baseUrl}/?demo=1` });
     await waitFor(
       async () =>
         await cdp.eval(`(() => {
-          const b = document.getElementById("demo-banner");
+          const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
+          const dl = (document.getElementById("kpi-dl-rate")?.textContent || "").trim();
           const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
-          return b && getComputedStyle(b).display !== "none" && !b.hidden && rows.length >= 16;
+          return /^LIVE #\\d+/.test(wsTxt) && dl !== "" && dl !== "—" && rows.length > 0;
         })()`),
-      5000,
-      80,
-      "?demo=1 URL boot"
+      8000,
+      100,
+      "/?demo=1 live telemetry hydration"
     );
-    await sleep(1200);
-    const urlDemoOffline = await cdp.eval(`(() => {
-      const demo = document.getElementById("demo-banner");
+    await sleep(600);
+    const urlDemoCheck = await cdp.eval(`(() => {
+      const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
       const off = document.getElementById("offline-banner");
+      const torrentsTxt = document.getElementById("panel-torrents")?.textContent || "";
+      const wansTxt = document.getElementById("panel-wans")?.textContent || "";
+      const bodyTxt = document.body?.textContent || "";
+      const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
+      const fakeMarkers = [
+        "enwiki-20261101",
+        "sintel-4k-open-movie.mkv",
+        "kali-linux-2026.4",
+        "freebsd-14.2-RELEASE",
+        "enx00e04c681a2b",
+      ];
       return {
-        demoVisible: Boolean(demo && !demo.classList.contains("hidden") && getComputedStyle(demo).display !== "none"),
+        wsTxt,
+        btnDemoToggle: Boolean(document.getElementById("btn-demo-toggle")),
+        demoBanner: Boolean(document.getElementById("demo-banner")),
+        btnOfflineDemo: Boolean(document.getElementById("btn-offline-demo")),
         offlineHidden: Boolean(!off || off.classList.contains("hidden") || getComputedStyle(off).display === "none"),
+        rowCount: rows.length,
+        hasLiveArch: torrentsTxt.includes("archlinux-2026.12.01-x86_64.iso"),
+        hasDemoDataBannerText: bodyTxt.includes("DEMO DATA"),
+        hasFakeMarkers: fakeMarkers.some(m => torrentsTxt.includes(m) || wansTxt.includes(m)),
       };
     })()`);
     assert(
-      urlDemoOffline.demoVisible && urlDemoOffline.offlineHidden,
-      `?demo=1 demo/offline banner mutual exclusion failed: ${JSON.stringify(urlDemoOffline)}`
+      /^LIVE #\d+/.test(urlDemoCheck.wsTxt) &&
+        !urlDemoCheck.btnDemoToggle &&
+        !urlDemoCheck.demoBanner &&
+        !urlDemoCheck.btnOfflineDemo &&
+        urlDemoCheck.offlineHidden &&
+        !urlDemoCheck.hasDemoDataBannerText &&
+        !urlDemoCheck.hasFakeMarkers,
+      `/?demo=1 must stay in live mode with zero fake demo state: ${JSON.stringify(urlDemoCheck)}`
     );
-    log("Simulated / Demo Mode verified");
+    if (!opts.url) {
+      assert(
+        urlDemoCheck.rowCount === 6 && urlDemoCheck.hasLiveArch,
+        `/?demo=1 expected 6 live harness torrents, got: ${JSON.stringify(urlDemoCheck)}`
+      );
+    }
+
+    // Offline-state verification: fail /api/v1/* requests on a fresh load and verify #offline-banner shows without #btn-offline-demo
+    let interceptOffline = true;
+    cdp.on("Fetch.requestPaused", async (params) => {
+      if (!interceptOffline) {
+        try {
+          await cdp.send("Fetch.continueRequest", { requestId: params.requestId });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      try {
+        await cdp.send("Fetch.failRequest", {
+          requestId: params.requestId,
+          errorReason: "ConnectionRefused",
+        });
+      } catch {
+        // ignore if page navigated/closed
+      }
+    });
+    try {
+      await cdp.send("Fetch.enable", {
+        patterns: [{ urlPattern: "*/api/v1/*" }],
+      });
+      await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+      await waitFor(
+        async () =>
+          await cdp.eval(`(() => {
+            const off = document.getElementById("offline-banner");
+            return Boolean(off && !off.classList.contains("hidden") && getComputedStyle(off).display !== "none");
+          })()`),
+        6000,
+        80,
+        "#offline-banner visible when API unreachable"
+      );
+      const offlineState = await cdp.eval(`(() => {
+        const off = document.getElementById("offline-banner");
+        const demoBtn = document.getElementById("btn-offline-demo");
+        return {
+          offlineVisible: Boolean(off && !off.classList.contains("hidden") && getComputedStyle(off).display !== "none"),
+          offlineText: (off?.textContent || "").trim(),
+          hasBtnOfflineDemo: Boolean(demoBtn),
+          hasDemoBanner: Boolean(document.getElementById("demo-banner")),
+        };
+      })()`);
+      assert(
+        offlineState.offlineVisible &&
+          !offlineState.hasBtnOfflineDemo &&
+          !offlineState.hasDemoBanner &&
+          offlineState.offlineText.includes("OFFLINE"),
+        `Offline state check failed: ${JSON.stringify(offlineState)}`
+      );
+    } finally {
+      interceptOffline = false;
+      try {
+        await cdp.send("Fetch.disable");
+      } catch {
+        // ignore
+      }
+    }
+
+    // Restore live connection and verify #offline-banner clears
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
+          const off = document.getElementById("offline-banner");
+          const offHidden = !off || off.classList.contains("hidden") || getComputedStyle(off).display === "none";
+          return /^LIVE #\\d+/.test(wsTxt) && offHidden;
+        })()`),
+      6000,
+      100,
+      "live recovery clears #offline-banner"
+    );
+    log("Demo removal, ?demo=1 inertness, and offline-banner state verified");
 
     assert(
       consoleErrors.length === 0,

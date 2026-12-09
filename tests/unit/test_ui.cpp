@@ -1043,6 +1043,12 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
               std::string::npos);
     EXPECT_EQ(root_res.body.find("preview-banner"), std::string::npos);
     EXPECT_EQ(root_res.body.find("preview_mode"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("btn-demo-toggle"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("demo-banner"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("btn-offline-demo"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("seedDemoData"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("enterDemoMode"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("demoMode"), std::string::npos);
     EXPECT_NE(root_res.body.find("panel-torrents"), std::string::npos);
     EXPECT_NE(root_res.body.find("panel-wans"), std::string::npos);
     EXPECT_NE(root_res.body.find("panel-settings"), std::string::npos);

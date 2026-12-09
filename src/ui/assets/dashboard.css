@@ -494,12 +494,6 @@ body {
   flex-wrap: wrap;
 }
 
-.banner-demo {
-  background: var(--bg-selected);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
 .banner-danger {
   background: var(--err-soft);
   border-color: var(--err);
