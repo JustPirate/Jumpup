@@ -22,6 +22,8 @@
 #endif
 
 #if defined(__linux__)
+#include "jumpup/nethelper/client.hpp"
+#include "jumpup/nethelper/protocol.hpp"
 #include "jumpup/steer/steer_policy_bridge.hpp"
 #endif
 
@@ -72,6 +74,8 @@ struct CliOptions {
     std::optional<std::string> ui_bind{};
     std::optional<uint16_t> ui_port{};
     bool non_interactive = false;
+    std::optional<std::filesystem::path> nethelper_socket_path{};
+    bool no_pkexec = false;
 };
 
 struct CliParseResult {
@@ -94,6 +98,9 @@ struct DaemonRuntimeOptions {
     std::optional<uint16_t> persisted_ui_port_override{};
     std::optional<std::filesystem::path> state_dir{};
     bool enable_state_persistence = false;
+    bool enable_nethelper = true;
+    std::optional<std::filesystem::path> nethelper_socket_path{};
+    bool allow_pkexec_fallback = true;
 };
 
 inline constexpr std::string_view kDaemonVersion = "jumpup 0.1.0";
@@ -103,12 +110,14 @@ std::string format_help_text(std::string_view prog) {
     oss << "Usage: " << prog << " [OPTIONS]\n"
         << "\n"
         << "Options:\n"
-        << "  --config <path>    Load TOML configuration from <path>\n"
-        << "  --ui-bind <ip>     Override UI HTTP/WebSocket bind IP address\n"
-        << "  --ui-port <port>   Override UI HTTP/WebSocket listen port (1..65535)\n"
-        << "  --non-interactive  Disable interactive first-run onboarding prompt\n"
-        << "  -v, --version      Print version and exit\n"
-        << "  -h, --help         Print this help message and exit\n";
+        << "  --config <path>          Load TOML configuration from <path>\n"
+        << "  --ui-bind <ip>           Override UI HTTP/WebSocket bind IP address\n"
+        << "  --ui-port <port>         Override UI HTTP/WebSocket listen port (1..65535)\n"
+        << "  --non-interactive        Disable interactive first-run onboarding prompt\n"
+        << "  --nethelper-sock <path>  Connect to jumpup-nethelper UNIX socket at <path>\n"
+        << "  --no-pkexec              Disable interactive Polkit/pkexec helper fallback\n"
+        << "  -v, --version            Print version and exit\n"
+        << "  -h, --help               Print this help message and exit\n";
     return oss.str();
 }
 
@@ -184,6 +193,10 @@ common::Result<CliParseResult> parse_cli_args(int argc, const char* const* argv)
             out.options.non_interactive = true;
             continue;
         }
+        if (arg == "--no-pkexec") {
+            out.options.no_pkexec = true;
+            continue;
+        }
 
         auto consume_value = [&](std::string_view flag,
                                  std::string_view inline_val,
@@ -249,6 +262,25 @@ common::Result<CliParseResult> parse_cli_args(int argc, const char* const* argv)
                 return common::Result<CliParseResult>::err(port_res.error());
             }
             out.options.ui_port = port_res.value();
+            continue;
+        }
+
+        if (arg == "--nethelper-sock" ||
+            arg.rfind("--nethelper-sock=", 0) == 0) {
+            const bool has_inline = arg.size() > 17u && arg[16] == '=';
+            const auto val = consume_value(
+                "--nethelper-sock",
+                has_inline ? arg.substr(17u) : std::string_view{},
+                has_inline || arg == "--nethelper-sock=");
+            if (!val) {
+                return common::Result<CliParseResult>::err(val.error());
+            }
+            if (val.value().empty()) {
+                return common::Result<CliParseResult>::err(
+                    EINVAL, "--nethelper-sock path must not be empty");
+            }
+            out.options.nethelper_socket_path =
+                std::filesystem::path(val.value());
             continue;
         }
 
@@ -683,6 +715,95 @@ std::vector<platform::PlatformInterfaceInfo> extract_platform_infos(
     return out;
 }
 
+#if defined(__linux__)
+class NethelperMptcpOps final : public mptcp::IMptcpNetlinkOps {
+public:
+    NethelperMptcpOps(std::shared_ptr<nethelper::NethelperClient> client,
+                      diag::Logger* logger,
+                      bool allow_unpriv_fallback)
+        : client_(std::move(client)),
+          local_ops_(mptcp::create_default_mptcp_ops(
+              logger, nullptr, allow_unpriv_fallback)) {}
+
+    bool is_kernel_mptcp_enabled() const override {
+        return local_ops_ ? local_ops_->is_kernel_mptcp_enabled() : false;
+    }
+
+    std::string read_path_manager() const override {
+        return local_ops_ ? local_ops_->read_path_manager() : std::string{};
+    }
+
+    void set_primary_bind_context(std::string_view ifname,
+                                  std::string_view ipv4,
+                                  std::string_view ipv6) override {
+        if (local_ops_) {
+            local_ops_->set_primary_bind_context(ifname, ipv4, ipv6);
+        }
+    }
+
+    common::Result<void> sync_fwmark_rule(uint32_t fwmark,
+                                          uint32_t table_id,
+                                          uint32_t priority,
+                                          bool ipv4,
+                                          bool ipv6) override {
+        if (!client_) {
+            return common::Result<void>::err(EINVAL, "NethelperClient is null");
+        }
+        return client_->sync_mptcp_fwmark_rule(fwmark, table_id, priority, ipv4,
+                                               ipv6);
+    }
+
+    common::Result<void> remove_fwmark_rule(uint32_t fwmark,
+                                            uint32_t priority) override {
+        if (!client_) {
+            return common::Result<void>::err(EINVAL, "NethelperClient is null");
+        }
+        return client_->remove_mptcp_fwmark_rule(fwmark, priority);
+    }
+
+    common::Result<void> sync_mptcp_endpoints(
+        const std::vector<mptcp::MptcpEndpointSpec>& endpoints,
+        uint8_t max_subflows) override {
+        if (!client_) {
+            return common::Result<void>::err(EINVAL, "NethelperClient is null");
+        }
+        std::vector<nethelper::MptcpEndpointItem> items;
+        items.reserve(endpoints.size());
+        for (const auto& ep : endpoints) {
+            items.push_back(nethelper::MptcpEndpointItem{
+                ep.ifname, ep.ip, ep.is_ipv6, ep.id, ep.table_id});
+        }
+        return client_->sync_mptcp_endpoints(items, max_subflows);
+    }
+
+    common::Result<void> flush_mptcp_endpoints() override {
+        if (!client_) {
+            return common::Result<void>::err(EINVAL, "NethelperClient is null");
+        }
+        return client_->flush_mptcp_endpoints();
+    }
+
+    mptcp::MptcpProbeResult probe_vps_mptcp(std::string_view host,
+                                             uint16_t port,
+                                             uint32_t fwmark,
+                                             std::chrono::milliseconds timeout,
+                                             bool check_socks5) override {
+        if (!local_ops_) {
+            mptcp::MptcpProbeResult res{};
+            res.err_no = ENOTSUP;
+            res.error = "local MPTCP ops unavailable";
+            return res;
+        }
+        return local_ops_->probe_vps_mptcp(host, port, fwmark, timeout,
+                                           check_socks5);
+    }
+
+private:
+    std::shared_ptr<nethelper::NethelperClient> client_;
+    std::unique_ptr<mptcp::IMptcpNetlinkOps> local_ops_;
+};
+#endif
+
 class DaemonRunner {
 public:
     explicit DaemonRunner(DaemonRuntimeOptions opts = {})
@@ -791,23 +912,96 @@ public:
 
         const auto caps = platform::platform_capabilities();
 #if defined(__linux__)
-        if (opts_.enable_platform_route_antileak && !caps.has_elevation) {
+        std::filesystem::path explicit_sock;
+        if (opts_.nethelper_socket_path.has_value() &&
+            !opts_.nethelper_socket_path->empty()) {
+            explicit_sock = *opts_.nethelper_socket_path;
+        } else if (const char* env_sock = std::getenv("JUMPUP_NETHELPER_SOCK");
+                   env_sock != nullptr && env_sock[0] != '\0') {
+            explicit_sock = std::filesystem::path(env_sock);
+        }
+
+        const bool want_nethelper =
+            opts_.enable_platform_route_antileak && opts_.enable_nethelper &&
+            (!explicit_sock.empty() || !caps.has_elevation);
+
+        if (want_nethelper) {
+            const std::filesystem::path sock_path =
+                !explicit_sock.empty()
+                    ? explicit_sock
+                    : std::filesystem::path(nethelper::kDefaultSocketPath);
+
+            std::shared_ptr<nethelper::NethelperClient> client;
+            auto conn_res = nethelper::NethelperClient::connect_unix(
+                sock_path, nethelper::kDefaultRpcTimeout);
+            if (conn_res) {
+                auto ping_res =
+                    conn_res.value()->ping(nethelper::kDefaultRpcTimeout);
+                if (ping_res) {
+                    client = std::move(conn_res.value());
+                } else {
+                    conn_res.value()->close();
+                }
+            }
+
+            if (!client && !caps.has_elevation && opts_.allow_pkexec_fallback &&
+                std::getenv("JUMPUP_NO_PKEXEC") == nullptr) {
+                const auto nethelper_bin =
+                    nethelper::find_nethelper_binary(opts_.executable_path);
+                const auto pkexec_bin = nethelper::find_pkexec_binary();
+                if (nethelper_bin.has_value() && pkexec_bin.has_value()) {
+                    auto spawn_res = nethelper::NethelperClient::spawn_stdio(
+                        {pkexec_bin->string(), nethelper_bin->string(),
+                         "--stdio"},
+                        nethelper::kDefaultRpcTimeout);
+                    if (spawn_res) {
+                        auto ping_res = spawn_res.value()->ping(
+                            nethelper::kPkexecPingTimeout);
+                        if (ping_res) {
+                            client = std::move(spawn_res.value());
+                        } else {
+                            spawn_res.value()->close();
+                        }
+                    }
+                }
+            }
+
+            if (!client) {
+                const std::string msg =
+                    "CAP_NET_ADMIN or running jumpup-nethelper.socket is "
+                    "required; run 'sudo systemctl enable --now "
+                    "jumpup-nethelper.socket' or install Polkit policy";
+                if (logger_) {
+                    logger_->error("daemon", msg);
+                }
+                stop();
+                return common::Result<void>::err(
+                    !caps.has_elevation ? EPERM : ECONNREFUSED, msg);
+            }
+
+            nethelper_client_ = std::move(client);
+        } else if (opts_.enable_platform_route_antileak && !caps.has_elevation) {
+            const std::string msg =
+                "CAP_NET_ADMIN or running jumpup-nethelper.socket is required; "
+                "run 'sudo systemctl enable --now jumpup-nethelper.socket' or "
+                "install Polkit policy";
             if (logger_) {
-                logger_->error(
-                    "daemon",
-                    "CAP_NET_ADMIN privilege required for PBR routing and "
-                    "antileak enforcement (Operation not permitted)");
+                logger_->error("daemon", msg);
             }
             stop();
-            return common::Result<void>::err(
-                EPERM,
-                "CAP_NET_ADMIN required for route and antileak enforcement "
-                "(Operation not permitted)");
+            return common::Result<void>::err(EPERM, msg);
         }
 #endif
         platform::PlatformOptions plat_opts{};
-        plat_opts.enable_route_controller = opts_.enable_platform_route_antileak;
-        plat_opts.enable_antileak_controller = opts_.enable_platform_route_antileak;
+#if defined(__linux__)
+        const bool use_direct_route_antileak =
+            opts_.enable_platform_route_antileak && !nethelper_client_;
+#else
+        const bool use_direct_route_antileak =
+            opts_.enable_platform_route_antileak;
+#endif
+        plat_opts.enable_route_controller = use_direct_route_antileak;
+        plat_opts.enable_antileak_controller = use_direct_route_antileak;
         plat_opts.app_executable_path = opts_.executable_path;
 
         auto plat_res = platform::create_platform_backend(plat_opts);
@@ -820,6 +1014,24 @@ public:
 
 #if defined(__linux__)
         if (opts_.enable_platform_route_antileak) {
+            if (nethelper_client_) {
+                auto nh_rc = nethelper::create_nethelper_route_controller(
+                    nethelper_client_);
+                if (!nh_rc) {
+                    const auto err = nh_rc.error();
+                    stop();
+                    return common::Result<void>::err(err);
+                }
+                auto nh_ac = nethelper::create_nethelper_antileak_controller(
+                    nethelper_client_);
+                if (!nh_ac) {
+                    const auto err = nh_ac.error();
+                    stop();
+                    return common::Result<void>::err(err);
+                }
+                backend_.route_controller = std::move(nh_rc.value());
+                backend_.antileak_controller = std::move(nh_ac.value());
+            }
             if (!backend_.route_controller || !backend_.antileak_controller) {
                 if (logger_) {
                     logger_->error(
@@ -834,7 +1046,8 @@ public:
                     "(Operation not permitted)");
             }
             platform::AntileakPolicy init_anti{};
-            init_anti.strict_unmarked = initial_cfg.general.strict_unmarked;
+            init_anti.strict_unmarked =
+                initial_cfg.general.strict_unmarked && caps.has_elevation;
             init_anti.block_dns_leaks = initial_cfg.general.block_dns_leaks;
             const auto anti_res =
                 backend_.antileak_controller->sync_antileak(init_anti);
@@ -901,17 +1114,28 @@ public:
             }
 #endif
         };
+        std::unique_ptr<mptcp::IMptcpNetlinkOps> mptcp_ops;
+#if defined(__linux__)
+        if (nethelper_client_) {
+            mptcp_ops = std::make_unique<NethelperMptcpOps>(
+                nethelper_client_, logger_.get(),
+                mptcp_opts.allow_unpriv_fallback);
+        }
+#endif
         mptcp_mgr_ = std::make_unique<mptcp::MptcpManager>(
             cfg_mgr_,
             net_discover_.get(),
             health_mon_.get(),
             logger_.get(),
             alerts_.get(),
-            nullptr,
+            std::move(mptcp_ops),
             mptcp_opts);
 
 #if defined(__linux__)
         steer_bridge_ = std::make_unique<steer::SteerPolicyBridge>();
+        if (!caps.has_elevation) {
+            steer_bridge_->set_mode(steer::SteerMode::Bind);
+        }
         steer_bridge_->set_allow_unpriv_fallback(!caps.has_elevation);
         steer_bridge_->set_deny_when_no_eligible(true);
 #endif
@@ -1021,6 +1245,7 @@ public:
             };
 
             engine::EngineOptions eopts{};
+            eopts.allow_strict_unmarked = caps.has_elevation;
             if (opts_.enable_state_persistence) {
                 eopts.state_dir = opts_.state_dir.has_value()
                                       ? opts_.state_dir
@@ -1344,6 +1569,12 @@ public:
         piece_sched_.reset();
         peer_sched_.reset();
         backend_ = platform::PlatformBackend{};
+#if defined(__linux__)
+        if (nethelper_client_) {
+            nethelper_client_->close();
+            nethelper_client_.reset();
+        }
+#endif
         alerts_.reset();
         logger_.reset();
         cfg_mgr_.reset();
@@ -1380,6 +1611,7 @@ private:
     std::unique_ptr<diag::DiagnosticCollector> diag_collector_{};
     std::unique_ptr<mptcp::MptcpManager> mptcp_mgr_{};
 #if defined(__linux__)
+    std::shared_ptr<nethelper::NethelperClient> nethelper_client_{};
     std::unique_ptr<steer::SteerPolicyBridge> steer_bridge_{};
 #endif
     std::unique_ptr<ui::ITorrentControl> torrent_ctrl_{};
@@ -1486,6 +1718,8 @@ int main(int argc, char** argv) {
     rt_opts.persisted_ui_bind_override = cfg_res.value().persisted_ui_bind;
     rt_opts.persisted_ui_port_override = cfg_res.value().persisted_ui_port;
     rt_opts.enable_state_persistence = true;
+    rt_opts.nethelper_socket_path = cli_res.value().options.nethelper_socket_path;
+    rt_opts.allow_pkexec_fallback = !cli_res.value().options.no_pkexec;
 
     jumpup::app::DaemonRunner runner(std::move(rt_opts));
     const auto start_res =
@@ -1493,6 +1727,10 @@ int main(int argc, char** argv) {
     if (!start_res) {
         std::cerr << "jumpup: startup failed: "
                   << start_res.error().message << "\n";
+        if (start_res.error().err_no == EPERM ||
+            start_res.error().err_no == EACCES) {
+            return 77;
+        }
         return 1;
     }
 

@@ -22,33 +22,35 @@ constexpr int kIpProtoMptcp = IPPROTO_MPTCP;
 #endif
 
 bool has_cap_net_admin_or_root() noexcept {
-    if (::geteuid() == 0) {
-        return true;
-    }
     std::ifstream status("/proc/self/status");
-    if (!status.is_open()) {
-        return false;
-    }
-    std::string line;
-    while (std::getline(status, line)) {
-        if (line.rfind("CapEff:", 0) == 0) {
-            std::string_view sv(line);
-            sv.remove_prefix(7);
-            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
-                sv.remove_prefix(1);
+    if (status.is_open()) {
+        std::string line;
+        while (std::getline(status, line)) {
+            if (line.rfind("CapEff:", 0) == 0) {
+                std::string_view sv(line);
+                sv.remove_prefix(7);
+                while (!sv.empty() &&
+                       (sv.front() == ' ' || sv.front() == '\t')) {
+                    sv.remove_prefix(1);
+                }
+                while (!sv.empty() &&
+                       (sv.back() == ' ' || sv.back() == '\t' ||
+                        sv.back() == '\r')) {
+                    sv.remove_suffix(1);
+                }
+                uint64_t cap_eff = 0;
+                const auto [ptr, ec] = std::from_chars(
+                    sv.data(), sv.data() + sv.size(), cap_eff, 16);
+                if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
+                    // CAP_NET_ADMIN is bit 12 in Linux capability masks.
+                    constexpr uint64_t kCapNetAdminBit = (uint64_t{1} << 12);
+                    return (cap_eff & kCapNetAdminBit) != 0;
+                }
+                break;
             }
-            uint64_t cap_eff = 0;
-            const auto [ptr, ec] =
-                std::from_chars(sv.data(), sv.data() + sv.size(), cap_eff, 16);
-            if (ec == std::errc{}) {
-                // CAP_NET_ADMIN is bit 12 in Linux capability masks.
-                constexpr uint64_t kCapNetAdminBit = (uint64_t{1} << 12);
-                return (cap_eff & kCapNetAdminBit) != 0;
-            }
-            break;
         }
     }
-    return false;
+    return ::geteuid() == 0;
 }
 
 bool probe_linux_mptcp_supported() noexcept {

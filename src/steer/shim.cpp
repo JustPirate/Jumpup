@@ -44,6 +44,7 @@ std::atomic<uint32_t> g_fd_gen[kTrackedFdLimit]{};
 std::mutex g_high_fd_mu;
 std::unordered_map<int, uint64_t> g_high_fd_keys;
 std::atomic<uint64_t> g_high_fd_seq{1ull};
+std::atomic<bool> g_warned_mark_fallback{false};
 
 thread_local int g_hook_depth = 0;
 
@@ -235,16 +236,20 @@ bool apply_steering_options(int sockfd,
             const int saved_errno = errno;
             if ((saved_errno == EPERM || saved_errno == EACCES) &&
                 cfg.allow_unpriv_fallback && !decision.iface.empty()) {
-                char msg[256]{};
-                std::snprintf(msg,
-                              sizeof(msg),
-                              "jumpup_steer: %s(%s) SO_MARK=0x%x failed with %s, falling back to SO_BINDTODEVICE(%s)\n",
-                              hook_name,
-                              format_sockaddr(addr, addrlen).c_str(),
-                              mark,
-                              std::strerror(saved_errno),
-                              decision.iface.c_str());
-                append_log(cfg.log_path, msg, true);
+                const bool also_stderr = !g_warned_mark_fallback.exchange(
+                    true, std::memory_order_acq_rel);
+                if (also_stderr || !cfg.log_path.empty()) {
+                    char msg[256]{};
+                    std::snprintf(msg,
+                                  sizeof(msg),
+                                  "jumpup_steer: %s(%s) SO_MARK=0x%x failed with %s, falling back to SO_BINDTODEVICE(%s)\n",
+                                  hook_name,
+                                  format_sockaddr(addr, addrlen).c_str(),
+                                  mark,
+                                  std::strerror(saved_errno),
+                                  decision.iface.c_str());
+                    append_log(cfg.log_path, msg, also_stderr);
+                }
                 do_bind = true;
             } else {
                 char msg[256]{};

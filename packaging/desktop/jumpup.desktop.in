@@ -1,0 +1,16 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=JumpUp
+GenericName=Multi-WAN BitTorrent Client
+Comment=Aggregate bandwidth across multiple internet connections
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/jumpup-launch
+Icon=jumpup
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+StartupNotify=false
+Actions=OpenWebUI;
+
+[Desktop Action OpenWebUI]
+Name=Open Web UI
+Exec=xdg-open http://127.0.0.1:8080

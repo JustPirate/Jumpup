@@ -83,6 +83,14 @@ public:
 
     [[nodiscard]] virtual common::Result<void> flush_mptcp_endpoints() = 0;
 
+    virtual void set_primary_bind_context(std::string_view ifname,
+                                          std::string_view ipv4,
+                                          std::string_view ipv6) {
+        (void)ifname;
+        (void)ipv4;
+        (void)ipv6;
+    }
+
     [[nodiscard]] virtual MptcpProbeResult probe_vps_mptcp(
         std::string_view host,
         uint16_t port,
@@ -231,6 +239,9 @@ private:
     std::string relay_vps_host_{};
     uint16_t relay_vps_port_ = 0;
     uint32_t relay_fwmark_ = 0x2000u;
+    std::string relay_primary_ifname_{};
+    std::string relay_primary_ipv4_{};
+    std::string relay_primary_ipv6_{};
 };
 
 }  // namespace jumpup::mptcp

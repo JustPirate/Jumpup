@@ -259,6 +259,80 @@ common::Result<void> netlink_send_rule(uint16_t type,
     return common::Result<void>::ok();
 }
 
+bool bind_mptcp_socket_to_primary(int fd,
+                                  int ai_family,
+                                  std::string_view primary_ifname,
+                                  std::string_view primary_ipv4,
+                                  std::string_view primary_ipv6,
+                                  int& out_err,
+                                  std::string& out_msg) {
+    if (primary_ifname.empty() || !common::is_valid_ifname(primary_ifname)) {
+        out_err = EPERM;
+        out_msg =
+            "unprivileged MPTCP fallback requires valid primary interface";
+        return false;
+    }
+
+    std::string_view bind_ip;
+    if (ai_family == AF_INET) {
+        bind_ip = primary_ipv4;
+    } else if (ai_family == AF_INET6) {
+        bind_ip = primary_ipv6;
+    }
+    if (bind_ip.empty()) {
+        out_err = EADDRNOTAVAIL;
+        out_msg = "no matching primary WAN IP for address family";
+        return false;
+    }
+
+    const std::string dev(primary_ifname);
+    if (::setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev.c_str(),
+                     static_cast<socklen_t>(dev.size() + 1u)) < 0) {
+        out_err = errno;
+        out_msg = std::strerror(out_err);
+        return false;
+    }
+
+    const std::string ip_str(bind_ip);
+    if (ai_family == AF_INET) {
+        struct sockaddr_in sin{};
+        sin.sin_family = AF_INET;
+        sin.sin_port = 0;
+        if (::inet_pton(AF_INET, ip_str.c_str(), &sin.sin_addr) != 1) {
+            out_err = EINVAL;
+            out_msg = "invalid primary IPv4 address";
+            return false;
+        }
+        if (::bind(fd, reinterpret_cast<const struct sockaddr*>(&sin),
+                   sizeof(sin)) < 0) {
+            out_err = errno;
+            out_msg = std::strerror(out_err);
+            return false;
+        }
+    } else if (ai_family == AF_INET6) {
+        struct sockaddr_in6 sin6{};
+        sin6.sin6_family = AF_INET6;
+        sin6.sin6_port = 0;
+        if (::inet_pton(AF_INET6, ip_str.c_str(), &sin6.sin6_addr) != 1) {
+            out_err = EINVAL;
+            out_msg = "invalid primary IPv6 address";
+            return false;
+        }
+        if (::bind(fd, reinterpret_cast<const struct sockaddr*>(&sin6),
+                   sizeof(sin6)) < 0) {
+            out_err = errno;
+            out_msg = std::strerror(out_err);
+            return false;
+        }
+    } else {
+        out_err = EAFNOSUPPORT;
+        out_msg = "unsupported address family for MPTCP primary bind";
+        return false;
+    }
+
+    return true;
+}
+
 class LinuxMptcpNetlinkOps final : public IMptcpNetlinkOps {
 public:
     LinuxMptcpNetlinkOps(diag::Logger* logger,
@@ -479,6 +553,15 @@ public:
         return common::Result<void>::ok();
     }
 
+    void set_primary_bind_context(std::string_view ifname,
+                                  std::string_view ipv4,
+                                  std::string_view ipv6) override {
+        std::lock_guard<std::mutex> lock(bind_ctx_mutex_);
+        primary_ifname_ = std::string(ifname);
+        primary_ipv4_ = std::string(ipv4);
+        primary_ipv6_ = std::string(ipv6);
+    }
+
     MptcpProbeResult probe_vps_mptcp(std::string_view host,
                                      uint16_t port,
                                      uint32_t fwmark,
@@ -524,6 +607,15 @@ public:
         const auto deadline =
             std::chrono::steady_clock::now() +
             std::max(timeout, std::chrono::milliseconds(50));
+        std::string primary_ifname;
+        std::string primary_ipv4;
+        std::string primary_ipv6;
+        {
+            std::lock_guard<std::mutex> lock(bind_ctx_mutex_);
+            primary_ifname = primary_ifname_;
+            primary_ipv4 = primary_ipv4_;
+            primary_ipv6 = primary_ipv6_;
+        }
         int last_err = ETIMEDOUT;
         std::string last_msg = "VPS connection failed";
 
@@ -555,8 +647,13 @@ public:
                             logger_ != nullptr) {
                             logger_->warn(
                                 "mptcp",
-                                "SO_MARK failed with EPERM; continuing probe "
-                                "in unprivileged fallback mode");
+                                "SO_MARK failed with EPERM; binding MPTCP "
+                                "probe socket to primary WAN interface and IP");
+                        }
+                        if (!bind_mptcp_socket_to_primary(
+                                fd, rp->ai_family, primary_ifname, primary_ipv4,
+                                primary_ipv6, last_err, last_msg)) {
+                            continue;
                         }
                     } else {
                         last_err = mark_err;
@@ -695,6 +792,10 @@ private:
     bool allow_unpriv_fallback_ = true;
     std::mutex ops_mutex_{};
     uint32_t seq_ = 1;
+    std::mutex bind_ctx_mutex_{};
+    std::string primary_ifname_{};
+    std::string primary_ipv4_{};
+    std::string primary_ipv6_{};
     std::atomic<bool> warned_so_mark_{false};
 };
 
@@ -1077,6 +1178,13 @@ void MptcpManager::sync_internal(bool force_probe) {
         relay_vps_host_ = cfg.vps_host;
         relay_vps_port_ = cfg.vps_port;
         relay_fwmark_ = cfg.fwmark;
+        relay_primary_ifname_ = primary->ifname;
+        relay_primary_ipv4_ = primary->ipv4;
+        relay_primary_ipv6_ = primary->ipv6;
+    }
+    if (ops_) {
+        ops_->set_primary_bind_context(primary->ifname, primary->ipv4,
+                                       primary->ipv6);
     }
 
     // Ensure priority-20000 fwmark rule points to the primary WAN table.
@@ -1253,6 +1361,16 @@ void MptcpManager::deactivate_locked(const config::MptcpConfig& cfg,
     }
 
     set_tunnel_active_state(false, emit_fallback_alert, alert_reason);
+
+    {
+        std::lock_guard<std::mutex> ul(upstream_cfg_mutex_);
+        relay_primary_ifname_.clear();
+        relay_primary_ipv4_.clear();
+        relay_primary_ipv6_.clear();
+    }
+    if (ops_) {
+        ops_->set_primary_bind_context({}, {}, {});
+    }
 
     if (need_ep_flush && opts_.manage_kernel_endpoints && ops_) {
         (void)ops_->flush_mptcp_endpoints();
@@ -1699,11 +1817,17 @@ bool MptcpManager::ensure_relay_started(const config::MptcpConfig& cfg) {
             std::string host;
             uint16_t port = 0;
             uint32_t fwmark = 0;
+            std::string primary_ifname;
+            std::string primary_ipv4;
+            std::string primary_ipv6;
             {
                 std::lock_guard<std::mutex> ul(upstream_cfg_mutex_);
                 host = relay_vps_host_;
                 port = relay_vps_port_;
                 fwmark = relay_fwmark_;
+                primary_ifname = relay_primary_ifname_;
+                primary_ipv4 = relay_primary_ipv4_;
+                primary_ipv6 = relay_primary_ipv6_;
             }
             if (host.empty() || port == 0u) {
                 return false;
@@ -1742,8 +1866,18 @@ bool MptcpManager::ensure_relay_started(const config::MptcpConfig& cfg) {
                                 logger_ != nullptr) {
                                 logger_->warn(
                                     "mptcp",
-                                    "Relay SO_MARK EPERM; unprivileged "
-                                    "fallback active");
+                                    "Relay SO_MARK EPERM; binding MPTCP "
+                                    "upstream socket to primary WAN interface "
+                                    "and IP");
+                            }
+                            int bind_err = 0;
+                            std::string bind_msg;
+                            if (!bind_mptcp_socket_to_primary(
+                                    fd, rp->ai_family, primary_ifname,
+                                    primary_ipv4, primary_ipv6, bind_err,
+                                    bind_msg)) {
+                                ::close(fd);
+                                continue;
                             }
                         } else {
                             ::close(fd);

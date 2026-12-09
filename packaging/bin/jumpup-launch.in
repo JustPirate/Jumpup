@@ -1,0 +1,148 @@
+#!/bin/sh
+set -eu
+
+CONFIG_FILE=""
+if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -f "$XDG_CONFIG_HOME/jumpup/config.toml" ]; then
+    CONFIG_FILE="$XDG_CONFIG_HOME/jumpup/config.toml"
+elif [ -n "${HOME:-}" ] && [ -f "$HOME/.config/jumpup/config.toml" ]; then
+    CONFIG_FILE="$HOME/.config/jumpup/config.toml"
+fi
+
+UI_HOST="127.0.0.1"
+UI_PORT="8080"
+if [ -n "$CONFIG_FILE" ] && command -v awk >/dev/null 2>&1; then
+    PARSED_UI=$(awk '
+        BEGIN { in_ui = 0; bind = ""; port = ""; sq = sprintf("%c", 39) }
+        {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            if (line == "" || substr(line, 1, 1) == "#") next
+            if (substr(line, 1, 1) == "[") {
+                if (line ~ /^\[ui\]([[:space:]]*(#.*)?)?$/) {
+                    in_ui = 1
+                } else {
+                    in_ui = 0
+                }
+                next
+            }
+            if (!in_ui) next
+            if (line ~ /^bind[[:space:]]*=/) {
+                val = line
+                sub(/^bind[[:space:]]*=[[:space:]]*/, "", val)
+                first = substr(val, 1, 1)
+                if (first == "\"") {
+                    sub(/^"/, "", val)
+                    sub(/".*$/, "", val)
+                    bind = val
+                } else if (first == sq) {
+                    val = substr(val, 2)
+                    idx = index(val, sq)
+                    if (idx > 0) val = substr(val, 1, idx - 1)
+                    bind = val
+                }
+            } else if (line ~ /^port[[:space:]]*=/) {
+                val = line
+                sub(/^port[[:space:]]*=[[:space:]]*/, "", val)
+                sub(/[[:space:]]*(#.*)?$/, "", val)
+                if (val ~ /^[0-9]+$/) {
+                    p = val + 0
+                    if (p >= 1 && p <= 65535) port = val
+                }
+            }
+        }
+        END { printf "%s\t%s\n", bind, port }
+    ' "$CONFIG_FILE" 2>/dev/null || true)
+    PARSED_HOST=$(printf '%s' "$PARSED_UI" | awk -F '\t' '{print $1}')
+    PARSED_PORT=$(printf '%s' "$PARSED_UI" | awk -F '\t' '{print $2}')
+    if [ -n "$PARSED_HOST" ]; then
+        UI_HOST="$PARSED_HOST"
+    fi
+    if [ -n "$PARSED_PORT" ]; then
+        UI_PORT="$PARSED_PORT"
+    fi
+fi
+
+case "$UI_HOST" in
+    0.0.0.0)
+        UI_HOST="127.0.0.1"
+        ;;
+    ::|"[::]")
+        UI_HOST="[::1]"
+        ;;
+    \[*\])
+        ;;
+    *:*)
+        UI_HOST="[$UI_HOST]"
+        ;;
+esac
+
+UI_URL="http://${UI_HOST}:${UI_PORT}"
+
+ui_ready() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -gfsS --max-time 1 -o /dev/null "${UI_URL}/" >/dev/null 2>&1
+        return $?
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=1) as r:
+    sys.exit(0 if 200 <= r.status < 400 else 1)
+' "${UI_URL}/" >/dev/null 2>&1
+        return $?
+    fi
+    if command -v bash >/dev/null 2>&1; then
+        _raw_host=${UI_HOST#\[}
+        _raw_host=${_raw_host%\]}
+        bash -c "exec 3<>/dev/tcp/${_raw_host}/${UI_PORT}" >/dev/null 2>&1
+        return $?
+    fi
+    return 1
+}
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$SCRIPT_DIR/jumpup" ]; then
+    JUMPUP_BIN="$SCRIPT_DIR/jumpup"
+elif [ -x "@CMAKE_INSTALL_FULL_BINDIR@/jumpup" ]; then
+    JUMPUP_BIN="@CMAKE_INSTALL_FULL_BINDIR@/jumpup"
+else
+    JUMPUP_BIN="jumpup"
+fi
+
+DAEMON_PID=""
+if ! ui_ready; then
+    STARTED_BY_SYSTEMD=0
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user cat jumpup.service >/dev/null 2>&1; then
+        if systemctl --user is-active --quiet jumpup.service >/dev/null 2>&1; then
+            STARTED_BY_SYSTEMD=1
+        elif systemctl --user start jumpup.service >/dev/null 2>&1; then
+            STARTED_BY_SYSTEMD=1
+        fi
+    fi
+
+    if [ "$STARTED_BY_SYSTEMD" -eq 0 ]; then
+        STATE_DIR="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/jumpup"
+        mkdir -p "$STATE_DIR"
+        LOG_FILE="$STATE_DIR/launcher.log"
+        nohup "$JUMPUP_BIN" --non-interactive "$@" >"$LOG_FILE" 2>&1 </dev/null &
+        DAEMON_PID=$!
+    fi
+
+    i=0
+    while [ "$i" -lt 50 ]; do
+        if ui_ready; then
+            break
+        fi
+        if [ -n "$DAEMON_PID" ] && ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1 2>/dev/null || { sleep 1; i=$((i + 9)); }
+        i=$((i + 1))
+    done
+fi
+
+if command -v xdg-open >/dev/null 2>&1; then
+    exec xdg-open "$UI_URL"
+fi
+
+printf '%s\n' "$UI_URL"

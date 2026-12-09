@@ -56,6 +56,12 @@ set_target_properties(jumpup_steer
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(TARGETS jumpup_steer
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    )
+endif()
+
 if(JUMPUP_HAS_ENGINE)
     add_executable(jumpup_steer_probe
         src/tools/jumpup_steer_probe.cpp

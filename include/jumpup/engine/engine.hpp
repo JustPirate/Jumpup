@@ -130,6 +130,7 @@ struct EngineOptions {
     std::string peer_fingerprint = "-JU0100-";
     std::optional<std::string> listen_interfaces_override{};
     std::optional<std::string> outgoing_interfaces_override{};
+    bool allow_strict_unmarked = true;
 };
 
 struct EngineDependencies {
@@ -307,6 +308,10 @@ private:
         bool global_paused) const;
 
     [[nodiscard]] ComputedPolicy compute_network_policy() const;
+#if defined(__linux__)
+    static void update_steer_wan_bindings(steer::SteerPolicyBridge* bridge,
+                                          const ComputedPolicy& pol);
+#endif
     [[nodiscard]] std::string format_wan_listen_endpoints(
         const EffectiveWanInfo& wan,
         uint16_t port) const;
@@ -387,6 +392,7 @@ private:
     std::thread pump_thread_{};
 
     std::atomic<bool> all_wans_down_paused_{false};
+    std::atomic<bool> warned_strict_unmarked_{false};
 
     mutable std::mutex torrents_mutex_{};
     std::map<std::string, TorrentRecord> torrents_{};

@@ -1,0 +1,30 @@
+[Unit]
+Description=JumpUp Privileged Network Helper
+Documentation=https://github.com/JustPirate/Jumpup
+Requires=jumpup-nethelper.socket
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@CMAKE_INSTALL_FULL_LIBEXECDIR@/jumpup/jumpup-nethelper --systemd --idle-exit-sec 30
+User=root
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateMounts=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service @network-io
+SystemCallArchitectures=native
+ReadWritePaths=/proc/sys/net
+
+[Install]
+Also=jumpup-nethelper.socket

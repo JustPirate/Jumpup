@@ -330,14 +330,10 @@ public:
                 common::Error::from_errno(errno, "socket(probe)"));
         }
 
-        if (binder_ &&
-            (!iface_native_id.empty() || fwmark != 0u || !source_ip.empty())) {
-            const auto bind_res = binder_->bind_socket_to_interface(
-                static_cast<NativeSocket>(sock.get()), resolved_family,
-                iface_native_id, fwmark, source_ip);
-            if (!bind_res) {
-                return common::Result<ProbeSample>::err(bind_res.error());
-            }
+        if (const auto bind_res = bind_probe_socket(
+                sock.get(), resolved_family, iface_native_id, fwmark, source_ip);
+            !bind_res) {
+            return common::Result<ProbeSample>::err(bind_res.error());
         }
 
         if (target.protocol == ProbeProtocol::DnsUdp) {
@@ -646,14 +642,10 @@ private:
         }
         SocketGuard sock(fd);
 
-        if (binder_ &&
-            (!iface_native_id.empty() || fwmark != 0u || !source_ip.empty())) {
-            const auto bind_res = binder_->bind_socket_to_interface(
-                static_cast<NativeSocket>(sock.get()), resolved_family,
-                iface_native_id, fwmark, source_ip);
-            if (!bind_res) {
-                return common::Result<ProbeSample>::err(bind_res.error());
-            }
+        if (const auto bind_res = bind_probe_socket(
+                sock.get(), resolved_family, iface_native_id, fwmark, source_ip);
+            !bind_res) {
+            return common::Result<ProbeSample>::err(bind_res.error());
         }
 
         const uint16_t seq =
@@ -769,6 +761,30 @@ private:
                 return common::Result<ProbeSample>::ok(std::move(s));
             }
         }
+    }
+
+    common::Result<void> bind_probe_socket(int sock_fd,
+                                           AddressFamily resolved_family,
+                                           std::string_view iface_native_id,
+                                           uint32_t fwmark,
+                                           std::string_view source_ip) {
+        if (!binder_ ||
+            (iface_native_id.empty() && fwmark == 0u && source_ip.empty())) {
+            return common::Result<void>::ok();
+        }
+        auto bind_res = binder_->bind_socket_to_interface(
+            static_cast<NativeSocket>(sock_fd), resolved_family,
+            iface_native_id, fwmark, source_ip);
+        if (!bind_res &&
+            (bind_res.error().err_no == EPERM ||
+             bind_res.error().err_no == EACCES) &&
+            fwmark != 0u &&
+            (!iface_native_id.empty() || !source_ip.empty())) {
+            bind_res = binder_->bind_socket_to_interface(
+                static_cast<NativeSocket>(sock_fd), resolved_family,
+                iface_native_id, /*fwmark=*/0u, source_ip);
+        }
+        return bind_res;
     }
 
     std::unique_ptr<ISocketBinder> binder_{};

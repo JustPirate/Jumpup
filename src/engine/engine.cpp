@@ -642,7 +642,9 @@ void sync_routes_and_antileak_impl(
     const config::GeneralConfig& general_cfg,
     const std::vector<RouteAntileakWanSpec>& wans,
     std::mutex& policy_mutex,
-    std::map<std::string, uint32_t>& applied_routes) {
+    std::map<std::string, uint32_t>& applied_routes,
+    bool allow_strict_unmarked,
+    std::atomic<bool>& warned_strict_unmarked) {
     std::optional<uint32_t> mptcp_mark;
     if (deps.active_mptcp_fwmark_provider) {
         const auto m = deps.active_mptcp_fwmark_provider();
@@ -725,9 +727,27 @@ void sync_routes_and_antileak_impl(
         applied_routes = std::move(next_routes);
     }
 
+    bool effective_strict_unmarked = general_cfg.strict_unmarked;
+    if (effective_strict_unmarked && !allow_strict_unmarked) {
+        effective_strict_unmarked = false;
+        if (!warned_strict_unmarked.exchange(true, std::memory_order_acq_rel)) {
+            constexpr std::string_view kClampMsg =
+                "strict_unmarked requires SO_MARK (CAP_NET_ADMIN); unprivileged "
+                "mode enforces per-interface denied drops and SteerPolicyBridge "
+                "0-WAN denial";
+            if (deps.logger != nullptr) {
+                deps.logger->warn("engine", std::string(kClampMsg));
+            }
+            if (deps.alerts != nullptr) {
+                deps.alerts->push_alert(diag::AlertSeverity::Warning, "engine",
+                                        "STRICT_UNMARKED_CLAMPED", kClampMsg);
+            }
+        }
+    }
+
     if (deps.antileak_ctrl != nullptr) {
         platform::AntileakPolicy anti{};
-        anti.strict_unmarked = general_cfg.strict_unmarked;
+        anti.strict_unmarked = effective_strict_unmarked;
         anti.block_dns_leaks = general_cfg.block_dns_leaks;
         for (const auto& w : wans) {
             if (w.native_id.empty()) {
@@ -1033,6 +1053,10 @@ common::Result<void> TorrentEngine::start() {
 
     const ComputedPolicy init_pol = compute_network_policy();
 
+#if defined(__linux__)
+    update_steer_wan_bindings(deps_.steer_bridge, init_pol);
+#endif
+
     {
         std::vector<RouteAntileakWanSpec> ra_wans;
         ra_wans.reserve(init_pol.wans.size());
@@ -1051,7 +1075,9 @@ common::Result<void> TorrentEngine::start() {
             });
         }
         sync_routes_and_antileak_impl(deps_, init_pol.config.general, ra_wans,
-                                      policy_mutex_, applied_routes_);
+                                      policy_mutex_, applied_routes_,
+                                      options_.allow_strict_unmarked,
+                                      warned_strict_unmarked_);
     }
 
     tracker_endpoints_.replace_bootstrap_nodes(
@@ -1328,6 +1354,7 @@ void TorrentEngine::stop() {
     }
     tracker_endpoints_.clear();
     all_wans_down_paused_.store(false, std::memory_order_release);
+    warned_strict_unmarked_.store(false, std::memory_order_release);
 
     lifecycle_state_.store(LifecycleState::Stopped, std::memory_order_release);
 }
@@ -2068,33 +2095,7 @@ void TorrentEngine::sync_wan_network_policy() {
                                                                : nullptr);
 
 #if defined(__linux__)
-    if (deps_.steer_bridge != nullptr) {
-        std::vector<steer::WanBindEntry> entries;
-        for (const auto& w : pol.wans) {
-            if (!w.active) {
-                continue;
-            }
-            steer::WanBindEntry entry{};
-            entry.ifname = w.ifname;
-            entry.fwmark = w.fwmark;
-            for (const auto& p : w.platform_info.ipv4_addrs) {
-                std::string norm;
-                if (is_usable_ipv4(p.address, norm)) {
-                    entry.ipv4_addr = std::move(norm);
-                    break;
-                }
-            }
-            for (const auto& p : w.platform_info.ipv6_addrs) {
-                std::string norm;
-                if (is_usable_ipv6(p.address, norm)) {
-                    entry.ipv6_addr = std::move(norm);
-                    break;
-                }
-            }
-            entries.push_back(std::move(entry));
-        }
-        deps_.steer_bridge->update_wan_bindings(std::move(entries));
-    }
+    update_steer_wan_bindings(deps_.steer_bridge, pol);
 #endif
 
     {
@@ -2115,7 +2116,9 @@ void TorrentEngine::sync_wan_network_policy() {
             });
         }
         sync_routes_and_antileak_impl(deps_, pol.config.general, ra_wans,
-                                      policy_mutex_, applied_routes_);
+                                      policy_mutex_, applied_routes_,
+                                      options_.allow_strict_unmarked,
+                                      warned_strict_unmarked_);
     }
 
     if (deps_.piece_sched != nullptr) {
@@ -3222,6 +3225,41 @@ TorrentEngine::ComputedPolicy TorrentEngine::compute_network_policy() const {
 
     return out;
 }
+
+#if defined(__linux__)
+void TorrentEngine::update_steer_wan_bindings(
+    steer::SteerPolicyBridge* bridge,
+    const ComputedPolicy& pol) {
+    if (bridge == nullptr) {
+        return;
+    }
+    std::vector<steer::WanBindEntry> entries;
+    for (const auto& w : pol.wans) {
+        if (!w.active) {
+            continue;
+        }
+        steer::WanBindEntry entry{};
+        entry.ifname = w.ifname;
+        entry.fwmark = w.fwmark;
+        for (const auto& p : w.platform_info.ipv4_addrs) {
+            std::string norm;
+            if (is_usable_ipv4(p.address, norm)) {
+                entry.ipv4_addr = std::move(norm);
+                break;
+            }
+        }
+        for (const auto& p : w.platform_info.ipv6_addrs) {
+            std::string norm;
+            if (is_usable_ipv6(p.address, norm)) {
+                entry.ipv6_addr = std::move(norm);
+                break;
+            }
+        }
+        entries.push_back(std::move(entry));
+    }
+    bridge->update_wan_bindings(std::move(entries));
+}
+#endif
 
 std::string TorrentEngine::format_wan_listen_endpoints(
     const EffectiveWanInfo& wan,

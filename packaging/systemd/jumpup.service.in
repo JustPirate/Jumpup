@@ -1,0 +1,13 @@
+[Unit]
+Description=JumpUp Multi-WAN BitTorrent Daemon
+Documentation=https://github.com/JustPirate/Jumpup
+
+[Service]
+Type=simple
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/jumpup --non-interactive
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=77
+
+[Install]
+WantedBy=default.target

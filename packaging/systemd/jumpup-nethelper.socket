@@ -1,0 +1,13 @@
+[Unit]
+Description=JumpUp Privileged Network Helper Socket
+Documentation=https://github.com/JustPirate/Jumpup
+
+[Socket]
+ListenStream=/run/jumpup/nethelper.sock
+RuntimeDirectory=jumpup
+RuntimeDirectoryMode=0755
+SocketMode=0666
+Accept=no
+
+[Install]
+WantedBy=sockets.target
