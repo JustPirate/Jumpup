@@ -27,12 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `diag` — structured logging, alerts, and packet-mark diagnostics
   - `platform` — 6-interface OS abstraction layer (Linux verified; Windows & macOS PAL backends, `CMakePresets.json`, and CI workflows added, live Windows/macOS builds & runtime `NOT TESTED`)
   - `app` (`jumpup`) — production daemon entrypoint (`--config`, `--ui-bind`, `--ui-port`, `--version`, `--help`)
+  - `nethelper` (`jumpup-nethelper`) — privileged `CAP_NET_ADMIN` helper isolating `ip rule`, `nftables` anti-leak, and `ip mptcp` behind `AF_UNIX` / `systemd` socket activation / Polkit (`pkexec --stdio`) with automatic teardown on client exit
+  - `packaging` — `jumpup-launch` POSIX launcher, `.desktop` entry (`xdg-open http://127.0.0.1:8080`), SVG icon, `systemd` user/system units, Polkit policy, CMake install rules, `jumpup_packaging_tests`, and `tests/integration/test_nethelper_netns.sh`
+- Eliminated manual `LD_PRELOAD` requirement by linking `libjumpup_steer.so` with `BUILD_RPATH`/`INSTALL_RPATH` and enabling `SteerMode::Bind` unprivileged fallback steering
 - Removed temporary M3.3 `jumpup_ui_preview` binary and `preview_mode` simulation plumbing (`MOCK.md` Priority 1)
 - CMake build system with Ninja support and `CMakePresets.json` / MinGW-w64 toolchain
 - Makefile fallback build (Phase 0+1)
 - AddressSanitizer and UndefinedBehaviorSanitizer support
-- Google Test unit/adapter/daemon suites (`7/7` CTest suites, `224` GTest cases)
-- Network namespace (`netns`) integration tests (`3/3`), `tests/e2e/` (`164/164`), and `tests/e2e_full/` (`198/198`)
+- Google Test unit/adapter/daemon/packaging/nethelper suites (`10` CTest targets with `JUMPUP_ENABLE_ENGINE=ON`, adding `jumpup_nethelper_tests`, `jumpup_packaging_tests`, and `jumpup_no_preload_steer_tests` to the prior 7-suite / 224-case Phase 0–4 baseline)
+- Network namespace (`netns`) integration tests (`tests/integration/test_nethelper_netns.sh` unprivileged multi-protocol privilege-separation gate plus `3/3` Phase 0–2 scripts), `tests/e2e/` (`164/164`), and `tests/e2e_full/` (`198/198`)
 - GitHub Actions CI pipeline (GCC, Clang, ASan+UBSan, `Engine=OFF`, `netns` E2E, plus Windows MSVC/MinGW-w64 & macOS AppleClang portable CI jobs)
 - Comprehensive documentation:
   - Architecture specification (`MULTI_WAN_BITTORRENT_SPEC.md`)

@@ -121,7 +121,8 @@ flowchart TB
 | **`health_mon`** | Per-interface health state machine | `UP_HEALTHY` → `DEGRADED` → `DOWN` / `WARMUP` |
 | **`bw_meter`** | Throughput measurement from kernel counters | `/sys/class/net/*/statistics/` |
 | **`route`** | Policy-based routing & anti-leak firewall | `libmnl`, `libnftables`, `ip rule` |
-| **`steer`** | Socket-steering shim & bridge | `LD_PRELOAD`, `SO_MARK`, `SO_BINDTODEVICE` |
+| **`nethelper`** | Privileged network helper (`jumpup-nethelper`) | `AF_UNIX` NDJSON IPC, `systemd` socket, Polkit (`CAP_NET_ADMIN`) |
+| **`steer`** | In-process socket-steering shim & bridge | `SteerPolicyBridge`, `SO_MARK`, `SteerMode::Bind` (zero manual `LD_PRELOAD`) |
 | **`peer_sched`** | Dynamic score-based WAN assignment | Weighted scoring, tracker/DHT steering |
 | **`piece_sched`** | Block completion latency & endgame tuning | `libtorrent` piece picker & slow-WAN cancel |
 | **`recovery_mgr`** | Failover drainage & recovery ramp-up | Immediate abort on `DOWN`, `WARMUP` hysteresis |
@@ -199,27 +200,51 @@ ctest --test-dir build-asan --output-on-failure
 
 </details>
 
-### Run (`jumpup` Daemon & Web UI)
+### Run (`jumpup` Daemon, Privilege Separation, & Desktop Launch)
+
+`jumpup` runs `libtorrent`, peer/piece scheduling, health probing, and the local Web UI **unprivileged** (no `root`, no `CAP_NET_ADMIN`, and no manual `LD_PRELOAD`). `libjumpup_steer.so` is linked directly with `BUILD_RPATH` / `INSTALL_RPATH` for automatic in-process socket steering, while privileged routing (`ip rule`), `nftables` anti-leak rules, and `ip mptcp` commands are delegated to the tiny `jumpup-nethelper` service over `AF_UNIX` (`/run/jumpup/nethelper.sock`) or Polkit (`pkexec`).
 
 ```bash
 # Inspect CLI flags and version
 ./build/jumpup --version
 ./build/jumpup --help
 
-# Run with a TOML config and open the local Web UI (requires CAP_NET_ADMIN / root for PBR & nftables)
-sudo LD_PRELOAD="$PWD/build/libjumpup_steer.so" ./build/jumpup \
-  --config /etc/jumpup/config.toml \
-  --ui-bind 127.0.0.1 \
-  --ui-port 8080
+# Run unprivileged from the build tree (prompts via Polkit if jumpup-nethelper.socket is not enabled,
+# or pass --nethelper-sock /path/to/sock for a pre-started helper)
+./build/jumpup --ui-bind 127.0.0.1 --ui-port 8080
+
+# Non-interactive service/launcher mode
+./build/jumpup --non-interactive --config ~/.config/jumpup/config.toml
 ```
 
-Once running, open `http://127.0.0.1:8080` in a browser to manage torrents, inspect per-WAN peer assignments, toggle interfaces, and configure global/MPTCP settings.
+#### System Install, `systemd`, & Desktop Launcher
+
+```bash
+# Install to /usr (or use DESTDIR="$PWD/stage" to inspect staged files first)
+cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=ON
+cmake --build build
+sudo cmake --install build
+
+# Enable the socket-activated privileged helper (recommended for zero-prompt launch)
+sudo systemctl enable --now jumpup-nethelper.socket
+
+# Optional: enable the unprivileged user daemon on login
+systemctl --user enable --now jumpup.service
+
+# Or launch from your desktop application menu ("JumpUp") / CLI launcher:
+jumpup-launch
+```
+
+`jumpup-launch` checks whether the Web UI is already running (reading `[ui]` `bind` and `port` from `$XDG_CONFIG_HOME/jumpup/config.toml` or `~/.config/jumpup/config.toml`, defaulting to `http://127.0.0.1:8080`), starts `jumpup.service` (or `jumpup --non-interactive` in the background if `systemd --user` is unavailable), and opens the UI via `xdg-open`.
 
 ### Test
 
 ```bash
-# Unit & adapter tests (7 CTest suites, 224 GTest cases)
+# Rootless unit, packaging, & nethelper tests
 ctest --test-dir build --output-on-failure
+
+# Isolated netns privilege-separation integration check (unprivileged jumpup + jumpup-nethelper)
+bash tests/integration/test_nethelper_netns.sh
 
 # Phase 0–1 netns E2E tests (requires root / CAP_NET_ADMIN)
 sudo bash tests/e2e/run_e2e.sh --tier all --build-dir build

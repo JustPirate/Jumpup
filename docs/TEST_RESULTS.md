@@ -318,6 +318,16 @@ Executed on `2026-12-08` after refactoring the embedded dashboard into `src/ui/a
 - **Build & CTest (`cmake --build build && cmake --build build --target jumpup_ui_browser_harness && ctest --test-dir build --output-on-failure`):** `7/7` suites passed (`24.19s` CTest wall time: `jumpup_unit_tests` `1.12s`, `jumpup_steer_bridge_hook_tests` `0.02s`, `jumpup_mptcp_tests` `0.06s`, `jumpup_ui_tests` `2.56s` [`10/10` GTest cases in `2492 ms`], `jumpup_m2_lt_tests` `3.30s`, `jumpup_engine_tests` `12.44s`, `jumpup_daemon_tests` `4.66s`).
 - **Headless Brave CDP & SPA E2E (`node tests/ui/verify_dashboard_browser.mjs --harness build/tests/unit/jumpup_ui_browser_harness --run-spa-check --verbose`):** `PASSED` (`ok: true`, `console_errors: 0`, `page_errors: 0`, `1440x900` & `1024x768` dark/light layout checks, daemon + simulated/demo modes, live WS telemetry, inspector tabs, WAN drawer, settings/MPTCP, logs, diagnostics; `spa_e2e_check`: `{"ok":true,"scripts_compiled":1,"api_calls":9,"ws_opened":["ws://127.0.0.1:44597/api/v1/ws"],"ws_frames":3,"controls_tested":true}`).
 
+### 2F.5 Category 2 Packaging, Nethelper, & Privilege-Separation Verification (`2026-12-08`)
+
+Executed in a clean temporary `Engine=ON` build (`build-m3`, removed after checks) for Milestone 3 (`packaging-desktop-systemd-docs`):
+
+- **`jumpup_nethelper_tests` (`ctest -R jumpup_nethelper_tests`):** **`7/7` GTest cases PASSED** (`1.80s`).
+- **`jumpup_packaging_tests` (`ctest -R jumpup_packaging_tests`):** **`4/4` GTest cases PASSED** (`0.11s`, covering generated packaging artifacts, `sh -n` + TOML `[ui]` URL normalization on `jumpup-launch`, `desktop-file-validate`, `xmllint --noout`, and `systemd-analyze verify --recursive-errors=no --root=...`).
+- **Staged Install (`DESTDIR=... cmake --install ... --prefix /usr`):** Installed `jumpup`, `jumpup-launch`, `libjumpup_steer.so` (`INSTALL_RPATH` `$ORIGIN/../lib`), `jumpup-nethelper`, `jumpup-nethelper.{socket,service}`, `jumpup.service`, `org.jumpup.nethelper.policy`, `jumpup.desktop`, and `jumpup.svg`; `desktop-file-validate` and `xmllint --noout` exited `0`.
+- **Isolated `netns` Privilege Separation (`JUMPUP_BUILD_DIR=... bash tests/integration/test_nethelper_netns.sh`):** **PASSED** (verified 6-symbol `libjumpup_steer.so` hygiene, `NEEDED libjumpup_steer.so` + `RUNPATH` on `jumpup`, unprivileged `uid=65534` `CapEff=0000000000000000` `jumpup` without `LD_PRELOAD` connecting to `CAP_NET_ADMIN` `jumpup-nethelper`, programming `proto 208` `ip rule`s + `nftables` `table inet jumpup_antileak` with `wan2` drop, `wan0`/`wan1` `UP_HEALTHY`, live unprivileged `SteerMode::Bind` packet flow across **TCP peer**, **uTP peer**, **HTTP tracker**, **UDP tracker**, and **DHT** with SHA-256 verification and `wan2` `tx_packets_delta == 0`, automatic teardown on `SIGTERM`, immediate pipe-clean exit under `| cat`, and host namespace invariance).
+- **Full Post-Integration `ctest` Matrix (`Engine=ON`, Clang, `Engine=OFF`, ASan+UBSan):** Pending final Gate 1 run across all integrated Category 2 milestones.
+
 ### 2F.3 `RULES.md` §2.7 Header Hygiene, `nm -u`, & `ldd` Isolation
 
 - **Header Scan (`grep -rnE '#include\s*[<"](libtorrent|boost)/' include/jumpup src/`):**

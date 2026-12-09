@@ -352,3 +352,23 @@ JumpUp's primary production and benchmark target remains **Arch Linux**, while p
 | **Telemetry IPC & Signals** | `AF_UNIX`, POSIX signals | Windows `Named Pipes` (`\\.\pipe\...`), `SetConsoleCtrlHandler` | `AF_UNIX` (`< 104` bytes), POSIX signals |
 | **CI Engine Build Status** | `JUMPUP_ENABLE_ENGINE=ON` & `OFF` (GCC/Clang/ASan/netns) | `JUMPUP_ENABLE_ENGINE=OFF` (MSVC + MinGW-w64) | `JUMPUP_ENABLE_ENGINE=OFF` (AppleClang) |
 | **Runtime Verification** | Unit + Netns E2E Verified (`tests/e2e_full`) | **`NOT TESTED`** on Arch Linux host | **`NOT TESTED`** on Arch Linux host |
+
+---
+
+## 11. Category 2: Privilege Separation & Zero-Friction Launch
+
+To run consumer-ready on desktop Linux without running `libtorrent` or `UiServer` as `root` and without requiring manual `LD_PRELOAD` environment setup:
+
+1. **Privileged Helper (`jumpup-nethelper`):**
+   - `jumpup-nethelper` (`src/tools/jumpup_nethelper.cpp`) isolates all `CAP_NET_ADMIN` Linux networking operations (`RouteManager` netlink `ip rule` / `ip route`, `/proc/sys/net/ipv4/conf/*/rp_filter`, `libnftables` `table inet jumpup_antileak`, and `ip mptcp` endpoints/limits/fwmark rules) behind a single-active-writer NDJSON `AF_UNIX` / `--stdio` protocol (`jumpup_nethelper_proto`, `jumpup_nethelper_server`).
+   - Unprivileged `jumpup` communicates via `NethelperClient` (`jumpup_nethelper_client`, zero `libnftables`/`Boost`/`libtorrent` linkage, preserving the GPL-2.0 boundary).
+   - Startup connects to `/run/jumpup/nethelper.sock` (`systemd` socket activation via `jumpup-nethelper.socket`), or falls back to `pkexec <libexec>/jumpup/jumpup-nethelper --stdio` via `org.jumpup.nethelper.policy` (unless `--no-pkexec` / `JUMPUP_NO_PKEXEC` is set). If neither succeeds while unprivileged, `jumpup` exits cleanly with status `77` (`EX_NOPERM`, matched by `RestartPreventExitStatus=77` in `jumpup.service`). On helper EOF/disconnect, `jumpup-nethelper` automatically tears down active rules and `jumpup_antileak`.
+   - When `jumpup` starts directly with `CAP_NET_ADMIN` / `root` (and without `--nethelper-sock` / `JUMPUP_NETHELPER_SOCK`), it retains direct in-process `RouteManager` + `LinuxMptcpNetlinkOps` execution for full compatibility with `unshare -Urmn` E2E test harnesses.
+2. **Unprivileged Socket Steering (`SteerMode::Bind`) & No Manual `LD_PRELOAD`:**
+   - `jumpup` links `jumpup_steer` (`libjumpup_steer.so`) via `-Wl,--no-as-needed` with both `BUILD_RPATH` and `INSTALL_RPATH` (`$ORIGIN/<rel_libdir>`), activating `SteerPolicyBridge` symbol interposition automatically for all peer, tracker, and DHT sockets without `LD_PRELOAD`.
+   - When `SO_MARK` fails with `EPERM`/`EACCES` under unprivileged execution, `SteerPolicyBridge` operates in `SteerMode::Bind` (`allow_unpriv_fallback`), steering sockets via `SO_BINDTODEVICE` + source-IP `bind()` (rate-limiting fallback warnings to once per process unless `JUMPUP_STEER_LOG` is set). `LinuxProbeTransport` and `MptcpManager` similarly fall back to interface/source-IP binding on `SO_MARK` `EPERM`/`EACCES`, and `EngineOptions::allow_strict_unmarked` guards against unprivileged `strict_unmarked` drop-all clamps.
+3. **Desktop Entry, Launcher, & `systemd` Packaging (`packaging/`, `cmake/packaging.cmake`):**
+   - `packaging/desktop/jumpup.desktop.in`: application menu entry invoking `jumpup-launch` plus `OpenWebUI` desktop action (`xdg-open http://127.0.0.1:8080`).
+   - `packaging/bin/jumpup-launch.in`: POSIX `sh` launcher resolving `[ui]` `bind`/`port` from XDG `config.toml` (normalizing `0.0.0.0` -> `127.0.0.1` and `::` -> `[::1]`), starting `jumpup.service` (or background `jumpup --non-interactive`) if the UI is not yet responding, polling readiness, and opening the browser via `xdg-open`.
+   - `packaging/systemd/`: `jumpup.service.in` (`systemd --user`), `jumpup-nethelper.socket`, `jumpup-nethelper.service.in` (`CapabilityBoundingSet=CAP_NET_ADMIN`, `NoNewPrivileges=yes`, `--systemd`).
+   - `packaging/polkit/org.jumpup.nethelper.policy.in` and `packaging/icons/jumpup.svg`.

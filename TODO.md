@@ -156,3 +156,57 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
   - [x] Add global DL/UL speed limiters and global BitTorrent settings modal
 - [x] **Remove Mock / Simulated Preview Code (`MOCK.md` Priority 1)**
   - [x] Remove `jumpup_ui_preview` (`src/tools/jumpup_ui_preview.cpp` deleted, removed from `cmake/ui.cmake`) and `preview_mode` plumbing across `stats`, `ui`, and tests now that M3.4 `jumpup` daemon is integrated
+
+---
+
+### 9. Category 2: Zero-Friction Launch & Privilege Separation
+- [x] **Privileged Network Helper (`jumpup-nethelper`)**
+  - [x] `jumpup_nethelper_proto`, `jumpup_nethelper_client`, `jumpup_nethelper_server`, and `jumpup-nethelper` binary (`cmake/nethelper.cmake`, `src/nethelper/`, `src/tools/jumpup_nethelper.cpp`) isolating `RouteManager` (`ip rule`, `nftables` anti-leak, `sysctl`) and `ip mptcp` behind `AF_UNIX` / `--systemd` / `--stdio` IPC with automatic teardown on disconnect
+  - [x] Unprivileged `jumpup` helper discovery (`/run/jumpup/nethelper.sock`, `pkexec --stdio`, `--nethelper-sock`, `--no-pkexec`, exit code `77`), `SteerMode::Bind` fallback, `LinuxProbeTransport` & `MptcpManager` `SO_MARK` fallback, and `allow_strict_unmarked` guard
+- [x] **Eliminate Manual `LD_PRELOAD`**
+  - [x] Direct `-Wl,--no-as-needed` linkage of `libjumpup_steer.so` with `BUILD_RPATH` and `INSTALL_RPATH` (`$ORIGIN/<rel_libdir>`)
+  - [x] Rate-limited stderr fallback warning in `src/steer/shim.cpp` and `jumpup_no_preload_steer_tests`
+- [x] **Desktop, Launcher, Polkit, & `systemd` Packaging (`packaging/`, `cmake/packaging.cmake`)**
+  - [x] `packaging/bin/jumpup-launch.in` (POSIX `sh` launcher with XDG TOML `[ui]` URL resolution, `systemd --user` / background launch, and `xdg-open`)
+  - [x] `jumpup.desktop.in`, `jumpup.svg`, `org.jumpup.nethelper.policy.in`, `jumpup.service.in`, `jumpup-nethelper.socket`, `jumpup-nethelper.service.in`
+  - [x] `jumpup_packaging_tests` (`tests/unit/test_packaging.cpp`) and `tests/integration/test_nethelper_netns.sh`
+
+---
+
+### 10. Category 3: Security Hardening for End Users (Planned)
+- [ ] **Web UI Authentication & CSRF Protection (`src/ui/ui_server.cpp`)**
+  - [ ] Add token/password authentication for Web UI HTTP & WebSocket endpoints (mandatory whenever `ui.bind` is configured outside loopback `127.0.0.1` / `::1`)
+  - [ ] Add `Host`/`Origin` validation and CSRF token protection on mutating REST endpoints and WebSocket upgrades
+- [ ] **Crash Recovery & Routing Safety**
+  - [ ] Verify stale `nftables` (`table inet jumpup_antileak`) and `ip rule` cleanup on `jumpup-nethelper` startup/restart after unclean termination so user connectivity is never left broken
+
+---
+
+### 11. Category 4: Consumer UX & OS Integration Polish (Planned)
+- [ ] **In-UI First-Run Onboarding Wizard (`src/ui/assets/`)**
+  - [ ] Add Web UI first-run setup flow for download directory selection, detected WAN inspection, and metered/cellular link confirmation (preventing accidental mobile data usage)
+- [ ] **OS & Desktop Integration**
+  - [ ] Register `MimeType=x-scheme-handler/magnet;application/x-bittorrent;` in `jumpup.desktop` and support forwarding `magnet:` / `.torrent` arguments via `jumpup-launch` to the running daemon/UI
+  - [ ] Add desktop notifications for download completion, interface failover, and metered cap alerts (plus optional system tray indicator)
+- [ ] **Consumer Edge-Case Resilience**
+  - [ ] Add low-disk-space / disk-full alerts, clear zero-WAN offline banner, optional UPnP/NAT-PMP port mapping setting, and human-friendly UI error messages instead of raw `errno` strings
+
+---
+
+### 12. Category 5: Real-World Hardware & Cross-Platform Validation (Planned)
+- [ ] **Physical Multi-WAN Hardware Benchmarks (`docs/REAL_WORLD_TEST_PLAN.md`)**
+  - [ ] Execute and record `E1`–`E10` on live hardware (Ethernet + Wi-Fi + USB tether + remote MPTCP VPS for `E8`) — currently **`NOT TESTED`** (see Section 6)
+- [ ] **Alternative Network Stack Verification**
+  - [ ] Verify live host behavior under `systemd-networkd` and `mptcpd` — currently **`NOT TESTED`**
+- [ ] **Windows & macOS Release Scope Decision**
+  - [ ] Either execute live Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) builds/runtime tests + native installers (`.msi`/NSIS, `.dmg`) or explicitly scope v1.0 consumer release as Linux-only — currently **`NOT TESTED`** (see Section 7)
+
+---
+
+### 13. Category 6: Distro Packaging & Release Distribution (Planned — After Real-World Testing)
+- [ ] **Linux Native Packages** *(CMake `install()` rules are already in `cmake/packaging.cmake`)*
+  - [ ] Add Arch Linux `PKGBUILD` (with `systemd` preset/socket activation notes) and verify clean `makepkg` build/install
+  - [ ] Add Debian/Ubuntu `.deb` and Fedora `.rpm` packaging (via `CPack` or native packaging specs) with dependency declarations (`libtorrent-rasterbar`, `libmnl`, `libnftables`, `tomlplusplus`, `polkit`)
+  - [ ] Evaluate and package portable tarball / AppImage (documenting Polkit/`jumpup-nethelper` setup constraints)
+- [ ] **Automated Release Pipeline**
+  - [ ] Add GitHub Releases CI workflow on version tags (`v*`) to build packages, generate SHA-256 checksums, and publish release artifacts
