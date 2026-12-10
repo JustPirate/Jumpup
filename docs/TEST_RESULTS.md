@@ -1,12 +1,12 @@
 # JumpUp Test & Verification Results
 
 **Project:** JumpUp — Multi-WAN BitTorrent Client  
-**Last Updated:** 2026-12-08  
-**Target OS:** Arch Linux (`x86_64`, Kernel `7.3.6-arch1-1` observed on `2026-12-04`; initial baseline `7.2.11-arch1-1` on `2026-11-30`)  
-**Current Gate Status:** **Phases 0–4 + Section 8 Modular Web UI & Browser Verification VERIFIED (`ctest` `7/7` / `224` GTest cases across GCC, Clang, ASan+UBSan, `5/5` `Engine=OFF`, `65/65` `Makefile` GCC/Clang, `0` warnings; `2026-12-08` `sync_dashboard_assets.py --check`, `ctest` `7/7`, `jumpup_ui_tests` `10/10`, & `verify_dashboard_browser.mjs --run-spa-check` PASSED; `tests/integration/` `3/3`; `tests/e2e/` `164/164`; `tests/e2e_full/` `198/198` + `5/5` self-tests)**; Windows/macOS builds & runtime (**`NOT TESTED`**), `systemd-networkd` & `mptcpd` (**`NOT TESTED`**), absent diagnostic tools (`pidstat`/`tshark`/`iperf3`), and Physical Real-World Hardware Experiments (`E1`–`E10`) (**`NOT TESTED`**)
+**Last Updated:** 2026-12-11  
+**Target OS:** Arch Linux (`x86_64`, Kernel `7.3.6-arch1-1` observed on `2026-12-04` and `2026-12-10/11`; initial baseline `7.2.11-arch1-1` on `2026-11-30`) — **v1.0 consumer release scoped as Linux-only** (existing Windows/macOS PAL code in `src/platform/{windows,macos}/` remains untouched)  
+**Current Gate Status:** **Phases 0–4, Section 8 Modular Web UI, Categories 2–4 Consumer Hardening, & Partial Live Multi-WAN Hardware Validation VERIFIED** (`ctest` `7/7` / `224` GTest cases across GCC/Clang/ASan+UBSan on `2026-12-04`, `11/11` CTest suites + browser SPA + `test_nethelper_netns.sh` for Categories 2–4, `tests/integration/` `3/3`, `tests/e2e/` `164/164`, `tests/e2e_full/` `198/198` + `5/5` self-tests; **Step 3 live physical Wi-Fi + USB Tether validation `2026-12-10/11` PASSED for `E1_wifi`, `E1_usb`, `E3_wifi_usb`, `E5_E6_failover_recovery`, `Metered_cap_usb`, `E7_tcp_only`/`E7_utp_only`, `E9_multi_torrent`, & `E10_short_soak` ~5 min**); Wired Ethernet (`E2`, `E3` Ethernet+Wi-Fi, `E4` 3-WAN), `E8` (remote MPTCP VPS), full `>= 4 hours` `E10`, `systemd-networkd`, `mptcpd`, and live Windows/macOS builds & runtime remain **`NOT TESTED`**.
 
 > **Verification Scope & Evidence Integrity (`RULES.md` §1 & §3.10):**  
-> All host hardware, package, service, and network interface records below were directly measured on this host (`2026-11-30` baseline, re-verified on `2026-12-04` under kernel `7.3.6-arch1-1`). All Phase 0–4 unit, adapter, daemon (`jumpup`), `mptcp_mod`, `ui`/`stats` REST/WebSocket/IPC, routing, socket-steering, anti-leak firewall, discovery, health-monitoring, and bandwidth-metering checks—including `tests/integration/` (`3/3`), `tests/e2e/` (`164/164`), and `tests/e2e_full/` (`198/198`)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback/unit harnesses, which verify full software & kernel integration in CI but **are not substitutes for physical multi-ISP hardware benchmarks**. Live Windows/macOS compilation & runtime, physical multi-WAN interfaces (`enp63s0` `NO-CARRIER`, `wwan0`/`usb0` absent, single active `wlan0`), remote MPTCP VPS infrastructure (`E8`), inactive host services (`systemd-networkd`, `mptcpd`), and real-world experiments `E1`–`E10` remain explicitly **`NOT TESTED`**.
+> All host hardware, package, service, and network interface records below were directly measured on this host (`2026-11-30` baseline, re-verified `2026-12-04`, and updated `2026-12-10/11` under kernel `7.3.6-arch1-1`). Phase 0–4 unit, adapter, daemon (`jumpup`), `jumpup-nethelper`, `mptcp_mod`, `ui`/`stats`, routing, socket-steering, anti-leak firewall, discovery, health-monitoring, and bandwidth-metering CI/regression gates—including `tests/integration/`, `tests/e2e/` (`164/164`), and `tests/e2e_full/` (`198/198`)—were executed in **isolated Linux network namespaces (`unshare -Urn` + `veth`/`dummy` pairs)** or loopback/unit harnesses. On `2026-12-10/11` (Step 3), physical dual-WAN hardware experiments were executed on live `wlan0` (`mt7921e`) + smartphone USB tether `enp0s20f0u2` (`rndis_host`) against real Linux distribution BitTorrent swarms with SHA-256 checksum verification, `ss -tinmp`, `ip rule`, `nftables`, and `tcpdump` leak captures. Because `enp63s0` has `NO-CARRIER` (no Ethernet cable attached), `wwan0` is absent, and no remote MPTCP VPS is configured, `E2`, `E3` with Wired Ethernet (`wlan0 + enp63s0`), `E4`, `E8`, full `>= 4 hours` `E10`, inactive host services (`systemd-networkd`, `mptcpd`), and live Windows/macOS compilation & runtime remain explicitly **`NOT TESTED`**.
 
 ---
 
@@ -78,6 +78,25 @@ Observed initially on `2026-11-30T12:24:18Z` (`date -u +"%Y-%m-%dT%H:%M:%SZ"`), 
   - `iperf3`: `NOT FOUND`
   - `x86_64-w64-mingw32-g++`, `i686-w64-mingw32-g++`: `NOT FOUND`
   - `osxcross-clang`, `o64-clang++`: `NOT FOUND`
+
+### 1.4 Updated Host Baseline & Step 3 Bugfixes (`2026-12-10/11`)
+
+Observed during the Step 3 live hardware validation session (`2026-12-10T19:01:28Z`–`2026-12-10T19:32:08Z`, `2026-12-11` local IST):
+
+- **Kernel & Services:** Kernel `7.3.6-arch1-1`, `NetworkManager` `active`, `systemd-networkd` `inactive`, `mptcpd` `inactive`.
+- **Active Physical & Virtual Interfaces:**
+  - `wlan0` (`mt7921e`): `UP`, IPv4 `192.168.1.6/24` (gateway `192.168.1.1`), IPv6 link-local `fe80::422:e510:9b68:6ac1/64` only.
+  - `enp0s20f0u2` (`rndis_host`, smartphone USB tether): `UP` (`LOWER_UP`), IPv4 `10.172.20.252/24` during test session (gateway `10.172.20.33`; subsequent DHCP lease `10.172.20.83/24`), global IPv6 `2409:40f3:2:4a9b:3206:87fe:61e8:7f1c/64` (gateway `fe80::d003:37ff:fe4a:f57a`).
+  - `enp63s0` (`r8169`): `DOWN` (`<NO-CARRIER>` — no Ethernet cable connected).
+  - `wwan0`: absent from `/sys/class/net/`.
+  - Remote MPTCP VPS: none configured.
+- **Runtime Stack & Packages:** `jumpup` + `jumpup-nethelper`, `polkit 128-1`, `libtorrent-rasterbar 1:2.1.3-1`, `nftables 1:1.1.7-3`, `iproute2 7.3.0-1`, `tcpdump 4.99.7-2`.
+- **Consumer Bugs Discovered & Fixed During Step 3 (`git` commits on `main`):**
+  - `c3dee09` (`fix(net): scope consumer antileak drops and ignore unusable link-local WANs`) & `091bf16` (`test(net): add regression tests for consumer antileak scoping and unusable WAN addresses`):
+    1. Scoped `nftables` `jumpup_antileak` denied-interface drops in consumer non-`strict_unmarked` mode (`strict_unmarked = false`) to `meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff` (and optional `meta skuid` scoping in `strict_unmarked` mode), preventing JumpUp's antileak rule on disabled interfaces from dropping unrelated host/OS traffic.
+    2. Added `is_usable_wan_ipv4` / `is_usable_wan_ipv6` / `has_usable_wan_address` across `platform`, `net_discover`, `health_mon`, and `engine` so link-local-only interfaces (such as Docker `veth*`/`br-*` or `fe80::` without a routable WAN IP) are ignored rather than treated as active WANs.
+  - `8577243` (`fix(config): default health probe_targets to port 443 endpoints`) & `87ce2e4` (`test(config): verify default health probe_targets use port 443`):
+    - Updated default `HealthConfig::probe_targets` from `:80` to `{"1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"}` to avoid ISP/captive port-80 interference on real-world cellular/consumer links.
 
 ---
 
@@ -391,39 +410,158 @@ Executed on `2026-12-04` (`kernel 7.3.6-arch1-1`) against `build/`. Host namespa
 
 ## 4. Real-World Hardware Experiments (`docs/REAL_WORLD_TEST_PLAN.md` E1–E10)
 
-All canonical real-world experiments from `docs/REAL_WORLD_TEST_PLAN.md` §3 currently stand at **`NOT TESTED`**:
+Live physical hardware tests were executed on `2026-12-10T19:01:28Z`–`2026-12-10T19:32:08Z` (`2026-12-11` local IST) using `jumpup` + `jumpup-nethelper` on Arch Linux kernel `7.3.6-arch1-1` (`NetworkManager` active) with two active physical WANs: Wi-Fi `wlan0` (`mt7921e`, `192.168.1.6/24`) and smartphone USB tether `enp0s20f0u2` (`rndis_host`, `10.172.20.252/24` + IPv6 `2409:40f3:2:4a9b:3206:87fe:61e8:7f1c/64`). Session artifacts are recorded in `/tmp/jumpup-step3-session/` (`all_results_summary.json`, `run_*/result.json`, `run_*/daemon.stdout.log`, `*_snap.txt`, `*_post.txt`, `*_leak.txt`, `nethelper.log`).
 
-| ID | Experiment | Current Status | Exact Reason / Hardware Readiness |
+### 4.1 Summary Matrix (`E1`–`E10` + Live USB & Metered Runs)
+
+| ID | Experiment | Status | Key Measured Result / Hardware Gap |
 |---|---|---|---|
-| **E1** | **Single Connection Baseline (Wi-Fi)** | **`NOT TESTED`** | Host has active `wlan0` (`mt7921e`, IPv4+IPv6) and verified `jumpup` daemon, but real-world physical ISO swarm benchmark (`E1`) has not yet been executed on live ISP hardware. |
-| **E2** | **Single Connection Baseline (Ethernet)** | **`NOT TESTED`** | `enp63s0` (`r8169`) has `operstate=down` (`<NO-CARRIER>`, `carrier=0`, no Ethernet cable/link attached). |
-| **E3** | **Two-Interface Operation (Wi-Fi + Ethernet)** | **`NOT TESTED`** | Requires active `enp63s0` Ethernet link alongside `wlan0` (`enp63s0` currently `NO-CARRIER`). |
-| **E4** | **Three-Interface Operation (Wi-Fi + Ethernet + USB Tether)** | **`NOT TESTED`** | Requires active `enp63s0` (`NO-CARRIER`) and `usb0` (`usb0` absent from `/sys/class/net/`). |
-| **E5** | **Interface Failure (Mid-Download Disconnect)** | **`NOT TESTED`** | Requires >= 2 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent). |
-| **E6** | **Interface Recovery (Reconnect)** | **`NOT TESTED`** | Requires >= 2 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent). |
-| **E7** | **TCP vs. uTP Comparison** | **`NOT TESTED`** | Depends on E3 (two active physical WAN links: `enp63s0` `NO-CARRIER`). |
-| **E8** | **VPS Multipath Experiment (MPTCP)** | **`NOT TESTED`** | No remote MPTCP VPS configured or reachable (`/etc/jumpup` & `~/.config/jumpup` absent; no VPS/proxy env vars) and single active WAN (`wlan0` only). |
-| **E9** | **Multiple Simultaneous Torrents** | **`NOT TESTED`** | Requires 2–3 active physical WAN links (`enp63s0` `NO-CARRIER`, `usb0`/`wwan0` absent). |
-| **E10** | **Long-Duration Stability (>= 4 hours)** | **`NOT TESTED`** | Requires sustained multi-WAN physical links over >= 4 hours on real hardware. |
+| **E1** | **Single Connection Baseline (Wi-Fi — `E1_wifi`)** | **PASS** | `debian-13.8.0-amd64-netinst.iso`: `wlan0` avg **`37.394 Mbps`** (peak `44.535 Mbps`, `809.60 MiB` RX), `182.14s`, `0` hash fails; `0` JumpUp packets on disabled `enp0s20f0u2` |
+| **E1b** | **Single Connection Baseline (USB Tether — `E1_usb`)** | **PASS** | `debian-13.8.0-amd64-netinst.iso`: `enp0s20f0u2` avg **`39.065 Mbps`** (peak `73.822 Mbps`, `810.39 MiB` RX), `170.75s`, `0` hash fails; `0` JumpUp packets on disabled `wlan0` |
+| **E2** | **Single Connection Baseline (Ethernet)** | **`NOT TESTED`** | `enp63s0` (`r8169`) `NO-CARRIER` (`carrier=0`, no Ethernet cable attached) |
+| **E3** | **Two-Interface Operation (Wi-Fi + USB Tether — `E3_wifi_usb`)** | **PARTIAL PASS** | `wlan0` (`34.349 Mbps`, `842.42 MiB`) + `enp0s20f0u2` (`22.149 Mbps`, `543.73 MiB`) = **`56.498 Mbps`** agg avg (`90.712 Mbps` peak), `205.85s`, `0` hash fails; **E3 with Wired Ethernet (`wlan0 + enp63s0`) remains `NOT TESTED`** |
+| **E4** | **Three-Interface Operation (Wi-Fi + Ethernet + USB Tether)** | **`NOT TESTED`** | Requires active `enp63s0` (`NO-CARRIER`); `wwan0` absent |
+| **E5 + E6** | **Failover & Recovery (`E5_E6_failover_recovery`)** | **PASS** | `wlan0` disconnected at `t=12.11s` -> `health_mon` `DOWN` in **`1.22s`** (`t=13.33s`), USB continued without stall; `wlan0` reconnected at `t=30.62s` -> `WARMUP` & traffic resumed at `t=36.04s` (**`+5.42s`**), completed 100% verified in `165.06s` at **`69.429 Mbps`** agg avg (`110.128 Mbps` peak) |
+| **Metered** | **Metered Cap Enforcement (`Metered_cap_usb`)** | **PASS** | `enp0s20f0u2` `metered_cap_mb=50`: `metered_cap_reached` at `t=20.39s` (`55.25 MB` counted), USB sockets aborted, `peer_wan_counts` on `enp0s20f0u2` stayed `0` (`t=21..198.9s`), `wlan0` finished in `198.90s` (`39.544 Mbps` agg avg) |
+| **E7** | **TCP vs. uTP Comparison (`E7_tcp_only` vs `E7_utp_only`)** | **PASS** | On `debian-13.8.0-amd64-netinst.iso` (`wlan0` + `enp0s20f0u2`): TCP-only **`54.980 Mbps`** agg avg (`125.13s`, peak `63.634 Mbps`) vs. uTP-only **`30.703 Mbps`** agg avg (`250.43s`, peak `84.806 Mbps`) |
+| **E8** | **VPS Multipath Experiment (MPTCP)** | **`NOT TESTED`** | No remote MPTCP VPS configured (`/etc/jumpup` & `~/.config/jumpup` absent); kept as optional advanced feature |
+| **E9** | **Multiple Simultaneous Torrents (`E9_multi_torrent`)** | **PASS** | 3 concurrent ISOs completed 100% verified in `179.21s` at **`140.825 Mbps`** agg avg (**`220.990 Mbps`** peak; `wlan0` `37.316 Mbps` + `enp0s20f0u2` `103.509 Mbps`; `66` `wlan0` + `67` `enp0s20f0u2` sockets) |
+| **E10** | **Long-Duration Stability (`E10_short_soak` vs `>= 4 hours`)** | **PARTIAL / `NOT TESTED`** | `300.46s` (~5 min) live dual-WAN seeding soak **PASS** (RSS stable `26.80 -> 30.20 MiB`, clean teardown); **full `>= 4 hours` active E10 remains `NOT TESTED`** |
 
-### 4.1 Real-World Test Log Template (`docs/REAL_WORLD_TEST_PLAN.md` §4)
+### 4.2 Verified Official ISO Datasets & Checksums
 
-Every completed real-world experiment in Phase 5 will be appended below using this mandatory template:
+- **Checksum manifests:** `/home/pirate/Downloads/JumpUp-Test-ISOs/archlinux-sha256sums.txt` and `/home/pirate/Downloads/JumpUp-Test-ISOs/debian-SHA256SUMS`.
+- **Kept verified ISO paths on host:**
+  - `/home/pirate/Downloads/JumpUp-Test-ISOs/verified/archlinux-2026.12.01-x86_64.iso` (`1,333,084,160` bytes, infohash `183b68f910ff6d73eaac7e06d65042324b09c413`, SHA-256 `f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468`)
+  - `/home/pirate/Downloads/JumpUp-Test-ISOs/verified/debian-13.8.0-amd64-netinst.iso` (`794,820,608` bytes, infohash `e75a1a6b922815d64cfa9b8904208d3a85143495`, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`)
+- **Additional E9 verified ISO (verified inside `run_E9_multi_torrent/dl/`):**
+  - `debian-mac-13.8.0-amd64-netinst.iso` (`796,917,760` bytes, infohash `e65adb81c4598503c45376251b1d935757c3b21a`, SHA-256 `b573e209d707a82c19124a16832dd839d478160ce5fdfe0ca0fe1986ea154c03`)
 
-```markdown
-### Experiment E<N>: <Title> — <PASS | FAIL | NOT TESTED>
-- **Date & Time (ISO 8601):** YYYY-MM-DDTHH:MM:SSZ
-- **Hardware, Kernel, & Service State:** Host, CPU, RAM, `uname -r`, `libtorrent-rasterbar` / `iproute2` / `nftables` versions, `NetworkManager` / `systemd-networkd` state
-- **Torrent Name & Verified Infohash / SHA-256:** Official distro ISO `.torrent`, infohash, upstream checksum file & verification command
+---
+
+### 4.3 Detailed Recorded Experiment Logs
+
+#### Experiment E1: Single Connection Baseline (Wi-Fi — `E1_wifi`) — PASS
+- **Date & Time (ISO 8601):** `2026-12-10T19:01:28Z` – `2026-12-10T19:04:34Z`
+- **Hardware, Kernel, & Service State:** Acer `Sportage_RTH`, i5-13420H, 15 GiB RAM, Kernel `7.3.6-arch1-1`, `NetworkManager` active, `jumpup` + `jumpup-nethelper` (`polkit 128-1`, `libtorrent-rasterbar 1:2.1.3-1`, `nftables 1:1.1.7-3`, `iproute2 7.3.0-1`, `tcpdump 4.99.7-2`). Active WAN: `wlan0` (`mt7921e`, `192.168.1.6/24`). Disabled WAN: `enp0s20f0u2` (`DISABLED_BY_USER`).
+- **Torrent Name & Verified Infohash / SHA-256:** `debian-13.8.0-amd64-netinst.iso` (infohash `e75a1a6b922815d64cfa9b8904208d3a85143495`, `794,820,608` bytes, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`, saved at `/home/pirate/Downloads/JumpUp-Test-ISOs/verified/debian-13.8.0-amd64-netinst.iso`).
 - **Raw Metric Table:**
-  - Per-interface `rx_bytes` / `tx_bytes` avg & peak (Mbps / MiB/s)
-  - Aggregate DL / UL (Mbps / MiB/s)
-  - `health_mon` RTT (ms) & packet loss (%)
-  - CPU (%) & RSS (MiB) — note: `pidstat` is currently absent; use `/proc/<pid>/stat` + `/proc/<pid>/status` (`VmRSS`) or `ps` if `sysstat` is not installed
-  - Wall-clock completion time & verified downloaded bytes
-- **`tcpdump` / `ss` Leak-Check Summary:** `ss -tinmp`, `ip rule show`, `tcpdump -ni <disabled_iface> -c 100`
-- **Honest Notes:** Failures, anomalies, swarm/ISP limits, or `NOT TESTED` hardware gaps
-```
+  - `wlan0`: avg DL **`37.394 Mbps`**, peak DL **`44.535 Mbps`**, avg UL `0.682 Mbps`, `809.60 MiB` RX / `14.79 MiB` TX.
+  - `enp0s20f0u2` (`DISABLED_BY_USER`): `torrent_rx_bytes = 0`, `torrent_tx_bytes = 0`; total OS interface counters `27.09 MiB` RX / `2.12 MiB` TX (`1.226 Mbps` avg / `62.020 Mbps` peak background OS traffic).
+  - `health_mon`: `wlan0` RTT `25.2–907.9 ms` (avg `386.0 ms`), `0.0%` loss.
+  - CPU & RSS (`/proc` sampling): avg CPU `11.37%` (peak `17.86%`), RSS `26.12 -> 53.84 MiB` (avg `50.91`, peak `53.84 MiB`).
+  - Completion & Integrity: `182.14s`, `794,820,608 / 794,820,608` bytes verified, `0` hash fails.
+- **`tcpdump` / `ss` Leak-Check Summary:** `E1_wifi_snap.txt` confirms `ip rule` table `1003` (`fwmark 0x1003` / `192.168.1.6`), `nftables jumpup_antileak` dropping JumpUp-marked traffic on `enp0s20f0u2`, and **`0` JumpUp sockets** on `enp0s20f0u2`. `tcpdump -ni enp0s20f0u2 -c 100` (`E1_wifi_leak.txt`) captured `100` host/OS IPv6 port-443 background packets (`27.09 MiB` OS traffic on `enp0s20f0u2`) and **`0` JumpUp BitTorrent packets**. Post-run `E1_wifi_post.txt` confirmed clean `proto 208` and `jumpup_antileak` teardown.
+- **Honest Notes:** `enp0s20f0u2` carried non-JumpUp OS IPv6 port-443 traffic (`27.09 MiB`) from existing user applications while `jumpup` stayed strictly confined to `wlan0`; this also reflects the `c3dee09` antileak scoping fix allowing host OS traffic to continue normally on disabled interfaces.
+
+#### Experiment E1b: Single Connection Baseline (USB Tether — `E1_usb`) — PASS
+- **Date & Time (ISO 8601):** `2026-12-10T19:04:35Z` – `2026-12-10T19:07:32Z`
+- **Hardware, Kernel, & Service State:** Same host & kernel (`7.3.6-arch1-1`, `NetworkManager` active). Active WAN: `enp0s20f0u2` (`rndis_host`, `10.172.20.252/24` + IPv6 `2409:40f3:2:4a9b:3206:87fe:61e8:7f1c/64`). Disabled WAN: `wlan0` (`DISABLED_BY_USER`).
+- **Torrent Name & Verified Infohash / SHA-256:** `debian-13.8.0-amd64-netinst.iso` (`794,820,608` bytes, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`).
+- **Raw Metric Table:**
+  - `enp0s20f0u2`: avg DL **`39.065 Mbps`**, peak DL **`73.822 Mbps`**, avg UL `1.366 Mbps`, `810.39 MiB` RX / `28.31 MiB` TX.
+  - `wlan0` (`DISABLED_BY_USER`): `torrent_rx_bytes = 0`, `0.00 MiB` RX / `0.01 MiB` TX (`0.000 Mbps` avg DL).
+  - `health_mon`: `enp0s20f0u2` RTT `34.8–1146.5 ms` (avg `496.8 ms`), `0.0%` loss.
+  - CPU & RSS: avg CPU `16.04%` (peak `30.77%`), RSS `26.77 -> 47.43 MiB` (avg `45.74`, peak `48.30 MiB`).
+  - Completion & Integrity: `170.75s`, `794,820,608 / 794,820,608` bytes verified, `0` hash fails.
+- **`tcpdump` / `ss` Leak-Check Summary:** `E1_usb_snap.txt` showed `49` JumpUp sockets on `enp0s20f0u2` and **`0` JumpUp sockets** on `wlan0`. `tcpdump -ni wlan0` (`E1_usb_leak.txt`) captured only `5` LAN broadcast/IGMP/ARP packets (`0` JumpUp packets). Post-run `E1_usb_post.txt` confirmed clean teardown.
+
+#### Experiment E3: Two-Interface Operation (Wi-Fi + USB Tether — `E3_wifi_usb`) — PARTIAL PASS (Wired Ethernet E3 `NOT TESTED`)
+- **Date & Time (ISO 8601):** `2026-12-10T19:07:33Z` – `2026-12-10T19:11:04Z`
+- **Hardware, Kernel, & Service State:** Same host & kernel (`7.3.6-arch1-1`, `NetworkManager` active). Active WANs: `wlan0` (`192.168.1.6/24`) + `enp0s20f0u2` (`10.172.20.252/24` + IPv6).
+- **Torrents & Verified Infohash / SHA-256:**
+  - `archlinux-2026.12.01-x86_64.iso` (`1,333,084,160` bytes, SHA-256 `f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468`)
+  - `debian-13.8.0-amd64-netinst.iso` (`794,820,608` bytes, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`)
+- **Raw Metric Table:**
+  - `wlan0`: avg DL **`34.349 Mbps`**, peak DL `44.168 Mbps`, avg UL `0.783 Mbps`, `842.42 MiB` RX / `19.21 MiB` TX.
+  - `enp0s20f0u2`: avg DL **`22.149 Mbps`**, peak DL `56.160 Mbps`, avg UL `1.084 Mbps`, `543.73 MiB` RX / `26.61 MiB` TX.
+  - Aggregate DL / UL: avg DL **`56.498 Mbps`**, peak DL **`90.712 Mbps`** (exceeds both single-WAN baselines `37.394 Mbps` and `39.065 Mbps`).
+  - `health_mon`: `wlan0` RTT `25.1–779.4 ms` (avg `254.1 ms`, `0.0%` loss); `enp0s20f0u2` RTT `44.8–816.1 ms` (avg `242.0 ms`, `0.0%` loss).
+  - CPU & RSS: avg CPU `21.35%` (peak `33.68%`), RSS `27.05 -> 58.09 MiB` (avg `53.82`, peak `58.09 MiB`).
+  - Completion & Integrity: `205.85s`, both ISOs 100% SHA-256 verified, `0` hash fails.
+- **`tcpdump` / `ss` Leak-Check Summary:** `E3_wifi_usb_snap.txt` verified `ip rule` tables `1003` & `1839` (`proto 208`), `nftables jumpup_antileak` `allowed_marks = { 0x00001003 . "wlan0", 0x00001347 . "enp0s20f0u2" }`, and active JumpUp sockets across **both** interfaces (`39` `wlan0` + `11` `enp0s20f0u2` sockets in snapshot). `E3_wifi_usb_post.txt` verified zero leftover `proto 208` rules and removal of `table inet jumpup_antileak`.
+- **Honest Notes:** `E3` was validated over Wi-Fi + USB Tether (`wlan0` + `enp0s20f0u2`); `E3` with Wired Ethernet (`wlan0` + `enp63s0`) remains **`NOT TESTED`** (`enp63s0` `NO-CARRIER`).
+
+#### Experiments E5 + E6: Interface Failure & Recovery (`E5_E6_failover_recovery`) — PASS
+- **Date & Time (ISO 8601):** `2026-12-10T19:11:07Z` – `2026-12-10T19:13:56Z`
+- **Hardware, Kernel, & Service State:** Same host & kernel (`7.3.6-arch1-1`, `NetworkManager` active). Active WANs: `wlan0` + `enp0s20f0u2`.
+- **Torrent Name & Verified Infohash / SHA-256:** `archlinux-2026.12.01-x86_64.iso` (`1,333,084,160` bytes, SHA-256 `f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468`).
+- **Event Timeline (`daemon.stdout.log` & `result.json`):**
+  - `t=12.11s`: `wlan0` disconnected (`nmcli device disconnect wlan0`).
+  - `t=13.33s` (**`+1.22s`**): `health_mon` marked `wlan0` `DOWN` (`link_unavailable`); `recovery_mgr` (`wan_failover`) immediately aborted `wlan0` sockets while `enp0s20f0u2` continued downloading uninterrupted (`50` peers at `t=13.33s`, `22.24–54.47 Mbps`, zero stall).
+  - `t=30.62s`: `wlan0` reconnected via `NetworkManager`.
+  - `t=36.04s` (**`+5.42s`** from reconnect): `health_mon` & `recovery_mgr` transitioned `wlan0` to `WARMUP` and resumed traffic (`0.334 Mbps` at `t=36.04s`, `5.01 Mbps` at `t=37.04s`, `24.53 Mbps` at `t=38.05s`, `38.12 Mbps` at `t=39.06s`), then `UP_HEALTHY`.
+- **Raw Metric Table:**
+  - `wlan0`: avg DL `31.824 Mbps` (peak `44.281 Mbps`), avg UL `0.653 Mbps`, `619.52 MiB` RX / `12.71 MiB` TX.
+  - `enp0s20f0u2`: avg DL `37.604 Mbps` (peak `69.222 Mbps`), avg UL `1.791 Mbps`, `740.25 MiB` RX / `35.28 MiB` TX.
+  - Aggregate DL: avg **`69.429 Mbps`**, peak **`110.128 Mbps`**.
+  - `health_mon`: `wlan0` RTT `36.0–580.0 ms` (avg `152.3 ms`, `0.0%` loss); `enp0s20f0u2` RTT `46.5–399.6 ms` (avg `175.2 ms`, `0.0%` loss).
+  - CPU & RSS: avg CPU `22.83%` (peak `32.79%`), RSS `26.29 -> 50.31 MiB` (avg `47.03`, peak `50.31 MiB`).
+  - Completion & Integrity: `165.06s`, 100% SHA-256 verified, `0` hash fails; clean post-run teardown (`E5_E6_failover_recovery_post.txt`).
+- **Honest Notes:** Tested mid-download disconnect/reconnect on `wlan0` while `enp0s20f0u2` stayed up; physical Ethernet (`enp63s0`) cable unplug/replug remains **`NOT TESTED`**.
+
+#### Additional Live Validation: Metered Cap Enforcement (`Metered_cap_usb`) — PASS
+- **Date & Time (ISO 8601):** `2026-12-10T19:13:57Z` – `2026-12-10T19:17:20Z`
+- **Configuration:** `wlan0` unmetered + `enp0s20f0u2` configured `metered=true, metered_cap_mb=50` (`52,428,800` bytes).
+- **Torrent Name & Verified Infohash / SHA-256:** `debian-13.8.0-amd64-netinst.iso` (`794,820,608` bytes, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`).
+- **Raw Metric Table & Cap Enforcement Timeline:**
+  - `t=20.39s`: `bw_meter` emitted `metered_cap_reached` (`55,247,604` bytes = `55.25 MB` counted); `recovery_mgr` (`metered_cap_failover`) aborted active `enp0s20f0u2` sockets (`t=19:14:20.629Z`).
+  - `t=21.00s..198.90s` (`177` samples): `peer_wan_counts["enp0s20f0u2"]` remained **`0`** for the entire remainder of the run while `wlan0` completed the download.
+  - `wlan0`: avg DL `36.569 Mbps` (peak `44.458 Mbps`), avg UL `1.132 Mbps`, `866.37 MiB` RX / `26.81 MiB` TX.
+  - `enp0s20f0u2`: avg DL `2.975 Mbps` (peak `52.940 Mbps`), avg UL `0.279 Mbps`, `70.70 MiB` RX / `6.62 MiB` TX.
+  - Aggregate DL: avg `39.544 Mbps`, peak `80.788 Mbps`; CPU avg `13.73%` (peak `26.77%`), RSS `26.27 -> 48.28 MiB` (avg `46.16`, peak `48.28`).
+  - Completion & Integrity: `198.90s`, 100% SHA-256 verified, `0` hash fails; clean post-run teardown (`Metered_cap_usb_post.txt`).
+- **Honest Notes:** `enp0s20f0u2` interface `rx_bytes` showed `70.7 MiB` total (`81,266,396` `metered_bytes_used` at end of run) due to non-JumpUp background/in-flight traffic, while JumpUp assigned `0` peers to `enp0s20f0u2` immediately after the cap triggered at `t=20.39s`.
+
+#### Experiment E7: TCP vs. uTP Comparison (`E7_tcp_only` vs. `E7_utp_only`) — PASS
+- **Date & Time (ISO 8601):** `E7_tcp_only`: `2026-12-10T19:17:21Z`–`19:19:30Z`; `E7_utp_only`: `2026-12-10T19:19:31Z`–`19:23:52Z`.
+- **Torrent & Interfaces:** `debian-13.8.0-amd64-netinst.iso` (`794,820,608` bytes, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`) over `wlan0` + `enp0s20f0u2`.
+- **Comparison Table:**
+
+| Mode | Completion | Agg Avg DL | Agg Peak DL | `wlan0` Avg / Peak (RX) | `enp0s20f0u2` Avg / Peak (RX) | `health_mon` Avg RTT (`wlan0` / `usb`) | CPU Avg / Peak | RSS End / Peak | Hash Fails |
+|---|---|---|---|---|---|---|---|---|---|
+| **TCP-only (`E7_tcp_only`)** | **`125.13s`** | **`54.980 Mbps`** | `63.634 Mbps` | `38.165` / `44.382 Mbps` (`569.28 MiB`) | `16.815` / `22.248 Mbps` (`250.79 MiB`) | `389.1 ms` / `695.4 ms` (`0.0%` loss) | `17.22%` / `24.85%` | `47.35` / `48.43 MiB` | `0` |
+| **uTP-only (`E7_utp_only`)** | **`250.43s`** | **`30.703 Mbps`** | **`84.806 Mbps`** | `8.623` / `26.943 Mbps` (`257.47 MiB`) | `22.080` / `81.205 Mbps` (`659.12 MiB`) | `42.6 ms` / `136.3 ms` (`0.0%` loss) | `21.02%` / `38.59%` | `63.15` / `63.15 MiB` | `0` |
+
+- **Honest Notes:** uTP (`LEDBAT`) yielded noticeably lower `health_mon` probe RTT (`42.6 ms` / `136.3 ms` vs. `389.1 ms` / `695.4 ms` under TCP congestion) and reached a higher brief peak (`84.806 Mbps` on USB), while TCP-only completed ~2x faster (`125.13s` vs. `250.43s`) on this swarm/Wi-Fi link because uTP backed off aggressively on `wlan0` (`8.623 Mbps` avg). Both runs had clean post-run teardown (`E7_*_post.txt`).
+
+#### Experiment E9: Multiple Simultaneous Torrents (`E9_multi_torrent`) — PASS
+- **Date & Time (ISO 8601):** `2026-12-10T19:23:53Z` – `2026-12-10T19:27:01Z`
+- **Active WANs:** `wlan0` + `enp0s20f0u2`.
+- **Torrents (3 Concurrent Official ISOs, all 100% SHA-256 verified):**
+  1. `archlinux-2026.12.01-x86_64.iso` (`1,333,084,160` bytes, SHA-256 `f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468`)
+  2. `debian-13.8.0-amd64-netinst.iso` (`794,820,608` bytes, SHA-256 `3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e`)
+  3. `debian-mac-13.8.0-amd64-netinst.iso` (`796,917,760` bytes, SHA-256 `b573e209d707a82c19124a16832dd839d478160ce5fdfe0ca0fe1986ea154c03`)
+- **Raw Metric Table:**
+  - `wlan0`: avg DL **`37.316 Mbps`**, peak DL `45.173 Mbps`, avg UL `0.830 Mbps`, `797.09 MiB` RX / `17.73 MiB` TX.
+  - `enp0s20f0u2`: avg DL **`103.509 Mbps`**, peak DL `178.707 Mbps`, avg UL `4.024 Mbps`, `2210.14 MiB` RX / `85.94 MiB` TX.
+  - Aggregate DL: avg **`140.825 Mbps`**, peak **`220.990 Mbps`**.
+  - `health_mon`: `wlan0` RTT `26.6–645.5 ms` (avg `268.2 ms`, `0.0%` loss); `enp0s20f0u2` RTT `41.0–966.2 ms` (avg `514.6 ms`, max loss `51.0%` during peak saturation).
+  - CPU & RSS: avg CPU `41.90%` (peak `58.51%`), RSS `30.63 -> 99.10 MiB` (avg `84.13`, peak `103.73 MiB`).
+  - Completion & Integrity: `179.21s`, all 3 ISOs 100% SHA-256 verified, `0` hash fails.
+- **`tcpdump` / `ss` Summary:** `E9_multi_torrent_snap.txt` captured **`66` `wlan0`** + **`67` `enp0s20f0u2`** JumpUp sockets active concurrently under `ip rule` tables `1003`/`1839` and `nftables jumpup_antileak`. Clean post-run teardown (`E9_multi_torrent_post.txt`).
+
+#### Experiment E10: Short Live Dual-WAN Soak (`E10_short_soak`) — PARTIAL PASS (Full `>= 4h` E10 `NOT TESTED`)
+- **Date & Time (ISO 8601):** `2026-12-10T19:27:04Z` – `2026-12-10T19:32:08Z` (`300.46s` / ~5 minutes)
+- **Workload:** Sustained dual-WAN seeding soak on the 2 kept verified ISOs (`archlinux-2026.12.01-x86_64.iso` and `debian-13.8.0-amd64-netinst.iso`) under `/home/pirate/Downloads/JumpUp-Test-ISOs/verified/` (`completed_at_sec = 2.07s` local file hash recheck, then continuous multi-WAN seeding across `wlan0` and `enp0s20f0u2`).
+- **Raw Metric Table:**
+  - RSS Memory: `start 26.80 MiB -> end 30.20 MiB` (avg `30.07 MiB`, peak `30.20 MiB` — stable, zero growth leak).
+  - CPU: avg `4.13%` (initial local file verification peak `136.97%`).
+  - Traffic & Peers: `wlan0` `1.12 MiB` RX / `2.20 MiB` TX (`0.031 Mbps` avg DL / `0.062 Mbps` avg UL); `enp0s20f0u2` `31.63 MiB` RX / `4.43 MiB` TX (`0.883 Mbps` avg DL / `0.124 Mbps` avg UL); `E10_short_soak_snap.txt` verified `53` `wlan0` + `52` `enp0s20f0u2` JumpUp sockets; final seeding peers `archlinux`: `10` USB / `3` Wi-Fi, `debian`: `14` USB / `4` Wi-Fi; `0` hash fails.
+  - `health_mon`: `wlan0` RTT `25.0–39.6 ms` (avg `29.4 ms`, `0.0%` loss); `enp0s20f0u2` RTT `31.8–71.9 ms` (avg `42.4 ms`, `0.0%` loss).
+  - Post-Run Teardown (`E10_short_soak_post.txt`): zero `proto 208` `ip rule`s, `table inet jumpup_antileak` cleanly removed.
+- **Honest Notes:** This `300.46s` (~5 min) run verified stability during sustained dual-WAN operation, but **full `>= 4 hours` active E10 remains `NOT TESTED`**.
+
+---
+
+### 4.4 Tomorrow Hardware Checklist (Remaining `NOT TESTED` Real-World Runs)
+
+- [ ] **Connect Wired Ethernet cable to `enp63s0` (`r8169`)** and verify `carrier=1` + DHCP lease:
+  - [ ] Run **`E2`** (Wired Ethernet single-WAN baseline on `enp63s0`) + `tcpdump` leak check on `wlan0`/`enp0s20f0u2`.
+  - [ ] Run **`E3` (Ethernet + Wi-Fi)** (`enp63s0` + `wlan0`) to complete the canonical wired+wireless E3 pair.
+  - [ ] Run **`E4`** (3-WAN simultaneous: `enp63s0` + `wlan0` + `enp0s20f0u2` USB tether).
+- [ ] **Optional `>= 4 hours` `E10` soak:** Run sustained multi-WAN download/seeding for `>= 4 hours` and record RSS, CPU, socket state, and clean teardown.
+- [ ] **Optional `E8` (Remote MPTCP VPS):** If a remote MPTCP-capable Linux VPS is provisioned, run `E8` and compare against direct `E3`.
 
 ---
 
@@ -431,11 +569,11 @@ Every completed real-world experiment in Phase 5 will be appended below using th
 
 | Capability / Target | Status | Reason / Constraint |
 |---|---|---|
-| Physical Ethernet (`enp63s0`, `r8169`) | **`NOT TESTED`** | `operstate=down`, `carrier=0` (`<NO-CARRIER>`), no IP addresses |
-| Cellular Modem (`wwan0`) & CGNAT Handover | **`NOT TESTED`** | `/sys/class/net/wwan0` absent; no 4G/5G modem or SIM attached |
-| Smartphone USB Tethering (`usb0`) | **`NOT TESTED`** | `/sys/class/net/usb0` absent; no tethered device attached |
-| Remote MPTCP VPS Tunnel (`E8`) | **`NOT TESTED`** | No VPS host/credentials configured (`/etc/jumpup`, `~/.config/jumpup` absent; no proxy/VPS env vars) |
+| Physical Ethernet (`enp63s0`, `r8169`) — `E2`, `E3` (Ethernet), `E4` | **`NOT TESTED`** | `operstate=down`, `carrier=0` (`<NO-CARRIER>`), no Ethernet cable connected |
+| Cellular Modem (`wwan0`) & CGNAT Handover | **`NOT TESTED`** | `/sys/class/net/wwan0` absent; no internal/USB cellular modem hardware attached (smartphone USB tether `enp0s20f0u2` tested instead) |
+| Remote MPTCP VPS Tunnel (`E8`) | **`NOT TESTED`** | No VPS host/credentials configured (`/etc/jumpup`, `~/.config/jumpup` absent; no proxy/VPS env vars); kept as optional advanced feature |
+| Full `>= 4 hours` Stability Soak (`E10`) | **`NOT TESTED`** | `300.46s` (~5 min) live soak passed (`E10_short_soak`); full `>= 4 hours` active run pending |
 | Live `systemd-networkd` Host Behavior | **`NOT TESTED`** | `systemd-networkd` is `inactive` (`disabled`); host uses `NetworkManager` (`active`, `enabled`) |
 | `mptcpd` Userspace Path Manager | **`NOT TESTED`** | `mptcpd` is `inactive` (`not-found`); kernel `path_manager=kernel` active |
-| Optional Measurement Tools (`pidstat`, `tshark`, `iperf3`) | **`NOT FOUND`** | Not installed on host (`pidstat` absence affects §2 resource profiling unless `/proc` or `ps` is used or `sysstat` is installed) |
-| Windows & macOS Compilation / Runtime | **`NOT TESTED`** | `x86_64-w64-mingw32-g++`, `i686-w64-mingw32-g++`, `osxcross-clang`, `o64-clang++` not installed; `clang-cl` lacks Windows SDK/MSVC sysroot; no Windows/macOS runners on host |
+| Optional Measurement Tools (`pidstat`, `tshark`, `iperf3`) | **`NOT FOUND`** | Not installed on host (CPU/RSS measured directly via `/proc/<pid>/stat` and `/proc/<pid>/status`) |
+| Windows & macOS Compilation / Runtime | **`NOT TESTED`** | `x86_64-w64-mingw32-g++`, `i686-w64-mingw32-g++`, `osxcross-clang`, `o64-clang++` not installed; `clang-cl` lacks Windows SDK/MSVC sysroot; no Windows/macOS runners on host. **v1.0 consumer release is explicitly scoped as Linux-only** (existing `src/platform/{windows,macos}/` PAL code remains untouched). |

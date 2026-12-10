@@ -16,7 +16,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
 | **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI, Daemon | **FINISHED** | 100% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **FINISHED** | 100% |
-| **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS (E2E Done; Hardware E1–E10 NOT TESTED)** | E2E 198/198; E1–E10 NOT TESTED |
+| **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS (Wi-Fi + USB Live Hardware Validated; Ethernet/3-WAN/VPS/>=4h Soak `NOT TESTED`)** | E1 (`E1_wifi`/`E1_usb`), E3 (Wi-Fi+USB), E5/E6, Metered, E7, E9, 5-min E10 PASS; E2, E4, E8, >=4h E10 `NOT TESTED` |
 
 ---
 
@@ -118,30 +118,32 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 6. Phase 5: Real-World Testing & Benchmarking (E2E Done; Hardware E1–E10 NOT TESTED)
-- [ ] **Real-World Test Suite (`docs/REAL_WORLD_TEST_PLAN.md`)** *(Physical multi-WAN hardware absent on test host: `enp63s0` `NO-CARRIER`, `wwan0`/`usb0` absent, single active `wlan0`, no remote MPTCP VPS — all E1–E10 **`NOT TESTED`**)*
-  - [ ] Experiment 1: Dual-WAN Bandwidth Aggregation (High-Seeder Swarm) — **`NOT TESTED`**
-  - [ ] Experiment 2: Cellular + Fiber Heterogeneous RTT Swarm — **`NOT TESTED`**
-  - [ ] Experiment 3: Sudden Interface Failure (Failover) — **`NOT TESTED`**
-  - [ ] Experiment 4: Interface Recovery (Warmup and Re-balancing) — **`NOT TESTED`**
-  - [ ] Experiment 5: Metered Interface Data Cap Enforcement — **`NOT TESTED`**
-  - [ ] Experiment 6: Single-Seeder Swarm (Direct vs. MPTCP VPS) — **`NOT TESTED`**
-  - [ ] Experiment 7: uTP / LEDBAT Congestion Control on Cellular Link — **`NOT TESTED`**
-  - [ ] Experiment 8: Leak Prevention and Kill Switch Verification (`tcpdump`/`nftables`) — **`NOT TESTED`**
-  - [ ] Experiment 9: Endgame Mode Slow-Worker Mitigation — **`NOT TESTED`**
-  - [ ] Experiment 10: Long-Duration 24-Hour Stability & Resource Consumption — **`NOT TESTED`**
-  *(Note: Automated netns E2E suites `tests/e2e/` `164/164` and `tests/e2e_full/` `198/198` are verified; physical hardware experiments E1–E10 remain `NOT TESTED`.)*
+### 6. Phase 5: Real-World Testing & Benchmarking (Wi-Fi + USB Live Validated; Ethernet/3-WAN/VPS/>=4h Soak `NOT TESTED`)
+- [ ] **Real-World Test Suite (`docs/REAL_WORLD_TEST_PLAN.md` & `docs/TEST_RESULTS.md` §4)** *(Live hardware run executed `2026-12-10/11` on Arch Linux `7.3.6-arch1-1` with `wlan0` `mt7921e` + smartphone USB tether `enp0s20f0u2` `rndis_host`; `enp63s0` `NO-CARRIER`, `wwan0` absent, no remote MPTCP VPS)*
+  - [x] **E1 / E1b:** Single-WAN baselines (`E1_wifi` `37.394 Mbps` avg, `0` JumpUp packets on disabled USB; `E1_usb` `39.065 Mbps` avg, `0` JumpUp packets on disabled Wi-Fi) — **PASS**
+  - [ ] **E2:** Single-WAN Wired Ethernet baseline (`enp63s0`) — **`NOT TESTED`** (`enp63s0` `NO-CARRIER`)
+  - [ ] **E3:** Two-Interface Operation — **PARTIAL PASS** (`E3_wifi_usb` `wlan0` + `enp0s20f0u2`: **`56.498 Mbps`** agg avg / `90.712 Mbps` peak, active sockets across both WANs **PASS**; `E3` with Wired Ethernet `wlan0` + `enp63s0` **`NOT TESTED`**)
+  - [ ] **E4:** Three-Interface Operation (Wi-Fi + Ethernet + USB Tether) — **`NOT TESTED`** (`enp63s0` `NO-CARRIER`, `wwan0` absent)
+  - [x] **E5 + E6:** Mid-Download Interface Failure & Recovery (`E5_E6_failover_recovery`: `wlan0` disconnect -> `DOWN` in `1.22s`, USB continuous download without stall; reconnect -> `WARMUP` & traffic resumed in `+5.42s`, `69.429 Mbps` agg avg) — **PASS** *(Ethernet unplug/replug **`NOT TESTED`**)*
+  - [x] **Metered Cap Enforcement:** `Metered_cap_usb` (`50 MB` cap on `enp0s20f0u2` triggered at `t=20.39s` / `55.25 MB`, USB sockets aborted, `0` JumpUp USB peers for remainder `t=21..198.9s`) — **PASS**
+  - [x] **E7:** TCP vs. uTP Comparison over dual-WAN (`E7_tcp_only` `54.980 Mbps` agg avg / `125.13s` vs. `E7_utp_only` `30.703 Mbps` agg avg / `250.43s`) — **PASS**
+  - [ ] **E8:** Remote MPTCP VPS Tunnel (kept as optional advanced feature) — **`NOT TESTED`** (no VPS configured)
+  - [x] **E9:** Multiple Simultaneous Torrents (3 official Linux ISOs concurrently over `wlan0` + `enp0s20f0u2`: `140.825 Mbps` agg avg, `220.990 Mbps` peak, `66` + `67` sockets) — **PASS**
+  - [ ] **E10:** Long-Duration Stability — **PARTIAL / `NOT TESTED`** (`E10_short_soak` `300.46s` ~5-min live dual-WAN seeding soak **PASS**, RSS stable `26.80 -> 30.20 MiB`, clean teardown; **full `>= 4 hours` active E10 remains `NOT TESTED`**)
+- [x] **Step 3 Live Hardware Bugfixes & Regression Tests (`c3dee09`, `091bf16`, `8577243`, `87ce2e4`)**
+  - [x] `c3dee09` / `091bf16`: Scope consumer non-`strict_unmarked` `nftables` `jumpup_antileak` drops to JumpUp `fwmark` (`0x1000..0xffff`) so host OS traffic on disabled interfaces is not blocked, and ignore unusable link-local WAN addresses across `platform`, `net_discover`, `health_mon`, and `engine`
+  - [x] `8577243` / `87ce2e4`: Default `health.probe_targets` to port 443 endpoints (`1.1.1.1:443`, `8.8.8.8:443`, `9.9.9.9:443`) to avoid port-80 ISP interference
 
 ---
 
-### 7. Cross-Platform Portability (Windows & macOS) (Complete; Live Windows/macOS NOT TESTED)
+### 7. Cross-Platform Portability (v1.0 Consumer Release: Linux-Only; PAL Code Untouched, Live Windows/macOS `NOT TESTED`)
 - [x] Platform abstraction layer interface definitions (`include/jumpup/platform/interfaces.hpp`, `platform.hpp`, `types.hpp`)
 - [x] Common platform dispatch mechanism (`src/platform/common/platform_dispatch.cpp`, `types.cpp`)
-- [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder)
-- [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak)
-- [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak)
+- [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder) — **Primary & only supported platform for v1.0 consumer release**
+- [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Existing PAL code kept untouched; live builds & runtime **`NOT TESTED`** (deferred post-v1.0)*
+- [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Existing PAL code kept untouched; live builds & runtime **`NOT TESTED`** (deferred post-v1.0)*
 - [x] Cross-platform Web Dashboard and configuration management *(Implemented portably via Winsock2/Named Pipes & POSIX sockets/`AF_UNIX`; verified on Linux; Windows/macOS builds `NOT TESTED`)*
-- [x] CI / cross-compilation configurations *(`.github/workflows/ci.yml` Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) jobs, `CMakePresets.json`, and `cmake/toolchains/mingw-w64-x86_64.cmake` added; live Windows/macOS builds & runtime remain **`NOT TESTED`** locally)*
+- [x] CI / cross-compilation configurations *(`.github/workflows/ci.yml` Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) jobs, `CMakePresets.json`, and `cmake/toolchains/mingw-w64-x86_64.cmake` added; live Windows/macOS builds & runtime remain **`NOT TESTED`** locally; v1.0 consumer release is explicitly scoped as **Linux-only**)*
 
 ---
 
@@ -193,13 +195,14 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 12. Category 5: Real-World Hardware & Cross-Platform Validation (Planned)
-- [ ] **Physical Multi-WAN Hardware Benchmarks (`docs/REAL_WORLD_TEST_PLAN.md`)**
-  - [ ] Execute and record `E1`–`E10` on live hardware (Ethernet + Wi-Fi + USB tether + remote MPTCP VPS for `E8`) — currently **`NOT TESTED`** (see Section 6)
+### 12. Category 5: Real-World Hardware & Cross-Platform Validation (In Progress)
+- [ ] **Physical Multi-WAN Hardware Benchmarks (`docs/REAL_WORLD_TEST_PLAN.md` & `docs/TEST_RESULTS.md` §4)**
+  - [x] Completed live Wi-Fi (`wlan0`) + USB tether (`enp0s20f0u2`) validation (`E1_wifi`, `E1_usb`, `E3_wifi_usb`, `E5_E6_failover_recovery`, `Metered_cap_usb`, `E7_tcp_only`/`E7_utp_only`, `E9_multi_torrent`, `E10_short_soak` ~5 min) and verified Step 3 bugfixes (`c3dee09`/`091bf16`/`8577243`/`87ce2e4`)
+  - [ ] Remaining **`NOT TESTED`** hardware runs (Tomorrow Hardware Checklist): `E2` (Wired Ethernet `enp63s0`), `E3` (`wlan0` + `enp63s0`), `E4` (3-WAN), optional `E8` (remote MPTCP VPS, kept as optional advanced feature), and optional full `>= 4 hours` `E10` soak
 - [ ] **Alternative Network Stack Verification**
-  - [ ] Verify live host behavior under `systemd-networkd` and `mptcpd` — currently **`NOT TESTED`**
-- [ ] **Windows & macOS Release Scope Decision**
-  - [ ] Either execute live Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) builds/runtime tests + native installers (`.msi`/NSIS, `.dmg`) or explicitly scope v1.0 consumer release as Linux-only — currently **`NOT TESTED`** (see Section 7)
+  - [ ] Verify live host behavior under `systemd-networkd` and `mptcpd` — currently **`NOT TESTED`** (`NetworkManager` + kernel path manager active on test host)
+- [x] **Windows & macOS Release Scope Decision**
+  - [x] **v1.0 consumer release explicitly scoped as Linux-only**; existing Windows/macOS PAL code in `src/platform/{windows,macos}/` remains untouched, with live Windows/macOS builds, runtime validation, and native installers (`.msi`/NSIS, `.dmg`) **`NOT TESTED`** and deferred post-v1.0
 
 ---
 
