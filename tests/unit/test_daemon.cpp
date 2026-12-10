@@ -29,6 +29,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -145,7 +146,8 @@ SimpleHttpResponse http_request_127(
     uint16_t port,
     std::string_view method,
     std::string_view target,
-    std::string_view body = {}) {
+    std::string_view body = {},
+    const std::vector<std::pair<std::string, std::string>>& extra_headers = {}) {
     SimpleHttpResponse out{};
     const TestSock sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == kBadSock) {
@@ -169,6 +171,12 @@ SimpleHttpResponse http_request_127(
     req.append(" HTTP/1.1\r\nHost: 127.0.0.1:");
     req.append(std::to_string(port));
     req.append("\r\nConnection: close\r\n");
+    for (const auto& [k, v] : extra_headers) {
+        req.append(k);
+        req.append(": ");
+        req.append(v);
+        req.append("\r\n");
+    }
     if (!body.empty() || method == "POST") {
         req.append("Content-Type: application/json\r\nContent-Length: ");
         req.append(std::to_string(body.size()));
@@ -1160,5 +1168,397 @@ TEST(DaemonNethelperTest,
 }
 
 #endif
+
+TEST(DaemonRunnerTest,
+     NonLoopbackBindGenerates0600TokensNotPersistedToConfigAndCleansOnStop) {
+    ScopedTempDir tmp("non_loopback_tokens");
+    const auto cfg_path = tmp.path / "cfg" / "config.toml";
+
+    const uint16_t port = allocate_free_ui_port();
+    ASSERT_NE(port, 0u);
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir = (tmp.path / "dl").string();
+    cfg.general.log_dir = (tmp.path / "logs").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.ui.bind = "0.0.0.0";
+    cfg.ui.port = port;
+    cfg.ui.auth_enabled = false;
+    cfg.ui.auth_token.clear();
+    cfg.ui.auth_password_hash.clear();
+    ASSERT_TRUE(jumpup::config::save_config(cfg_path, cfg).has_value());
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = false;
+    rt_opts.config_save_path = cfg_path;
+    rt_opts.xdg_runtime_dir_override = std::string{};
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    const auto start_res = runner.start(cfg);
+    ASSERT_TRUE(start_res.has_value()) << start_res.error().message;
+    ASSERT_EQ(runner.actual_ui_port(), port);
+
+    const auto local_tok_path = cfg_path.parent_path() / "local.token";
+    const auto ui_tok_path = cfg_path.parent_path() / "ui.token";
+    EXPECT_EQ(runner.local_token_path(),
+              std::optional<std::filesystem::path>(local_tok_path));
+    EXPECT_EQ(runner.ui_token_path(),
+              std::optional<std::filesystem::path>(ui_tok_path));
+    ASSERT_TRUE(std::filesystem::exists(local_tok_path));
+    ASSERT_TRUE(std::filesystem::exists(ui_tok_path));
+
+#if !defined(_WIN32)
+    struct stat st_local {};
+    ASSERT_EQ(::stat(local_tok_path.c_str(), &st_local), 0);
+    EXPECT_EQ(st_local.st_mode & 0777, 0600);
+
+    struct stat st_ui {};
+    ASSERT_EQ(::stat(ui_tok_path.c_str(), &st_ui), 0);
+    EXPECT_EQ(st_ui.st_mode & 0777, 0600);
+#endif
+
+    auto read_trimmed = [](const std::filesystem::path& p) {
+        std::ifstream ifs(p);
+        std::string s;
+        std::getline(ifs, s);
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) {
+            s.pop_back();
+        }
+        return s;
+    };
+    const std::string local_tok = read_trimmed(local_tok_path);
+    const std::string ui_tok = read_trimmed(ui_tok_path);
+    EXPECT_EQ(local_tok.size(), 64u);
+    EXPECT_EQ(ui_tok.size(), 64u);
+    EXPECT_NE(local_tok, ui_tok);
+
+    // Trigger config auto-save via an authenticated settings mutation and
+    // verify ephemeral auth_token is NEVER written into config.toml.
+    const auto unauth = http_request_127(port, "GET", "/api/v1/status");
+    ASSERT_TRUE(unauth.ok);
+    EXPECT_EQ(unauth.status_code, 401);
+
+    const auto with_bearer = http_request_127(
+        port, "GET", "/api/v1/status", {},
+        {{"Authorization", "Bearer " + ui_tok}});
+    ASSERT_TRUE(with_bearer.ok);
+    EXPECT_EQ(with_bearer.status_code, 200) << with_bearer.body;
+
+    const auto with_local = http_request_127(
+        port, "POST", "/api/v1/settings",
+        R"({"enable_upnp": true, "enable_natpmp": true})",
+        {{"X-JumpUp-Local-Token", local_tok}});
+    ASSERT_TRUE(with_local.ok);
+    EXPECT_EQ(with_local.status_code, 200) << with_local.body;
+
+    runner.stop();
+
+    EXPECT_FALSE(std::filesystem::exists(local_tok_path));
+    EXPECT_FALSE(std::filesystem::exists(ui_tok_path));
+    EXPECT_FALSE(runner.local_token_path().has_value());
+    EXPECT_FALSE(runner.ui_token_path().has_value());
+
+    const auto reloaded = jumpup::config::load_config(cfg_path);
+    ASSERT_TRUE(reloaded.has_value()) << reloaded.error().message;
+    EXPECT_TRUE(reloaded.value().ui.auth_token.empty());
+    EXPECT_TRUE(reloaded.value().general.enable_upnp);
+    EXPECT_TRUE(reloaded.value().general.enable_natpmp);
+}
+
+TEST(DaemonRunnerTest,
+     TokenDirPrefersXdgRuntimeDirAndSkipsCleanlyWhenUnset) {
+    ScopedTempDir tmp("token_dir_pref");
+    const uint16_t port1 = allocate_free_ui_port();
+    ASSERT_NE(port1, 0u);
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir = (tmp.path / "dl").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.ui.bind = "127.0.0.1";
+    cfg.ui.port = port1;
+
+    // Case 1: XDG_RUNTIME_DIR set -> $XDG_RUNTIME_DIR/jumpup/local.token (0700 dir, 0600 file)
+    {
+        const auto xdg_rt = tmp.path / "xdg_runtime";
+        jumpup::app::DaemonRuntimeOptions rt_opts{};
+        rt_opts.enable_platform_route_antileak = false;
+        rt_opts.config_save_path = tmp.path / "cfg" / "config.toml";
+        rt_opts.xdg_runtime_dir_override = xdg_rt.string();
+
+        jumpup::app::DaemonRunner runner(rt_opts);
+        ASSERT_TRUE(runner.start(cfg).has_value());
+
+        const auto expected_dir = xdg_rt / "jumpup";
+        const auto expected_tok = expected_dir / "local.token";
+        EXPECT_EQ(runner.local_token_path(),
+                  std::optional<std::filesystem::path>(expected_tok));
+        EXPECT_FALSE(runner.ui_token_path().has_value());
+        EXPECT_TRUE(std::filesystem::exists(expected_tok));
+#if !defined(_WIN32)
+        struct stat st_dir {};
+        ASSERT_EQ(::stat(expected_dir.c_str(), &st_dir), 0);
+        EXPECT_EQ(st_dir.st_mode & 0777, 0700);
+#endif
+        runner.stop();
+        EXPECT_FALSE(std::filesystem::exists(expected_tok));
+    }
+
+    // Case 2: Both XDG_RUNTIME_DIR and config_save_path unset -> skips cleanly
+    {
+        const uint16_t port2 = allocate_free_ui_port();
+        ASSERT_NE(port2, 0u);
+        cfg.ui.port = port2;
+
+        jumpup::app::DaemonRuntimeOptions rt_opts{};
+        rt_opts.enable_platform_route_antileak = false;
+        rt_opts.xdg_runtime_dir_override = std::string{};
+
+        jumpup::app::DaemonRunner runner(rt_opts);
+        ASSERT_TRUE(runner.start(cfg).has_value());
+        EXPECT_FALSE(runner.local_token_path().has_value());
+        EXPECT_FALSE(runner.ui_token_path().has_value());
+        runner.stop();
+    }
+}
+
+TEST(DaemonRunnerTest,
+     UiShutdownRequestedExitsRunLoopAndDiskStatusWorksWithoutEngine) {
+    ScopedTempDir tmp("shutdown_and_disk");
+    const uint16_t port = allocate_free_ui_port();
+    ASSERT_NE(port, 0u);
+
+    jumpup::config::JumpUpConfig cfg{};
+    // Non-existent nested save_dir must walk up to existing ancestor.
+    cfg.general.save_dir = (tmp.path / "missing_sub" / "dl").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.general.enable_notifications = true;
+    cfg.ui.bind = "127.0.0.1";
+    cfg.ui.port = port;
+    cfg.ui.enable_tray = true;
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = false;
+    rt_opts.xdg_runtime_dir_override = std::string{};
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    ASSERT_TRUE(runner.start(cfg).has_value());
+    EXPECT_FALSE(runner.is_stop_requested());
+    EXPECT_TRUE(runner.is_notifier_enabled());
+
+    const auto disk_st = runner.current_disk_status();
+    EXPECT_NE(disk_st.status, "unknown");
+    EXPECT_GT(disk_st.total_bytes, 0u);
+
+    const auto status_resp = http_request_127(port, "GET", "/api/v1/status");
+    ASSERT_TRUE(status_resp.ok);
+    EXPECT_EQ(status_resp.status_code, 200) << status_resp.body;
+    const auto status_json = jumpup::stats::parse_json(status_resp.body);
+    ASSERT_TRUE(status_json.has_value());
+    const auto* disk_obj = status_json.value().find("disk");
+    ASSERT_NE(disk_obj, nullptr);
+    ASSERT_NE(disk_obj->find("status"), nullptr);
+    ASSERT_NE(disk_obj->find("status")->as_string(), nullptr);
+    EXPECT_NE(*disk_obj->find("status")->as_string(), "unknown");
+
+    // Live toggle of enable_notifications and enable_tray via /api/v1/settings
+    const auto settings_resp = http_request_127(
+        port, "POST", "/api/v1/settings",
+        R"({"enable_notifications": false, "enable_tray": false})");
+    ASSERT_TRUE(settings_resp.ok);
+    EXPECT_EQ(settings_resp.status_code, 200) << settings_resp.body;
+    EXPECT_FALSE(runner.is_notifier_enabled());
+    EXPECT_FALSE(runner.has_tray_instance());
+
+    std::atomic<bool> external_stop{false};
+    std::thread loop_thread([&]() { runner.run_loop(external_stop); });
+
+    const auto shut_resp =
+        http_request_127(port, "POST", "/api/v1/system/shutdown", "{}");
+    ASSERT_TRUE(shut_resp.ok);
+    EXPECT_EQ(shut_resp.status_code, 202) << shut_resp.body;
+
+    loop_thread.join();
+    EXPECT_TRUE(runner.is_stop_requested());
+    runner.stop();
+}
+
+TEST(FirstRunOnboardingTest,
+     NonInteractiveLeavesOnboardingCompletedFalseWhileInteractiveSetsTrue) {
+    ScopedTempDir tmp("onboarding_flag");
+    const auto home = tmp.path / "home";
+    const auto xdg_dl = tmp.path / "dl";
+    ASSERT_TRUE(std::filesystem::create_directories(home));
+
+    jumpup::config::DownloadPathEnv dl_env{};
+    dl_env.home = home.string();
+    dl_env.xdg_download_dir = xdg_dl.string();
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir =
+        jumpup::config::resolve_default_download_dir(dl_env).string();
+    EXPECT_FALSE(cfg.general.onboarding_completed);
+
+    {
+        std::istringstream in;
+        std::ostringstream out;
+        ASSERT_TRUE(jumpup::app::run_first_run_onboarding(
+                        cfg, in, out, /*interactive=*/false, dl_env)
+                        .has_value());
+        EXPECT_FALSE(cfg.general.onboarding_completed);
+    }
+
+    {
+        std::istringstream in("\n");
+        std::ostringstream out;
+        ASSERT_TRUE(jumpup::app::run_first_run_onboarding(
+                        cfg, in, out, /*interactive=*/true, dl_env)
+                        .has_value());
+        EXPECT_TRUE(cfg.general.onboarding_completed);
+    }
+}
+
+TEST(DaemonRunnerTest, ConcurrentEnableTrayToggleWithStopDoesNotDeadlock) {
+    ScopedTempDir tmp("tray_stop_race");
+
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        const uint16_t port = allocate_free_ui_port();
+        ASSERT_NE(port, 0u);
+
+        jumpup::config::JumpUpConfig cfg{};
+        cfg.general.save_dir = (tmp.path / ("dl_" + std::to_string(cycle))).string();
+        cfg.general.listen_port = 0;
+        cfg.general.enable_dht = false;
+        cfg.ui.bind = "127.0.0.1";
+        cfg.ui.port = port;
+        cfg.ui.enable_tray = true;
+
+        jumpup::app::DaemonRuntimeOptions rt_opts{};
+        rt_opts.enable_platform_route_antileak = false;
+        rt_opts.xdg_runtime_dir_override = std::string{};
+
+        jumpup::app::DaemonRunner runner(rt_opts);
+        ASSERT_TRUE(runner.start(cfg).has_value());
+        EXPECT_TRUE(runner.has_tray_instance());
+
+        std::atomic<bool> stop_clients{false};
+        std::vector<std::thread> clients;
+        for (int t = 0; t < 2; ++t) {
+            clients.emplace_back([&, t]() {
+                int i = t;
+                while (!stop_clients.load(std::memory_order_acquire)) {
+                    const std::string_view payload =
+                        (i % 2 == 0) ? R"({"enable_tray": false})"
+                                     : R"({"enable_tray": true})";
+                    (void)http_request_127(port, "POST", "/api/v1/settings",
+                                           payload);
+                    ++i;
+                }
+            });
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        runner.stop();
+        stop_clients.store(true, std::memory_order_release);
+        for (auto& th : clients) {
+            th.join();
+        }
+
+        EXPECT_FALSE(runner.has_tray_instance());
+        EXPECT_EQ(runner.actual_ui_port(), 0u);
+    }
+}
+
+TEST(DaemonRunnerTest, ConfigSaveFailedAlertScrubsRawErrnoJargon) {
+    ScopedTempDir tmp("cfg_save_failed_alert");
+
+    auto verify_case = [&](const std::filesystem::path& bad_cfg_path,
+                           const std::string& tag,
+                           std::string_view expected_substr) {
+        const uint16_t port = allocate_free_ui_port();
+        ASSERT_NE(port, 0u) << tag;
+
+        jumpup::config::JumpUpConfig cfg{};
+        cfg.general.save_dir = (tmp.path / ("dl_" + tag)).string();
+        cfg.general.listen_port = 0;
+        cfg.general.enable_dht = false;
+        cfg.ui.bind = "127.0.0.1";
+        cfg.ui.port = port;
+
+        jumpup::app::DaemonRuntimeOptions rt_opts{};
+        rt_opts.enable_platform_route_antileak = false;
+        rt_opts.config_save_path = bad_cfg_path;
+        rt_opts.xdg_runtime_dir_override = (tmp.path / ("xdg_" + tag)).string();
+
+        jumpup::app::DaemonRunner runner(rt_opts);
+        const auto start_res = runner.start(cfg);
+        ASSERT_TRUE(start_res.has_value()) << tag << ": " << start_res.error().message;
+
+        const auto mut_resp = http_request_127(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp": true})");
+        ASSERT_TRUE(mut_resp.ok) << tag;
+        EXPECT_EQ(mut_resp.status_code, 200) << tag << ": " << mut_resp.body;
+
+        const auto alerts_resp = http_request_127(port, "GET", "/api/v1/alerts");
+        ASSERT_TRUE(alerts_resp.ok) << tag;
+        EXPECT_EQ(alerts_resp.status_code, 200) << tag << ": " << alerts_resp.body;
+
+        const auto parsed = jumpup::stats::parse_json(alerts_resp.body);
+        ASSERT_TRUE(parsed.has_value()) << tag << ": " << alerts_resp.body;
+        const auto* arr = parsed.value().find("alerts")->as_array();
+        ASSERT_NE(arr, nullptr) << tag;
+
+        bool found_cfg_alert = false;
+        for (const auto& entry : *arr) {
+            const auto* code = entry.find("code")->as_string();
+            if (code != nullptr && *code == "CONFIG_SAVE_FAILED") {
+                found_cfg_alert = true;
+                const auto* msg = entry.find("message")->as_string();
+                ASSERT_NE(msg, nullptr) << tag;
+                EXPECT_FALSE(msg->empty()) << tag;
+                EXPECT_NE(msg->find(expected_substr), std::string::npos)
+                    << tag << ": " << *msg;
+                for (const std::string_view raw_tok :
+                     {"EIO", "EACCES", "EISDIR", "ENOTEMPTY", "errno",
+                      "strerror", "failed to rename temp config",
+                      "open temp config", "Permission denied",
+                      "Is a directory"}) {
+                    EXPECT_EQ(msg->find(raw_tok), std::string::npos)
+                        << tag << ": CONFIG_SAVE_FAILED leaked '" << raw_tok
+                        << "' in alert message: " << *msg;
+                }
+            }
+        }
+        EXPECT_TRUE(found_cfg_alert) << tag << ": " << alerts_resp.body;
+
+        runner.stop();
+    };
+
+    // Case 1: Target path is an existing non-empty directory (EISDIR).
+    {
+        const auto conflict_dir = tmp.path / "config_dir_conflict";
+        ASSERT_TRUE(std::filesystem::create_directories(conflict_dir));
+        std::ofstream ofs(conflict_dir / "keep");
+        ofs << "non-empty\n";
+        verify_case(conflict_dir, "eisdir", "Expected a file path");
+    }
+
+    // Case 2: Target parent directory is read-only 0555 (EACCES when unprivileged).
+#if !defined(_WIN32)
+    if (::geteuid() != 0) {
+        const auto ro_dir = tmp.path / "ro_cfg_dir";
+        ASSERT_TRUE(std::filesystem::create_directories(ro_dir));
+        ASSERT_EQ(::chmod(ro_dir.c_str(), 0555), 0);
+        struct RoDirCleanup {
+            std::filesystem::path dir;
+            ~RoDirCleanup() { (void)::chmod(dir.c_str(), 0755); }
+        } ro_cleanup{ro_dir};
+        verify_case(ro_dir / "config.toml", "eacces",
+                    "Failed to persist config changes to");
+    }
+#endif
+}
 
 }  // namespace

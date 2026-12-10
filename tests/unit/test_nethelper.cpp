@@ -67,6 +67,8 @@ public:
     std::optional<MptcpFwmarkRuleSpec> last_mptcp_rule{};
     std::optional<MptcpRemoveFwmarkRuleSpec> last_mptcp_rm_rule{};
     std::optional<MptcpEndpointSyncSpec> last_mptcp_eps{};
+    std::optional<common::Error> inject_mptcp_flush_error{};
+    std::optional<common::Error> inject_teardown_error{};
 
     bool has_cap_net_admin() const noexcept override { return cap_net_admin; }
 
@@ -117,6 +119,9 @@ public:
     common::Result<void> teardown() override {
         std::lock_guard<std::mutex> lock(mu);
         ++teardown_count;
+        if (inject_teardown_error.has_value()) {
+            return common::Result<void>::err(*inject_teardown_error);
+        }
         return common::Result<void>::ok();
     }
 
@@ -166,6 +171,9 @@ public:
     common::Result<void> mptcp_flush_endpoints() override {
         std::lock_guard<std::mutex> lock(mu);
         ++mptcp_flush_ep_count;
+        if (inject_mptcp_flush_error.has_value()) {
+            return common::Result<void>::err(*inject_mptcp_flush_error);
+        }
         return common::Result<void>::ok();
     }
 };
@@ -994,6 +1002,319 @@ TEST(NethelperBinaryTest, CapabilityDroppedUidZeroReportsNoCapNetAdmin) {
         EXPECT_EQ(p.value().euid, 0u);
         EXPECT_TRUE(p.value().has_cap_net_admin);
         client->close();
+    }
+}
+
+TEST(NethelperStartupRecoveryTest, MockStartupOrderingRespectsCapsAndEaddrinuse) {
+    auto run_startup_recovery_policy = [](INethelperBackend& backend,
+                                            bool stale_mptcp_rules,
+                                            bool mptcp_enabled) -> bool {
+        if (!backend.has_cap_net_admin()) {
+            return true;
+        }
+        const auto td = backend.teardown();
+        if (!td) {
+            return false;
+        }
+        if (stale_mptcp_rules && mptcp_enabled) {
+            const auto fl = backend.mptcp_flush_endpoints();
+            if (!fl) {
+                const int err = fl.error().err_no;
+                if (err != EIO && err != EAFNOSUPPORT &&
+                    err != EOPNOTSUPP && err != ENOENT) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    // 1. Unprivileged backend (!has_cap_net_admin()) skips teardown & flush.
+    {
+        auto backend = std::make_shared<MockNethelperBackend>();
+        backend->cap_net_admin = false;
+        int c2s[2]{-1, -1};
+        int s2c[2]{-1, -1};
+        ASSERT_EQ(::pipe2(c2s, O_CLOEXEC), 0);
+        ASSERT_EQ(::pipe2(s2c, O_CLOEXEC), 0);
+
+        NethelperServerOptions opts{};
+        opts.mode = NethelperServerOptions::Mode::Stdio;
+        opts.stdio_read_fd = c2s[0];
+        opts.stdio_write_fd = s2c[1];
+        opts.enforce_peer_uid_policy = false;
+
+        NethelperServer server(backend, opts);
+        ASSERT_TRUE(server.prepare().has_value());
+        EXPECT_TRUE(run_startup_recovery_policy(*backend, true, true));
+        EXPECT_EQ(backend->teardown_count, 0);
+        EXPECT_EQ(backend->mptcp_flush_ep_count, 0);
+
+        ::close(c2s[1]);
+        ::close(s2c[0]);
+        server.stop();
+    }
+
+    // 2. Privileged backend runs teardown on startup; skips MPTCP flush when
+    //    no stale JumpUp MPTCP fwmark rules exist, and ignores benign flush
+    //    errnos (EIO / EAFNOSUPPORT / EOPNOTSUPP / ENOENT) when they do.
+    {
+        auto backend = std::make_shared<MockNethelperBackend>();
+        backend->cap_net_admin = true;
+        ScopedTempDir tmp("mock_recovery_cap");
+        NethelperServerOptions opts{};
+        opts.socket_path = tmp.path / "nh.sock";
+        opts.enforce_peer_uid_policy = false;
+
+        NethelperServer server(backend, opts);
+        ASSERT_TRUE(server.prepare().has_value());
+        EXPECT_TRUE(run_startup_recovery_policy(*backend, false, true));
+        EXPECT_EQ(backend->teardown_count, 1);
+        EXPECT_EQ(backend->mptcp_flush_ep_count, 0);
+
+        for (const int benign : {EIO, EAFNOSUPPORT, EOPNOTSUPP, ENOENT}) {
+            backend->inject_mptcp_flush_error =
+                common::Error::from_errno(benign, "ip mptcp");
+            EXPECT_TRUE(run_startup_recovery_policy(*backend, true, true));
+        }
+        EXPECT_EQ(backend->teardown_count, 5);
+        EXPECT_EQ(backend->mptcp_flush_ep_count, 4);
+        server.stop();
+    }
+
+    // 3. Secondary instance hitting EADDRINUSE in prepare() must NOT invoke
+    //    teardown() and must leave the live instance intact.
+    {
+        ScopedTempDir tmp("mock_recovery_eaddrinuse");
+        const auto sock_path = tmp.path / "live.sock";
+
+        auto live_backend = std::make_shared<MockNethelperBackend>();
+        live_backend->cap_net_admin = true;
+        NethelperServerOptions opts1{};
+        opts1.socket_path = sock_path;
+        opts1.enforce_peer_uid_policy = false;
+        NethelperServer live_server(live_backend, opts1);
+        ASSERT_TRUE(live_server.prepare().has_value());
+        ASSERT_TRUE(run_startup_recovery_policy(*live_backend, false, false));
+        ASSERT_EQ(live_backend->teardown_count, 1);
+        ASSERT_TRUE(live_server.start().has_value());
+
+        auto second_backend = std::make_shared<MockNethelperBackend>();
+        second_backend->cap_net_admin = true;
+        NethelperServerOptions opts2{};
+        opts2.socket_path = sock_path;
+        opts2.enforce_peer_uid_policy = false;
+        NethelperServer second_server(second_backend, opts2);
+        const auto prep2 = second_server.prepare();
+        ASSERT_FALSE(prep2.has_value());
+        EXPECT_EQ(prep2.error().err_no, EADDRINUSE);
+        if (prep2.has_value()) {
+            (void)run_startup_recovery_policy(*second_backend, true, true);
+        }
+        EXPECT_EQ(second_backend->teardown_count, 0);
+        EXPECT_EQ(second_backend->mptcp_flush_ep_count, 0);
+
+        auto client_res = NethelperClient::connect_unix(sock_path);
+        ASSERT_TRUE(client_res.has_value());
+        EXPECT_TRUE(client_res.value()->ping().has_value());
+        client_res.value()->close();
+        live_server.stop();
+    }
+}
+
+TEST(NethelperStartupRecoveryTest, RealBinaryStartupRecoveryAcrossModes) {
+    const std::filesystem::path helper_bin(JUMPUP_NETHELPER_BIN);
+    ASSERT_TRUE(std::filesystem::exists(helper_bin));
+
+    auto run_shell = [](const std::string& cmd,
+                        std::string* out = nullptr) -> int {
+        int pfd[2]{-1, -1};
+        if (out != nullptr && ::pipe2(pfd, O_CLOEXEC) != 0) {
+            return -1;
+        }
+        const pid_t pid = ::fork();
+        if (pid < 0) {
+            if (pfd[0] >= 0) ::close(pfd[0]);
+            if (pfd[1] >= 0) ::close(pfd[1]);
+            return -1;
+        }
+        if (pid == 0) {
+            if (out != nullptr) {
+                ::close(pfd[0]);
+                (void)::dup2(pfd[1], STDOUT_FILENO);
+                (void)::dup2(pfd[1], STDERR_FILENO);
+                if (pfd[1] > STDERR_FILENO) {
+                    ::close(pfd[1]);
+                }
+            } else {
+                const int devnull = ::open("/dev/null", O_RDWR);
+                if (devnull >= 0) {
+                    (void)::dup2(devnull, STDIN_FILENO);
+                    (void)::dup2(devnull, STDOUT_FILENO);
+                    (void)::dup2(devnull, STDERR_FILENO);
+                    if (devnull > STDERR_FILENO) ::close(devnull);
+                }
+            }
+            ::execl("/bin/sh", "/bin/sh", "-c", cmd.c_str(), nullptr);
+            ::_exit(127);
+        }
+        if (out != nullptr) {
+            ::close(pfd[1]);
+            out->clear();
+            char buf[1024]{};
+            while (true) {
+                const ssize_t n = ::read(pfd[0], buf, sizeof(buf));
+                if (n > 0) {
+                    out->append(buf, static_cast<std::size_t>(n));
+                    continue;
+                }
+                if (n < 0 && errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            ::close(pfd[0]);
+        }
+        int st = 0;
+        while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+    };
+
+    // 1. Unprivileged --stdio logs CAP_NET_ADMIN skip notice and stays intact.
+    if (::geteuid() != 0) {
+        int c2s[2]{-1, -1};
+        int s2c[2]{-1, -1};
+        int errp[2]{-1, -1};
+        ASSERT_EQ(::pipe2(c2s, O_CLOEXEC), 0);
+        ASSERT_EQ(::pipe2(s2c, O_CLOEXEC), 0);
+        ASSERT_EQ(::pipe2(errp, O_CLOEXEC), 0);
+
+        const pid_t pid = ::fork();
+        ASSERT_GE(pid, 0);
+        if (pid == 0) {
+            ::close(c2s[1]);
+            ::close(s2c[0]);
+            ::close(errp[0]);
+            (void)::dup2(c2s[0], STDIN_FILENO);
+            (void)::dup2(s2c[1], STDOUT_FILENO);
+            (void)::dup2(errp[1], STDERR_FILENO);
+            if (c2s[0] > STDERR_FILENO) ::close(c2s[0]);
+            if (s2c[1] > STDERR_FILENO) ::close(s2c[1]);
+            if (errp[1] > STDERR_FILENO) ::close(errp[1]);
+            ::execl(helper_bin.c_str(), helper_bin.c_str(), "--stdio", nullptr);
+            ::_exit(127);
+        }
+        ::close(c2s[0]);
+        ::close(s2c[1]);
+        ::close(errp[1]);
+
+        auto client_res = NethelperClient::from_fds(s2c[0], c2s[1], false);
+        ASSERT_TRUE(client_res.has_value());
+        const auto p = client_res.value()->ping(kDefaultRpcTimeout);
+        ASSERT_TRUE(p.has_value()) << p.error().message;
+        EXPECT_FALSE(p.value().has_cap_net_admin);
+        client_res.value()->close();
+
+        std::string stderr_txt;
+        char buf[512]{};
+        while (true) {
+            const ssize_t n = ::read(errp[0], buf, sizeof(buf));
+            if (n > 0) {
+                stderr_txt.append(buf, static_cast<std::size_t>(n));
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        ::close(errp[0]);
+        int st = 0;
+        ASSERT_EQ(::waitpid(pid, &st, 0), pid);
+        EXPECT_EQ(WEXITSTATUS(st), 0);
+        EXPECT_NE(stderr_txt.find("CAP_NET_ADMIN not held"), std::string::npos)
+            << stderr_txt;
+    }
+
+    // 2. Elevated netns tests via unshare -Urn (skipped if unavailable).
+    if (run_shell("unshare -Urn sh -c 'command -v ip >/dev/null && command -v nft >/dev/null'") != 0) {
+        GTEST_SKIP() << "unshare -Urn with ip/nft unavailable in this environment";
+    }
+
+    // 2a. --stdio in elevated netns cleans stale nftables + proto-208 rules
+    //     BEFORE ping() returns, and preserves unrelated MPTCP endpoints.
+    {
+        std::string out;
+        const std::string cmd =
+            "unshare -Urn sh -c '"
+            "set -e; "
+            "ip link set lo up; "
+            "ip link add dummy0 type dummy; "
+            "ip link set dummy0 up; "
+            "ip addr add 10.99.0.2/24 dev dummy0; "
+            "ip rule add from 10.99.0.2 table 1002 proto 208 priority 15002; "
+            "ip rule add fwmark 0x1002 table 1002 proto 208 priority 10002; "
+            "ip route add 10.99.0.0/24 dev dummy0 table 1002 proto 208; "
+            "nft add table inet jumpup_antileak; "
+            "nft add chain inet jumpup_antileak output \"{ type filter hook output priority 0; policy accept; }\"; "
+            "mptcp_ok=0; "
+            "if ip mptcp endpoint add 10.99.0.2 dev dummy0 subflow 2>/dev/null; then mptcp_ok=1; fi; "
+            "printf '{\"id\":1,\"op\":\"ping\",\"params\":{}}\\n' | "
+            "\"" + helper_bin.string() + "\" --stdio; "
+            "if nft list table inet jumpup_antileak >/dev/null 2>&1; then echo LEAK_NFT; exit 1; fi; "
+            "if ip -N rule show | grep -q \"proto 208\"; then echo LEAK_RULE; exit 1; fi; "
+            "if ip route show table 1002 | grep -q \"proto 208\"; then echo LEAK_ROUTE; exit 1; fi; "
+            "if [ \"$mptcp_ok\" = 1 ] && ! ip mptcp endpoint show | grep -q 10.99.0.2; then echo WIPED_MPTCP; exit 1; fi; "
+            "echo STDIO_RECOVERY_OK"
+            "'";
+        const int rc = run_shell(cmd, &out);
+        EXPECT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("STDIO_RECOVERY_OK"), std::string::npos) << out;
+        EXPECT_NE(out.find("Startup crash-recovery cleanup completed"),
+                  std::string::npos)
+            << out;
+    }
+
+    // 2b. --socket in elevated netns cleans stale state (including JumpUp MPTCP
+    //     endpoint when stale MPTCP proto-208 fwmark rule is present) BEFORE any
+    //     client RPC, and second --socket hitting EADDRINUSE leaves live rules intact.
+    {
+        ScopedTempDir tmp("bin_sock_recovery");
+        const auto sock_path = tmp.path / "nh.sock";
+        const auto log_path = tmp.path / "nh.log";
+        std::string out;
+        const std::string cmd =
+            "unshare -Urn sh -c '"
+            "set -e; "
+            "ip link set lo up; "
+            "ip link add dummy0 type dummy; "
+            "ip link set dummy0 up; "
+            "ip addr add 10.99.0.2/24 dev dummy0; "
+            "ip rule add fwmark 0x2000 table 1002 proto 208 priority 20000; "
+            "ip route add 10.99.0.0/24 dev dummy0 table 1002 proto 208; "
+            "nft add table inet jumpup_antileak; "
+            "mptcp_ok=0; "
+            "if ip mptcp endpoint add 10.99.0.2 dev dummy0 subflow 2>/dev/null; then mptcp_ok=1; fi; "
+            "\"" + helper_bin.string() + "\" --socket \"" + sock_path.string() + "\" --idle-exit-sec 10 >\"" + log_path.string() + "\" 2>&1 & "
+            "HPID=$!; "
+            "trap \"kill -TERM $HPID 2>/dev/null || true; wait $HPID 2>/dev/null || true\" EXIT; "
+            "i=0; while { [ ! -S \"" + sock_path.string() + "\" ] || ! grep -q \"Startup crash-recovery cleanup completed\" \"" + log_path.string() + "\" 2>/dev/null; } && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; "
+            "[ -S \"" + sock_path.string() + "\" ]; "
+            "grep -q \"Startup crash-recovery cleanup completed\" \"" + log_path.string() + "\"; "
+            "if nft list table inet jumpup_antileak >/dev/null 2>&1; then echo LEAK_NFT_SOCK; exit 1; fi; "
+            "if ip -N rule show | grep -q \"proto 208\"; then echo LEAK_RULE_SOCK; exit 1; fi; "
+            "if [ \"$mptcp_ok\" = 1 ] && [ -n \"$(ip mptcp endpoint show)\" ]; then echo LEAK_MPTCP_SOCK; exit 1; fi; "
+            "nft add table inet jumpup_antileak; "
+            "ip rule add fwmark 0x1002 table 1002 proto 208 priority 10002; "
+            "if \"" + helper_bin.string() + "\" --socket \"" + sock_path.string() + "\" 2>/dev/null; then echo EXPECTED_EADDRINUSE; exit 1; fi; "
+            "nft list table inet jumpup_antileak >/dev/null; "
+            "ip -N rule show | grep -q \"proto 208\"; "
+            "echo SOCK_RECOVERY_AND_EADDRINUSE_OK"
+            "'";
+        const int rc = run_shell(cmd, &out);
+        EXPECT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("SOCK_RECOVERY_AND_EADDRINUSE_OK"),
+                  std::string::npos)
+            << out;
     }
 }
 

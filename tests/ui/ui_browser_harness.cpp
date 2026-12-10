@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -572,7 +573,15 @@ public:
     void set_all_wans_down_pause(bool) override {}
 };
 
+struct HarnessOptions {
+    bool onboarding_completed = false;
+    bool zero_wans = false;
+    std::string disk_status = "ok";
+    std::string auth_token{};
+};
+
 struct HarnessFixture {
+    std::filesystem::path temp_save_dir{};
     std::shared_ptr<config::ConfigManager> cfg_mgr;
     diag::AlertRingBuffer alerts{128};
     std::unique_ptr<net_discover::NetDiscover> discover;
@@ -594,14 +603,29 @@ struct HarnessFixture {
     std::vector<bw_meter::InterfaceBandwidth> base_bws{};
     std::vector<health_mon::InterfaceHealth> base_healths{};
 
-    HarnessFixture() {
+    ~HarnessFixture() {
+        if (!temp_save_dir.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(temp_save_dir, ec);
+        }
+    }
+
+    explicit HarnessFixture(const HarnessOptions& h_opts = {}) {
+        {
+            std::error_code ec;
+            const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
+            temp_save_dir = std::filesystem::temp_directory_path(ec) /
+                            ("jumpup_ui_harness_" + std::to_string(ts));
+            std::filesystem::create_directories(temp_save_dir, ec);
+        }
         config::JumpUpConfig cfg{};
-        cfg.general.save_dir = "/downloads";
+        cfg.general.save_dir = temp_save_dir.string();
         cfg.general.listen_port = 6881;
         cfg.general.max_connections = 250;
         cfg.general.max_connections_per_torrent = 50;
         cfg.general.max_download_rate_bps = 0;
         cfg.general.max_upload_rate_bps = 0;
+        cfg.general.onboarding_completed = h_opts.onboarding_completed;
 
         cfg.mptcp.enabled = false;
         cfg.mptcp.vps_host = "203.0.113.10";
@@ -609,234 +633,243 @@ struct HarnessFixture {
         cfg.mptcp.path_manager = "kernel";
         cfg.mptcp.fwmark = 0x2000u;
 
-        cfg.interfaces["enp3s0"].enabled = true;
-        cfg.interfaces["enp3s0"].cost_weight = 1.0;
-        cfg.interfaces["enp3s0"].max_peers = 64;
-        cfg.interfaces["enp3s0"].target_peers = 24;
-        cfg.interfaces["enp3s0"].fwmark = 0x1002u;
-        cfg.interfaces["enp3s0"].table_id = 202u;
+        if (!h_opts.zero_wans) {
+            cfg.interfaces["enp3s0"].enabled = true;
+            cfg.interfaces["enp3s0"].cost_weight = 1.0;
+            cfg.interfaces["enp3s0"].max_peers = 64;
+            cfg.interfaces["enp3s0"].target_peers = 24;
+            cfg.interfaces["enp3s0"].fwmark = 0x1002u;
+            cfg.interfaces["enp3s0"].table_id = 202u;
 
-        cfg.interfaces["wlan0"].enabled = true;
-        cfg.interfaces["wlan0"].cost_weight = 1.5;
-        cfg.interfaces["wlan0"].max_peers = 32;
-        cfg.interfaces["wlan0"].target_peers = 12;
-        cfg.interfaces["wlan0"].fwmark = 0x1003u;
-        cfg.interfaces["wlan0"].table_id = 203u;
+            cfg.interfaces["wlan0"].enabled = true;
+            cfg.interfaces["wlan0"].cost_weight = 1.5;
+            cfg.interfaces["wlan0"].max_peers = 32;
+            cfg.interfaces["wlan0"].target_peers = 12;
+            cfg.interfaces["wlan0"].fwmark = 0x1003u;
+            cfg.interfaces["wlan0"].table_id = 203u;
 
-        cfg.interfaces["enp0s20f0u2"].enabled = true;
-        cfg.interfaces["enp0s20f0u2"].is_metered = true;
-        cfg.interfaces["enp0s20f0u2"].metered_limit_bytes = 10240ULL * 1024ULL * 1024ULL;
-        cfg.interfaces["enp0s20f0u2"].cost_weight = 2.0;
-        cfg.interfaces["enp0s20f0u2"].max_peers = 40;
-        cfg.interfaces["enp0s20f0u2"].target_peers = 16;
-        cfg.interfaces["enp0s20f0u2"].outbound_only = true;
-        cfg.interfaces["enp0s20f0u2"].fwmark = 0x1004u;
-        cfg.interfaces["enp0s20f0u2"].table_id = 204u;
+            cfg.interfaces["enp0s20f0u2"].enabled = true;
+            cfg.interfaces["enp0s20f0u2"].is_metered = true;
+            cfg.interfaces["enp0s20f0u2"].metered_limit_bytes = 10240ULL * 1024ULL * 1024ULL;
+            cfg.interfaces["enp0s20f0u2"].cost_weight = 2.0;
+            cfg.interfaces["enp0s20f0u2"].max_peers = 40;
+            cfg.interfaces["enp0s20f0u2"].target_peers = 16;
+            cfg.interfaces["enp0s20f0u2"].outbound_only = true;
+            cfg.interfaces["enp0s20f0u2"].fwmark = 0x1004u;
+            cfg.interfaces["enp0s20f0u2"].table_id = 204u;
 
-        cfg.interfaces["wwan0"].enabled = false;
-        cfg.interfaces["wwan0"].is_metered = true;
-        cfg.interfaces["wwan0"].metered_limit_bytes = 2048ULL * 1024ULL * 1024ULL;
-        cfg.interfaces["wwan0"].cost_weight = 4.0;
-        cfg.interfaces["wwan0"].max_peers = 20;
-        cfg.interfaces["wwan0"].target_peers = 8;
-        cfg.interfaces["wwan0"].outbound_only = true;
-        cfg.interfaces["wwan0"].fwmark = 0x1005u;
-        cfg.interfaces["wwan0"].table_id = 205u;
+            cfg.interfaces["wwan0"].enabled = false;
+            cfg.interfaces["wwan0"].is_metered = true;
+            cfg.interfaces["wwan0"].metered_limit_bytes = 2048ULL * 1024ULL * 1024ULL;
+            cfg.interfaces["wwan0"].cost_weight = 4.0;
+            cfg.interfaces["wwan0"].max_peers = 20;
+            cfg.interfaces["wwan0"].target_peers = 8;
+            cfg.interfaces["wwan0"].outbound_only = true;
+            cfg.interfaces["wwan0"].fwmark = 0x1005u;
+            cfg.interfaces["wwan0"].table_id = 205u;
+        }
 
         auto cfg_res = config::ConfigManager::create_validated(cfg);
         cfg_mgr = std::move(cfg_res.value());
 
         auto nd = std::make_unique<HarnessNetDiscovery>();
+        if (!h_opts.zero_wans) {
+            platform::PlatformInterfaceInfo enp3s0{};
+            enp3s0.name = "enp3s0";
+            enp3s0.native_id = "enp3s0";
+            enp3s0.ifindex = 2;
+            enp3s0.type = platform::PlatformInterfaceType::Ethernet;
+            enp3s0.admin_up = true;
+            enp3s0.carrier_up = true;
+            enp3s0.mtu = 1500;
+            enp3s0.mac_addr = "74:d4:dd:d3:44:9e";
+            enp3s0.ipv4_addrs.push_back({"192.168.1.42", 24});
+            enp3s0.ipv6_addrs.push_back({"fd00::42", 64});
+            enp3s0.gateway_v4 = "192.168.1.1";
+            enp3s0.gateway_v6 = "fe80::1";
 
-        platform::PlatformInterfaceInfo enp3s0{};
-        enp3s0.name = "enp3s0";
-        enp3s0.native_id = "enp3s0";
-        enp3s0.ifindex = 2;
-        enp3s0.type = platform::PlatformInterfaceType::Ethernet;
-        enp3s0.admin_up = true;
-        enp3s0.carrier_up = true;
-        enp3s0.mtu = 1500;
-        enp3s0.mac_addr = "74:d4:dd:d3:44:9e";
-        enp3s0.ipv4_addrs.push_back({"192.168.1.42", 24});
-        enp3s0.ipv6_addrs.push_back({"fd00::42", 64});
-        enp3s0.gateway_v4 = "192.168.1.1";
-        enp3s0.gateway_v6 = "fe80::1";
+            platform::PlatformInterfaceInfo wlan0{};
+            wlan0.name = "wlan0";
+            wlan0.native_id = "wlan0";
+            wlan0.ifindex = 3;
+            wlan0.type = platform::PlatformInterfaceType::Wifi;
+            wlan0.admin_up = true;
+            wlan0.carrier_up = true;
+            wlan0.mtu = 1500;
+            wlan0.mac_addr = "14:b5:cd:eb:fb:ad";
+            wlan0.ipv4_addrs.push_back({"192.168.1.88", 24});
+            wlan0.gateway_v4 = "192.168.1.1";
 
-        platform::PlatformInterfaceInfo wlan0{};
-        wlan0.name = "wlan0";
-        wlan0.native_id = "wlan0";
-        wlan0.ifindex = 3;
-        wlan0.type = platform::PlatformInterfaceType::Wifi;
-        wlan0.admin_up = true;
-        wlan0.carrier_up = true;
-        wlan0.mtu = 1500;
-        wlan0.mac_addr = "14:b5:cd:eb:fb:ad";
-        wlan0.ipv4_addrs.push_back({"192.168.1.88", 24});
-        wlan0.gateway_v4 = "192.168.1.1";
+            platform::PlatformInterfaceInfo tether{};
+            tether.name = "enp0s20f0u2";
+            tether.native_id = "enp0s20f0u2";
+            tether.ifindex = 4;
+            tether.type = platform::PlatformInterfaceType::UsbTether;
+            tether.admin_up = true;
+            tether.carrier_up = true;
+            tether.mtu = 1500;
+            tether.mac_addr = "d6:a2:30:c5:93:4d";
+            tether.ipv4_addrs.push_back({"10.172.20.77", 24});
+            tether.gateway_v4 = "10.172.20.1";
+            tether.is_metered_hint = true;
 
-        platform::PlatformInterfaceInfo tether{};
-        tether.name = "enp0s20f0u2";
-        tether.native_id = "enp0s20f0u2";
-        tether.ifindex = 4;
-        tether.type = platform::PlatformInterfaceType::UsbTether;
-        tether.admin_up = true;
-        tether.carrier_up = true;
-        tether.mtu = 1500;
-        tether.mac_addr = "d6:a2:30:c5:93:4d";
-        tether.ipv4_addrs.push_back({"10.172.20.77", 24});
-        tether.gateway_v4 = "10.172.20.1";
-        tether.is_metered_hint = true;
+            platform::PlatformInterfaceInfo wwan0{};
+            wwan0.name = "wwan0";
+            wwan0.native_id = "wwan0";
+            wwan0.ifindex = 5;
+            wwan0.type = platform::PlatformInterfaceType::Wwan;
+            wwan0.admin_up = true;
+            wwan0.carrier_up = true;
+            wwan0.mtu = 1420;
+            wwan0.mac_addr = "02:1a:2b:3c:4d:5e";
+            wwan0.ipv4_addrs.push_back({"100.64.12.9", 24});
+            wwan0.gateway_v4 = "100.64.12.1";
+            wwan0.is_metered_hint = true;
 
-        platform::PlatformInterfaceInfo wwan0{};
-        wwan0.name = "wwan0";
-        wwan0.native_id = "wwan0";
-        wwan0.ifindex = 5;
-        wwan0.type = platform::PlatformInterfaceType::Wwan;
-        wwan0.admin_up = true;
-        wwan0.carrier_up = true;
-        wwan0.mtu = 1420;
-        wwan0.mac_addr = "02:1a:2b:3c:4d:5e";
-        wwan0.ipv4_addrs.push_back({"100.64.12.9", 24});
-        wwan0.gateway_v4 = "100.64.12.1";
-        wwan0.is_metered_hint = true;
-
-        nd->set_interfaces({enp3s0, wlan0, tether, wwan0});
+            nd->set_interfaces({enp3s0, wlan0, tether, wwan0});
+        }
         discover = std::make_unique<net_discover::NetDiscover>(
             std::move(nd), cfg_mgr, nullptr, &alerts);
         (void)discover->refresh();
 
-        health_mon::InterfaceHealth h_eth{};
-        h_eth.ifname = "enp3s0";
-        h_eth.native_id = "enp3s0";
-        h_eth.ifindex = 2;
-        h_eth.state = common::WanState::UP_HEALTHY;
-        h_eth.ewma_rtt_ms = 11.4;
-        h_eth.ewma_jitter_ms = 1.2;
-        h_eth.ewma_loss = 0.001;
-        h_eth.stability_score = 0.99;
+        if (!h_opts.zero_wans) {
+            health_mon::InterfaceHealth h_eth{};
+            h_eth.ifname = "enp3s0";
+            h_eth.native_id = "enp3s0";
+            h_eth.ifindex = 2;
+            h_eth.state = common::WanState::UP_HEALTHY;
+            h_eth.ewma_rtt_ms = 11.4;
+            h_eth.ewma_jitter_ms = 1.2;
+            h_eth.ewma_loss = 0.001;
+            h_eth.stability_score = 0.99;
 
-        health_mon::InterfaceHealth h_wifi{};
-        h_wifi.ifname = "wlan0";
-        h_wifi.native_id = "wlan0";
-        h_wifi.ifindex = 3;
-        h_wifi.state = common::WanState::DEGRADED;
-        h_wifi.ewma_rtt_ms = 68.5;
-        h_wifi.ewma_jitter_ms = 18.4;
-        h_wifi.ewma_loss = 0.032;
-        h_wifi.stability_score = 0.72;
+            health_mon::InterfaceHealth h_wifi{};
+            h_wifi.ifname = "wlan0";
+            h_wifi.native_id = "wlan0";
+            h_wifi.ifindex = 3;
+            h_wifi.state = common::WanState::DEGRADED;
+            h_wifi.ewma_rtt_ms = 68.5;
+            h_wifi.ewma_jitter_ms = 18.4;
+            h_wifi.ewma_loss = 0.032;
+            h_wifi.stability_score = 0.72;
 
-        health_mon::InterfaceHealth h_tether{};
-        h_tether.ifname = "enp0s20f0u2";
-        h_tether.native_id = "enp0s20f0u2";
-        h_tether.ifindex = 4;
-        h_tether.state = common::WanState::UP_HEALTHY;
-        h_tether.ewma_rtt_ms = 26.2;
-        h_tether.ewma_jitter_ms = 6.1;
-        h_tether.ewma_loss = 0.004;
-        h_tether.stability_score = 0.94;
+            health_mon::InterfaceHealth h_tether{};
+            h_tether.ifname = "enp0s20f0u2";
+            h_tether.native_id = "enp0s20f0u2";
+            h_tether.ifindex = 4;
+            h_tether.state = common::WanState::UP_HEALTHY;
+            h_tether.ewma_rtt_ms = 26.2;
+            h_tether.ewma_jitter_ms = 6.1;
+            h_tether.ewma_loss = 0.004;
+            h_tether.stability_score = 0.94;
 
-        health_mon::InterfaceHealth h_wwan{};
-        h_wwan.ifname = "wwan0";
-        h_wwan.native_id = "wwan0";
-        h_wwan.ifindex = 5;
-        h_wwan.state = common::WanState::DISABLED_BY_USER;
-        h_wwan.ewma_rtt_ms = 44.0;
-        h_wwan.ewma_jitter_ms = 11.0;
-        h_wwan.ewma_loss = 0.010;
-        h_wwan.stability_score = 0.85;
+            health_mon::InterfaceHealth h_wwan{};
+            h_wwan.ifname = "wwan0";
+            h_wwan.native_id = "wwan0";
+            h_wwan.ifindex = 5;
+            h_wwan.state = common::WanState::DISABLED_BY_USER;
+            h_wwan.ewma_rtt_ms = 44.0;
+            h_wwan.ewma_jitter_ms = 11.0;
+            h_wwan.ewma_loss = 0.010;
+            h_wwan.stability_score = 0.85;
 
-        base_healths = {h_eth, h_wifi, h_tether, h_wwan};
+            base_healths = {h_eth, h_wifi, h_tether, h_wwan};
+        }
         health.set_healths(base_healths);
 
-        bw_meter::InterfaceBandwidth b_eth{};
-        b_eth.ifname = "enp3s0";
-        b_eth.native_id = "enp3s0";
-        b_eth.ifindex = 2;
-        b_eth.rx_bps = 18500000.0;
-        b_eth.tx_bps = 2400000.0;
-        b_eth.torrent_rx_bps = 16200000.0;
-        b_eth.torrent_tx_bps = 2100000.0;
-        b_eth.background_rx_bps = 2300000.0;
-        b_eth.background_tx_bps = 300000.0;
-        b_eth.total_rx_bytes = 4820000000ULL;
-        b_eth.total_tx_bytes = 640000000ULL;
-        b_eth.torrent_rx_bytes = 4100000000ULL;
-        b_eth.torrent_tx_bytes = 560000000ULL;
-        b_eth.ewma_dl_capacity_mbps = 240.0;
-        b_eth.ewma_ul_capacity_mbps = 40.0;
-        b_eth.dl_utilization = 0.62;
-        b_eth.ul_utilization = 0.48;
+        if (!h_opts.zero_wans) {
+            bw_meter::InterfaceBandwidth b_eth{};
+            b_eth.ifname = "enp3s0";
+            b_eth.native_id = "enp3s0";
+            b_eth.ifindex = 2;
+            b_eth.rx_bps = 18500000.0;
+            b_eth.tx_bps = 2400000.0;
+            b_eth.torrent_rx_bps = 16200000.0;
+            b_eth.torrent_tx_bps = 2100000.0;
+            b_eth.background_rx_bps = 2300000.0;
+            b_eth.background_tx_bps = 300000.0;
+            b_eth.total_rx_bytes = 4820000000ULL;
+            b_eth.total_tx_bytes = 640000000ULL;
+            b_eth.torrent_rx_bytes = 4100000000ULL;
+            b_eth.torrent_tx_bytes = 560000000ULL;
+            b_eth.ewma_dl_capacity_mbps = 240.0;
+            b_eth.ewma_ul_capacity_mbps = 40.0;
+            b_eth.dl_utilization = 0.62;
+            b_eth.ul_utilization = 0.48;
 
-        bw_meter::InterfaceBandwidth b_wifi{};
-        b_wifi.ifname = "wlan0";
-        b_wifi.native_id = "wlan0";
-        b_wifi.ifindex = 3;
-        b_wifi.rx_bps = 4200000.0;
-        b_wifi.tx_bps = 680000.0;
-        b_wifi.torrent_rx_bps = 3900000.0;
-        b_wifi.torrent_tx_bps = 600000.0;
-        b_wifi.background_rx_bps = 300000.0;
-        b_wifi.background_tx_bps = 80000.0;
-        b_wifi.total_rx_bytes = 1240000000ULL;
-        b_wifi.total_tx_bytes = 195000000ULL;
-        b_wifi.torrent_rx_bytes = 1120000000ULL;
-        b_wifi.torrent_tx_bytes = 170000000ULL;
-        b_wifi.ewma_dl_capacity_mbps = 65.0;
-        b_wifi.ewma_ul_capacity_mbps = 15.0;
-        b_wifi.dl_utilization = 0.52;
-        b_wifi.ul_utilization = 0.36;
+            bw_meter::InterfaceBandwidth b_wifi{};
+            b_wifi.ifname = "wlan0";
+            b_wifi.native_id = "wlan0";
+            b_wifi.ifindex = 3;
+            b_wifi.rx_bps = 4200000.0;
+            b_wifi.tx_bps = 680000.0;
+            b_wifi.torrent_rx_bps = 3900000.0;
+            b_wifi.torrent_tx_bps = 600000.0;
+            b_wifi.background_rx_bps = 300000.0;
+            b_wifi.background_tx_bps = 80000.0;
+            b_wifi.total_rx_bytes = 1240000000ULL;
+            b_wifi.total_tx_bytes = 195000000ULL;
+            b_wifi.torrent_rx_bytes = 1120000000ULL;
+            b_wifi.torrent_tx_bytes = 170000000ULL;
+            b_wifi.ewma_dl_capacity_mbps = 65.0;
+            b_wifi.ewma_ul_capacity_mbps = 15.0;
+            b_wifi.dl_utilization = 0.52;
+            b_wifi.ul_utilization = 0.36;
 
-        bw_meter::InterfaceBandwidth b_tether{};
-        b_tether.ifname = "enp0s20f0u2";
-        b_tether.native_id = "enp0s20f0u2";
-        b_tether.ifindex = 4;
-        b_tether.rx_bps = 9800000.0;
-        b_tether.tx_bps = 1250000.0;
-        b_tether.torrent_rx_bps = 9400000.0;
-        b_tether.torrent_tx_bps = 1180000.0;
-        b_tether.background_rx_bps = 400000.0;
-        b_tether.background_tx_bps = 70000.0;
-        b_tether.total_rx_bytes = 2150000000ULL;
-        b_tether.total_tx_bytes = 280000000ULL;
-        b_tether.torrent_rx_bytes = 2010000000ULL;
-        b_tether.torrent_tx_bytes = 250000000ULL;
-        b_tether.ewma_dl_capacity_mbps = 110.0;
-        b_tether.ewma_ul_capacity_mbps = 22.0;
-        b_tether.dl_utilization = 0.71;
-        b_tether.ul_utilization = 0.45;
-        b_tether.metered_bytes_used = 3420000000ULL;
+            bw_meter::InterfaceBandwidth b_tether{};
+            b_tether.ifname = "enp0s20f0u2";
+            b_tether.native_id = "enp0s20f0u2";
+            b_tether.ifindex = 4;
+            b_tether.rx_bps = 9800000.0;
+            b_tether.tx_bps = 1250000.0;
+            b_tether.torrent_rx_bps = 9400000.0;
+            b_tether.torrent_tx_bps = 1180000.0;
+            b_tether.background_rx_bps = 400000.0;
+            b_tether.background_tx_bps = 70000.0;
+            b_tether.total_rx_bytes = 2150000000ULL;
+            b_tether.total_tx_bytes = 280000000ULL;
+            b_tether.torrent_rx_bytes = 2010000000ULL;
+            b_tether.torrent_tx_bytes = 250000000ULL;
+            b_tether.ewma_dl_capacity_mbps = 110.0;
+            b_tether.ewma_ul_capacity_mbps = 22.0;
+            b_tether.dl_utilization = 0.71;
+            b_tether.ul_utilization = 0.45;
+            b_tether.metered_bytes_used = 3420000000ULL;
 
-        bw_meter::InterfaceBandwidth b_wwan{};
-        b_wwan.ifname = "wwan0";
-        b_wwan.native_id = "wwan0";
-        b_wwan.ifindex = 5;
-        b_wwan.rx_bps = 0.0;
-        b_wwan.tx_bps = 0.0;
-        b_wwan.total_rx_bytes = 512000000ULL;
-        b_wwan.total_tx_bytes = 64000000ULL;
-        b_wwan.ewma_dl_capacity_mbps = 45.0;
-        b_wwan.ewma_ul_capacity_mbps = 12.0;
-        b_wwan.metered_bytes_used = 512000000ULL;
+            bw_meter::InterfaceBandwidth b_wwan{};
+            b_wwan.ifname = "wwan0";
+            b_wwan.native_id = "wwan0";
+            b_wwan.ifindex = 5;
+            b_wwan.rx_bps = 0.0;
+            b_wwan.tx_bps = 0.0;
+            b_wwan.total_rx_bytes = 512000000ULL;
+            b_wwan.total_tx_bytes = 64000000ULL;
+            b_wwan.ewma_dl_capacity_mbps = 45.0;
+            b_wwan.ewma_ul_capacity_mbps = 12.0;
+            b_wwan.metered_bytes_used = 512000000ULL;
 
-        base_bws = {b_eth, b_wifi, b_tether, b_wwan};
+            base_bws = {b_eth, b_wifi, b_tether, b_wwan};
+        }
         bw.set_bws(base_bws);
 
         peer_sched = std::make_unique<peer_sched::PeerScheduler>(cfg_mgr);
         peer_sched->on_interfaces_updated(discover->snapshot());
         peer_sched->on_health_updated(base_healths);
         peer_sched->on_bandwidth_updated(base_bws);
-        uint64_t conn_id = 1;
-        for (int i = 0; i < 32; ++i) {
-            (void)peer_sched->on_peer_connecting(conn_id, "enp3s0");
-            peer_sched->on_peer_connected(conn_id++, "enp3s0");
-        }
-        for (int i = 0; i < 18; ++i) {
-            (void)peer_sched->on_peer_connecting(conn_id, "enp0s20f0u2");
-            peer_sched->on_peer_connected(conn_id++, "enp0s20f0u2");
-        }
-        for (int i = 0; i < 7; ++i) {
-            (void)peer_sched->on_peer_connecting(conn_id, "wlan0");
-            peer_sched->on_peer_connected(conn_id++, "wlan0");
+        if (!h_opts.zero_wans) {
+            uint64_t conn_id = 1;
+            for (int i = 0; i < 32; ++i) {
+                (void)peer_sched->on_peer_connecting(conn_id, "enp3s0");
+                peer_sched->on_peer_connected(conn_id++, "enp3s0");
+            }
+            for (int i = 0; i < 18; ++i) {
+                (void)peer_sched->on_peer_connecting(conn_id, "enp0s20f0u2");
+                peer_sched->on_peer_connected(conn_id++, "enp0s20f0u2");
+            }
+            for (int i = 0; i < 7; ++i) {
+                (void)peer_sched->on_peer_connecting(conn_id, "wlan0");
+                peer_sched->on_peer_connected(conn_id++, "wlan0");
+            }
         }
         peer_sched->tick();
 
@@ -1142,30 +1175,69 @@ bool stdin_eof_or_stop() {
 int main(int argc, char** argv) {
     std::string bind_addr = "127.0.0.1";
     uint16_t port = 0;
+    HarnessOptions h_opts{};
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--bind" && i + 1 < argc) {
             bind_addr = argv[++i];
         } else if (arg == "--port" && i + 1 < argc) {
             port = static_cast<uint16_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (arg == "--onboarding-completed") {
+            h_opts.onboarding_completed = true;
+        } else if (arg == "--zero-wans") {
+            h_opts.zero_wans = true;
+        } else if (arg == "--disk-status" && i + 1 < argc) {
+            h_opts.disk_status = argv[++i];
+        } else if (arg == "--auth-token" && i + 1 < argc) {
+            h_opts.auth_token = argv[++i];
         }
     }
 
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
-    HarnessFixture fixture;
+    HarnessFixture fixture(h_opts);
 
     UiDependencies deps{};
     deps.config_mgr = fixture.cfg_mgr;
     deps.stats = fixture.stats.get();
     deps.torrent_ctrl = &fixture.engine;
     deps.on_policy_changed = [&]() { fixture.sync_policy_state(); };
+    deps.get_disk_status = [&, h_opts]() -> DiskStatusSnapshot {
+        const auto cfg = fixture.cfg_mgr->snapshot();
+        DiskStatusSnapshot d{};
+        d.path = cfg.general.save_dir;
+        d.total_bytes = 100ULL * 1024ULL * 1024ULL * 1024ULL;
+        d.warn_threshold_bytes = cfg.general.disk_warn_free_bytes;
+        if (h_opts.disk_status == "full") {
+            d.available_bytes = 32ULL * 1024ULL * 1024ULL;
+            d.status = "full";
+        } else if (h_opts.disk_status == "low") {
+            d.available_bytes = 512ULL * 1024ULL * 1024ULL;
+            d.status = "low";
+        } else {
+            d.available_bytes = 50ULL * 1024ULL * 1024ULL * 1024ULL;
+            if (d.warn_threshold_bytes > 0 &&
+                d.available_bytes < d.warn_threshold_bytes) {
+                d.status = "low";
+            } else {
+                d.status = "ok";
+            }
+        }
+        return d;
+    };
+    deps.on_shutdown_requested = [&]() {
+        g_stop_requested.store(true, std::memory_order_release);
+    };
 
     UiServerOptions opts{};
     opts.bind = bind_addr;
     opts.port = port;
     opts.ws_push_interval = std::chrono::milliseconds(500);
+    if (!h_opts.auth_token.empty()) {
+        opts.auth_enabled = true;
+        opts.auth_token = h_opts.auth_token;
+    }
 
     UiServer srv(deps, opts);
     const auto start_res = srv.start();

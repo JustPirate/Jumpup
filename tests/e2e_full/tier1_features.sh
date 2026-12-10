@@ -883,7 +883,8 @@ _t1_f12_06() {
     e2e_full_stop_daemon "$d_pid"
 
     # Second phase: uTP-only (enable_tcp = false, enable_utp = true)
-    local utp_cfg="$T1_WORK/utp.toml" utp_log="$T1_WORK/utp.log" utp_dl="$T1_WORK/dl_utp"
+    mkdir -p "$T1_WORK/utp"
+    local utp_cfg="$T1_WORK/utp.toml" utp_log="$T1_WORK/utp/utp.log" utp_dl="$T1_WORK/dl_utp"
     local utp_port
     utp_port=18192
     e2e_full_write_config "$utp_cfg" "$utp_dl" "$utp_port" $'[general]\nenable_tcp = false\nenable_utp = true\n'
@@ -2824,16 +2825,25 @@ _t1_f22_03() {
     e2e_full_wait_wan_state "$T1_BASE_URL" wan1 "UP_HEALTHY|HEALTHY" 10
     e2e_full_api_post "$T1_BASE_URL" "/api/v1/interfaces/wan0/disable" >/dev/null
     e2e_full_wait_wan_state "$T1_BASE_URL" wan0 "DISABLED" 8
-    local resp tid m0 m1
+    local resp tid m0 m1 saw1=0 tries=0 ss_now
     m0="$(e2e_mark_for_iface wan0)"
     m1="$(e2e_mark_for_iface wan1)"
     resp="$(e2e_full_post_torrent_b64 "$T1_BASE_URL" "$T1_WORK/t.torrent" "$T1_WORK/dl")"
     tid="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id", d.get("infohash", "")))' "$resp")"
-    sleep 1.0
-    local ss_now
-    ss_now="$(ss -tnemp)"
-    ! printf '%s\n' "$ss_now" | grep -q "fwmark:${m0}"
-    printf '%s\n' "$ss_now" | grep -q "fwmark:${m1}"
+    while (( tries < 40 )); do
+        ss_now="$(ss -tnemp 2>/dev/null || true)"
+        if printf '%s\n' "$ss_now" | grep -q "fwmark:${m0}"; then
+            e2e_err "Unexpected outbound socket with disabled wan0 fwmark:${m0}"
+            return 1
+        fi
+        if printf '%s\n' "$ss_now" | grep -q "fwmark:${m1}"; then
+            saw1=1
+            break
+        fi
+        sleep 0.15
+        tries=$((tries + 1))
+    done
+    (( saw1 == 1 )) || { e2e_err "Expected outbound socket with wan1 fwmark:${m1} after disabling wan0"; return 1; }
     e2e_full_wait_torrent "$T1_BASE_URL" "$tid" 25
     e2e_full_stop_daemon "$d_pid"
 }
@@ -2951,10 +2961,16 @@ _t1_f23_05() {
     _t1_boot_env 18175
     local gw_pid
     e2e_full_start_gw_services gw_pid "$T1_CTRL_SOCK" "$T1_GW_READY" --probe-http 198.51.100.10:19010
-    mkdir -p "$T1_WORK/xdg/jumpup"
+    mkdir -p "$T1_WORK/xdg/jumpup" "$T1_WORK/xdg_env/data" "$T1_WORK/xdg_env/state" "$T1_WORK/xdg_env/runtime"
+    chmod 0700 "$T1_WORK/xdg_env/runtime"
     cp "$T1_CFG" "$T1_WORK/xdg/jumpup/config.toml"
 
-    XDG_CONFIG_HOME="$T1_WORK/xdg" HOME="$T1_WORK" "$JUMPUP_DAEMON" >"$T1_LOG" 2>&1 &
+    HOME="$T1_WORK" \
+    XDG_CONFIG_HOME="$T1_WORK/xdg" \
+    XDG_DATA_HOME="$T1_WORK/xdg_env/data" \
+    XDG_STATE_HOME="$T1_WORK/xdg_env/state" \
+    XDG_RUNTIME_DIR="$T1_WORK/xdg_env/runtime" \
+    "$JUMPUP_DAEMON" >"$T1_LOG" 2>&1 &
     local d_pid=$!
     e2e_ns_register_pid "$d_pid"
     local tries=0 ok=0

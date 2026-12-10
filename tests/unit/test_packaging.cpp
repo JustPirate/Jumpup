@@ -10,10 +10,16 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <unistd.h>
+#include <chrono>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -186,7 +192,10 @@ TEST(PackagingTest, GeneratedFilesExistAndHaveExpectedContents) {
     const std::string desktop = read_text_file(pkg_dir / "desktop" / "jumpup.desktop");
     EXPECT_NE(desktop.find("Type=Application\n"), std::string::npos);
     EXPECT_NE(desktop.find("StartupNotify=false\n"), std::string::npos);
-    EXPECT_NE(desktop.find("Exec=" + bindir + "/jumpup-launch\n"), std::string::npos);
+    EXPECT_NE(desktop.find("Exec=" + bindir + "/jumpup-launch %U\n"), std::string::npos);
+    EXPECT_NE(desktop.find("MimeType=x-scheme-handler/magnet;application/x-bittorrent;\n"),
+              std::string::npos);
+    EXPECT_NE(desktop.find("Categories=Network;FileTransfer;P2P;\n"), std::string::npos);
     EXPECT_NE(desktop.find("xdg-open http://127.0.0.1:8080"), std::string::npos);
 
     // jumpup.service assertions
@@ -231,6 +240,12 @@ TEST(PackagingTest, GeneratedFilesExistAndHaveExpectedContents) {
     EXPECT_NE(launcher.find("xdg-open"), std::string::npos);
     EXPECT_NE(launcher.find("systemctl --user"), std::string::npos);
     EXPECT_NE(launcher.find("http://${UI_HOST}:${UI_PORT}"), std::string::npos);
+    EXPECT_NE(launcher.find("/api/v1/auth/status"), std::string::npos);
+    EXPECT_NE(launcher.find("/api/v1/torrents"), std::string::npos);
+    EXPECT_NE(launcher.find("X-JumpUp-Local-Token"), std::string::npos);
+    EXPECT_NE(launcher.find("--data-binary"), std::string::npos);
+    EXPECT_NE(launcher.find("/dev/tcp/$1/$2"), std::string::npos);
+    EXPECT_EQ(launcher.find("/dev/tcp/${_raw_host}"), std::string::npos);
     EXPECT_EQ(launcher.find("LD_PRELOAD"), std::string::npos);
 }
 
@@ -264,7 +279,9 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
             {launcher.string()},
             {{"PATH", test_path},
              {"XDG_CONFIG_HOME", (tmp.path / "empty_cfg").string()},
-             {"HOME", (tmp.path / "empty_home").string()}});
+             {"HOME", (tmp.path / "empty_home").string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
         EXPECT_EQ(read_text_file(out_url_file), "http://127.0.0.1:8080\n");
     }
@@ -275,7 +292,10 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
                         "[ui]\nbind = \"0.0.0.0\"\nport = 9091\n");
         const auto res = run_cmd_capture(
             {launcher.string()},
-            {{"PATH", test_path}, {"XDG_CONFIG_HOME", xdg_cfg.string()}});
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
         EXPECT_EQ(read_text_file(out_url_file), "http://127.0.0.1:9091\n");
     }
@@ -286,7 +306,10 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
                         "[ui]\nbind = \"::\"\nport = 18080\n");
         const auto res = run_cmd_capture(
             {launcher.string()},
-            {{"PATH", test_path}, {"XDG_CONFIG_HOME", xdg_cfg.string()}});
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
         EXPECT_EQ(read_text_file(out_url_file), "http://[::1]:18080\n");
     }
@@ -297,10 +320,436 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
                         "[ui]\nbind = 'fd00::2'\nport = 8085 # inline comment\n");
         const auto res = run_cmd_capture(
             {launcher.string()},
-            {{"PATH", test_path}, {"XDG_CONFIG_HOME", xdg_cfg.string()}});
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
         EXPECT_EQ(read_text_file(out_url_file), "http://[fd00::2]:8085\n");
     }
+}
+
+TEST(PackagingTest, LauncherHelpAndInvalidArguments) {
+    const fs::path launcher = fs::path(JUMPUP_PACKAGING_BIN_DIR) / "bin" / "jumpup-launch";
+    ScopedTempDir tmp("launcher_args");
+    const fs::path stub_bin = tmp.path / "bin";
+    const fs::path xdg_open_log = tmp.path / "xdg_open.log";
+    ASSERT_TRUE(fs::create_directories(stub_bin));
+    write_text_file(stub_bin / "xdg-open",
+                    "#!/bin/sh\nprintf 'OPENED:%s\n' \"$1\" >> \"" +
+                        xdg_open_log.string() + "\"\n");
+    ASSERT_EQ(::chmod((stub_bin / "xdg-open").c_str(), 0755), 0);
+
+    const char* orig_path = std::getenv("PATH");
+    const std::string test_path =
+        stub_bin.string() + (orig_path != nullptr ? std::string(":") + orig_path : "");
+
+    // --help exits 0 without touching daemon or browser.
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--help"},
+            {{"PATH", test_path}, {"DISPLAY", ""}, {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_NE(res.output.find("Usage: jumpup-launch"), std::string::npos);
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+    }
+
+    // Unknown option exits non-zero.
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--no-browser", "--not-a-real-flag"},
+            {{"PATH", test_path}, {"DISPLAY", ""}, {"WAYLAND_DISPLAY", ""}});
+        EXPECT_NE(res.exit_code, 0);
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+    }
+
+    // Non-existent .torrent path fails cleanly without opening browser.
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--no-browser", (tmp.path / "missing.torrent").string()},
+            {{"PATH", test_path}, {"DISPLAY", ""}, {"WAYLAND_DISPLAY", ""}});
+        EXPECT_NE(res.exit_code, 0);
+        EXPECT_NE(res.output.find("not found"), std::string::npos);
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+    }
+
+    // Remote file:// URI is rejected.
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--no-browser", "file://remotehost/tmp/a.torrent"},
+            {{"PATH", test_path}, {"DISPLAY", ""}, {"WAYLAND_DISPLAY", ""}});
+        EXPECT_NE(res.exit_code, 0);
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+    }
+}
+
+TEST(PackagingTest, LauncherMockCurlForwardingAndDaemonStartup) {
+    const fs::path launcher = fs::path(JUMPUP_PACKAGING_BIN_DIR) / "bin" / "jumpup-launch";
+    ScopedTempDir tmp("launcher_mock");
+    const fs::path stub_bin = tmp.path / "bin";
+    const fs::path xdg_cfg = tmp.path / "xdg_cfg";
+    const fs::path xdg_run = tmp.path / "xdg_run";
+    const fs::path xdg_state = tmp.path / "xdg_state";
+    ASSERT_TRUE(fs::create_directories(stub_bin));
+    ASSERT_TRUE(fs::create_directories(xdg_cfg / "jumpup"));
+    ASSERT_TRUE(fs::create_directories(xdg_run / "jumpup"));
+    ASSERT_TRUE(fs::create_directories(xdg_state));
+
+    const fs::path curl_args_file = tmp.path / "curl_args.txt";
+    const fs::path curl_body_file = tmp.path / "curl_body.json";
+    const fs::path xdg_open_log = tmp.path / "xdg_open.log";
+    const fs::path zenity_log = tmp.path / "zenity.log";
+    const fs::path ready_flag = tmp.path / "daemon_ready.flag";
+    const fs::path fail_post_flag = tmp.path / "fail_post.flag";
+    const fs::path daemon_args_file = tmp.path / "daemon_args.txt";
+
+    // Mock curl:
+    // - If "-o /dev/null" (auth/status probe), succeeds iff ready_flag exists.
+    // - Otherwise POSTs: records argv and stdin body, or exits 22 if fail_post_flag exists.
+    write_text_file(
+        stub_bin / "curl",
+        "#!/bin/sh\n"
+        "is_probe=0\n"
+        "for a in \"$@\"; do\n"
+        "  if [ \"$a\" = \"/dev/null\" ]; then is_probe=1; fi\n"
+        "done\n"
+        "if [ \"$is_probe\" -eq 1 ]; then\n"
+        "  if [ -f \"" + ready_flag.string() + "\" ]; then exit 0; fi\n"
+        "  exit 7\n"
+        "fi\n"
+        ": > \"" + curl_args_file.string() + "\"\n"
+        "for a in \"$@\"; do\n"
+        "  printf '%s\\n' \"$a\" >> \"" + curl_args_file.string() + "\"\n"
+        "done\n"
+        "cat > \"" + curl_body_file.string() + "\"\n"
+        "if [ -f \"" + fail_post_flag.string() + "\" ]; then\n"
+        "  printf 'curl: (22) The requested URL returned error: 500\\n' >&2\n"
+        "  exit 22\n"
+        "fi\n"
+        "printf '{\"id\":\"1\"}\\n'\n"
+        "exit 0\n");
+    write_text_file(stub_bin / "xdg-open",
+                    "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"" +
+                        xdg_open_log.string() + "\"\n");
+    write_text_file(stub_bin / "zenity",
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" +
+                        zenity_log.string() + "\"\n");
+    ASSERT_EQ(::chmod((stub_bin / "curl").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "xdg-open").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "zenity").c_str(), 0755), 0);
+
+    const char* orig_path = std::getenv("PATH");
+    const std::string test_path =
+        stub_bin.string() + (orig_path != nullptr ? std::string(":") + orig_path : "");
+
+    // 1) Ready daemon: magnet URI with special chars + X-JumpUp-Local-Token + --no-browser
+    write_text_file(ready_flag, "1");
+    write_text_file(xdg_run / "jumpup" / "local.token", "local-tok-abc123\n");
+    write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                    "[ui]\nbind = \"127.0.0.1\"\nport = 18123\n");
+
+    const std::string special_magnet =
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+        "&dn=Ubuntu+24.04+%22LTS%22+%5Ctest%5C&tr=https%3A%2F%2Ftracker.example%2Fannounce";
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--no-browser", special_magnet},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"XDG_RUNTIME_DIR", xdg_run.string()},
+             {"XDG_STATE_HOME", xdg_state.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+
+        const std::string cargs = read_text_file(curl_args_file);
+        EXPECT_NE(cargs.find("--data-binary\n"), std::string::npos);
+        EXPECT_NE(cargs.find("@-\n"), std::string::npos);
+        EXPECT_NE(cargs.find("Content-Type: application/json\n"), std::string::npos);
+        EXPECT_NE(cargs.find("X-JumpUp-Local-Token: local-tok-abc123\n"),
+                  std::string::npos);
+        EXPECT_NE(cargs.find("http://127.0.0.1:18123/api/v1/torrents\n"),
+                  std::string::npos);
+
+        const std::string cbody = read_text_file(curl_body_file);
+        EXPECT_NE(cbody.find("\"magnet_uri\""), std::string::npos);
+        EXPECT_EQ(cbody.find('\n'), std::string::npos);
+    }
+
+    // 2) LAN bind + ui.auth_token Bearer header + multi-chunk .torrent (>4 KiB, unwrapped base64) + JUMPUP_LAUNCH_NO_BROWSER=1
+    write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                    "[ui]\nbind = \"192.168.1.50\"\nport = 18124\n"
+                    "auth_token = \"lan-config-bearer-secret-99\"\n");
+    const fs::path large_torrent = tmp.path / "large.torrent";
+    {
+        std::string bin_payload;
+        bin_payload.reserve(5000);
+        for (int i = 0; i < 5000; ++i) {
+            bin_payload.push_back(static_cast<char>(i & 0xFF));
+        }
+        write_text_file(large_torrent, bin_payload);
+    }
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), large_torrent.string()},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"XDG_RUNTIME_DIR", xdg_run.string()},
+             {"XDG_STATE_HOME", xdg_state.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", "1"}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+
+        const std::string cargs = read_text_file(curl_args_file);
+        EXPECT_NE(cargs.find("Authorization: Bearer lan-config-bearer-secret-99\n"),
+                  std::string::npos);
+        EXPECT_NE(cargs.find("http://192.168.1.50:18124/api/v1/torrents\n"),
+                  std::string::npos);
+
+        const std::string cbody = read_text_file(curl_body_file);
+        EXPECT_NE(cbody.find("\"torrent_base64\""), std::string::npos);
+        EXPECT_GT(cbody.size(), 6000u);
+        EXPECT_EQ(cbody.find('\n'), std::string::npos);
+        EXPECT_EQ(cbody.find('\r'), std::string::npos);
+    }
+
+    // 3) file:// URI percent-decoding + <config_dir>/{local,ui}.token fallback when XDG_RUNTIME_DIR is unset
+    const fs::path encoded_target = tmp.path / "my torrent + caf\xC3\xA9.torrent";
+    write_text_file(encoded_target, "d8:announce17:http://a.b/ann4:infod4:name4:teste");
+    write_text_file(xdg_cfg / "jumpup" / "local.token", "cfg-dir-local-tok");
+    write_text_file(xdg_cfg / "jumpup" / "ui.token", "cfg-dir-ui-tok");
+    write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                    "[ui]\nbind = \"192.168.1.51\"\nport = 18125\n");
+    const std::string file_uri =
+        "file://" + tmp.path.string() + "/my%20torrent%20%2B%20caf%C3%A9.torrent";
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--no-browser", file_uri},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"XDG_RUNTIME_DIR", ""},
+             {"XDG_STATE_HOME", xdg_state.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        const std::string cargs = read_text_file(curl_args_file);
+        EXPECT_NE(cargs.find("X-JumpUp-Local-Token: cfg-dir-local-tok\n"),
+                  std::string::npos);
+        EXPECT_NE(cargs.find("Authorization: Bearer cfg-dir-ui-tok\n"),
+                  std::string::npos);
+    }
+
+    // 4) Daemon not running initially -> launcher spawns stub jumpup WITHOUT magnet args and polls /api/v1/auth/status
+    std::error_code ec;
+    fs::remove(ready_flag, ec);
+    fs::remove(xdg_cfg / "jumpup" / "local.token", ec);
+    fs::remove(xdg_cfg / "jumpup" / "ui.token", ec);
+    fs::copy_file(launcher, stub_bin / "jumpup-launch",
+                  fs::copy_options::overwrite_existing);
+    ASSERT_EQ(::chmod((stub_bin / "jumpup-launch").c_str(), 0755), 0);
+    write_text_file(
+        stub_bin / "jumpup",
+        "#!/bin/sh\n"
+        ": > \"" + daemon_args_file.string() + "\"\n"
+        "for a in \"$@\"; do printf '%s\\n' \"$a\" >> \"" + daemon_args_file.string() + "\"; done\n"
+        "sleep 0.2\n"
+        "mkdir -p \"" + (xdg_run / "jumpup").string() + "\"\n"
+        "printf 'spawned-local-tok\\n' > \"" + (xdg_run / "jumpup" / "local.token").string() + "\"\n"
+        "printf '1' > \"" + ready_flag.string() + "\"\n"
+        "sleep 2\n");
+    ASSERT_EQ(::chmod((stub_bin / "jumpup").c_str(), 0755), 0);
+    const fs::path custom_cfg = tmp.path / "custom.toml";
+    write_text_file(custom_cfg, "[ui]\nbind = \"127.0.0.1\"\nport = 18126\n");
+    {
+        const auto res = run_cmd_capture(
+            {(stub_bin / "jumpup-launch").string(),
+             "--no-browser",
+             "--config",
+             custom_cfg.string(),
+             "magnet:?xt=urn:btih:deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"XDG_RUNTIME_DIR", xdg_run.string()},
+             {"XDG_STATE_HOME", xdg_state.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_TIMEOUT_SEC", "5"},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        const std::string dargs = read_text_file(daemon_args_file);
+        EXPECT_NE(dargs.find("--non-interactive\n"), std::string::npos);
+        EXPECT_NE(dargs.find("--config\n"), std::string::npos);
+        EXPECT_NE(dargs.find(custom_cfg.string() + "\n"), std::string::npos);
+        EXPECT_EQ(dargs.find("magnet:"), std::string::npos);
+        EXPECT_NE(read_text_file(curl_args_file).find("X-JumpUp-Local-Token: spawned-local-tok\n"),
+                  std::string::npos);
+    }
+
+    // 5) Submission error with GUI DISPLAY set & --no-browser unset triggers zenity --error and exits non-zero.
+    write_text_file(fail_post_flag, "1");
+    {
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--config", custom_cfg.string(),
+             "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"},
+            {{"PATH", test_path},
+             {"DISPLAY", ":99"},
+             {"XDG_RUNTIME_DIR", xdg_run.string()},
+             {"XDG_STATE_HOME", xdg_state.string()},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_NE(res.exit_code, 0);
+        EXPECT_FALSE(fs::exists(xdg_open_log));
+        EXPECT_NE(read_text_file(zenity_log).find("--error"), std::string::npos);
+    }
+}
+
+TEST(PackagingTest, LauncherEndToEndWithLocalPythonHttpServer) {
+    const auto py3 = find_in_path("python3");
+    const auto real_curl = find_in_path("curl");
+    if (!py3.has_value() || !real_curl.has_value()) {
+        GTEST_SKIP() << "python3 or curl not available in PATH";
+    }
+
+    const fs::path launcher = fs::path(JUMPUP_PACKAGING_BIN_DIR) / "bin" / "jumpup-launch";
+    ScopedTempDir tmp("launcher_http");
+    const fs::path port_file = tmp.path / "port.txt";
+    const fs::path log_file = tmp.path / "requests.jsonl";
+    const fs::path server_script = tmp.path / "server.py";
+    const fs::path status_code_file = tmp.path / "post_status.txt";
+    write_text_file(status_code_file, "200");
+
+    write_text_file(
+        server_script,
+        "import http.server, json, os, sys\n"
+        "port_file, log_file, status_file = sys.argv[1:4]\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *args): pass\n"
+        "    def do_GET(self):\n"
+        "        if self.path == '/api/v1/auth/status':\n"
+        "            body = b'{\"auth_required\":true,\"authenticated\":false}'\n"
+        "            self.send_response(200)\n"
+        "            self.send_header('Content-Type', 'application/json')\n"
+        "            self.send_header('Content-Length', str(len(body)))\n"
+        "            self.end_headers()\n"
+        "            self.wfile.write(body)\n"
+        "            return\n"
+        "        self.send_response(404)\n"
+        "        self.end_headers()\n"
+        "    def do_POST(self):\n"
+        "        n = int(self.headers.get('Content-Length', '0'))\n"
+        "        raw = self.rfile.read(n).decode('utf-8')\n"
+        "        rec = {\n"
+        "            'path': self.path,\n"
+        "            'content_type': self.headers.get('Content-Type', ''),\n"
+        "            'local_token': self.headers.get('X-JumpUp-Local-Token', ''),\n"
+        "            'authorization': self.headers.get('Authorization', ''),\n"
+        "            'json': json.loads(raw),\n"
+        "        }\n"
+        "        with open(log_file, 'a', encoding='utf-8') as f:\n"
+        "            f.write(json.dumps(rec) + '\\n')\n"
+        "        with open(status_file, 'r', encoding='utf-8') as f:\n"
+        "            code = int(f.read().strip())\n"
+        "        resp = b'{\"id\":\"1\"}' if code == 200 else b'{\"error\":\"denied\"}'\n"
+        "        self.send_response(code)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(resp)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(resp)\n"
+        "srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)\n"
+        "tmp_port = port_file + '.tmp'\n"
+        "with open(tmp_port, 'w', encoding='utf-8') as f:\n"
+        "    f.write(str(srv.server_address[1]))\n"
+        "os.replace(tmp_port, port_file)\n"
+        "srv.serve_forever()\n");
+
+    const pid_t srv_pid = ::fork();
+    ASSERT_GE(srv_pid, 0);
+    if (srv_pid == 0) {
+        ::execl(py3->c_str(), py3->c_str(), server_script.c_str(),
+                port_file.c_str(), log_file.c_str(), status_code_file.c_str(),
+                nullptr);
+        ::_exit(127);
+    }
+
+    struct ServerGuard {
+        pid_t pid;
+        ~ServerGuard() {
+            if (pid > 0) {
+                ::kill(pid, SIGTERM);
+                int st = 0;
+                ::waitpid(pid, &st, 0);
+            }
+        }
+    } guard{srv_pid};
+
+    std::string port_str;
+    for (int i = 0; i < 100; ++i) {
+        port_str = read_text_file(port_file);
+        if (!port_str.empty()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_FALSE(port_str.empty()) << "Local Python HTTP server did not start";
+
+    const fs::path cfg_path = tmp.path / "config.toml";
+    const fs::path xdg_run = tmp.path / "xdg_run";
+    ASSERT_TRUE(fs::create_directories(xdg_run / "jumpup"));
+    write_text_file(cfg_path,
+                    "[ui]\nbind = \"127.0.0.1\"\nport = " + port_str +
+                        "\nauth_token = \"e2e-bearer-token-012345\"\n");
+    write_text_file(xdg_run / "jumpup" / "local.token", "e2e-local-token-987654\n");
+
+    const fs::path bin_torrent = tmp.path / "multi chunk.torrent";
+    std::string expected_bytes;
+    expected_bytes.reserve(5120);
+    for (int i = 0; i < 5120; ++i) {
+        expected_bytes.push_back(static_cast<char>(i & 0xFF));
+    }
+    write_text_file(bin_torrent, expected_bytes);
+
+    const std::string magnet =
+        "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98"
+        "&dn=Test+%22Quoted%22+%26+Slash%5C&tr=http%3A%2F%2F127.0.0.1%3A6969%2Fannounce";
+    const std::string file_uri =
+        "file://" + tmp.path.string() + "/multi%20chunk.torrent";
+
+    const auto res = run_cmd_capture(
+        {launcher.string(), "--no-browser", magnet, file_uri},
+        {{"JUMPUP_CONFIG", cfg_path.string()},
+         {"XDG_RUNTIME_DIR", xdg_run.string()},
+         {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+    EXPECT_EQ(res.exit_code, 0) << res.output;
+
+    // Verify with python3 that the server decoded both payloads identically.
+    const auto verify_res = run_cmd_capture({
+        py3->string(),
+        "-c",
+        "import base64, json, sys\n"
+        "lines = [json.loads(x) for x in open(sys.argv[1], encoding='utf-8') if x.strip()]\n"
+        "assert len(lines) == 2, len(lines)\n"
+        "for r in lines:\n"
+        "    assert r['path'] == '/api/v1/torrents', r\n"
+        "    assert r['content_type'] == 'application/json', r\n"
+        "    assert r['local_token'] == 'e2e-local-token-987654', r\n"
+        "    assert r['authorization'] == 'Bearer e2e-bearer-token-012345', r\n"
+        "assert lines[0]['json']['magnet_uri'] == sys.argv[2], lines[0]\n"
+        "raw = base64.b64decode(lines[1]['json']['torrent_base64'])\n"
+        "assert raw == open(sys.argv[3], 'rb').read(), len(raw)\n",
+        log_file.string(),
+        magnet,
+        bin_torrent.string(),
+    });
+    EXPECT_EQ(verify_res.exit_code, 0) << verify_res.output;
+
+    // HTTP 401 causes non-zero exit from jumpup-launch.
+    write_text_file(status_code_file, "401");
+    const auto fail_res = run_cmd_capture(
+        {launcher.string(), "--no-browser", "--config", cfg_path.string(), magnet},
+        {{"XDG_RUNTIME_DIR", xdg_run.string()},
+         {"JUMPUP_CONFIG", ""},
+         {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+    EXPECT_NE(fail_res.exit_code, 0);
 }
 
 TEST(PackagingTest, DesktopAndXmlValidators) {
@@ -382,6 +831,95 @@ TEST(PackagingTest, SystemdUnitsValidateWithSystemdAnalyze) {
     }
 
     EXPECT_EQ(res.exit_code, 0) << res.output;
+}
+
+TEST(PackagingTest, LauncherTcpProbePositionalArgsAndInjectionSafety) {
+    const auto bash_bin = find_in_path("bash");
+    if (!bash_bin.has_value()) {
+        GTEST_SKIP() << "bash not found in PATH";
+    }
+
+    const fs::path launcher =
+        fs::path(JUMPUP_PACKAGING_BIN_DIR) / "bin" / "jumpup-launch";
+    ScopedTempDir tmp("launcher_tcp_probe");
+    const fs::path restricted_bin = tmp.path / "bin";
+    const fs::path xdg_cfg = tmp.path / "xdg_cfg";
+    const fs::path xdg_state = tmp.path / "xdg_state";
+    const fs::path out_url_file = tmp.path / "opened_url.txt";
+    const fs::path pwned_file = tmp.path / "pwned_marker";
+    ASSERT_TRUE(fs::create_directories(restricted_bin));
+    ASSERT_TRUE(fs::create_directories(xdg_cfg / "jumpup"));
+    ASSERT_TRUE(fs::create_directories(xdg_state));
+
+    // Populate a PATH with bash and core utilities, intentionally omitting curl & python3.
+    std::error_code ec;
+    fs::create_symlink(*bash_bin, restricted_bin / "bash", ec);
+    ASSERT_FALSE(ec);
+    for (const std::string_view util :
+         {"awk", "dirname", "mkdir", "sleep", "tr", "nohup", "cat"}) {
+        if (const auto found = find_in_path(util)) {
+            fs::create_symlink(*found, restricted_bin / std::string(util), ec);
+            ASSERT_FALSE(ec) << util;
+        }
+    }
+
+    write_text_file(restricted_bin / "xdg-open",
+                    "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"" +
+                        out_url_file.string() + "\"\n");
+    write_text_file(restricted_bin / "jumpup", "#!/bin/sh\nexit 1\n");
+    ASSERT_EQ(::chmod((restricted_bin / "xdg-open").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((restricted_bin / "jumpup").c_str(), 0755), 0);
+
+    // 1) Real bash /dev/tcp/$1/$2 probe succeeds against a listening loopback socket.
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ASSERT_GE(listen_fd, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = 0;
+    ASSERT_EQ(::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr), 1);
+    ASSERT_EQ(
+        ::bind(listen_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)),
+        0);
+    ASSERT_EQ(::listen(listen_fd, 4), 0);
+    socklen_t addr_len = sizeof(addr);
+    ASSERT_EQ(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr),
+                            &addr_len),
+              0);
+    const uint16_t bound_port = ntohs(addr.sin_port);
+    ASSERT_NE(bound_port, 0u);
+
+    const fs::path cfg_path = xdg_cfg / "jumpup" / "config.toml";
+    write_text_file(cfg_path,
+                    "[ui]\nbind = \"127.0.0.1\"\nport = " +
+                        std::to_string(bound_port) + "\n");
+
+    const auto ok_res = run_cmd_capture(
+        {launcher.string()},
+        {{"PATH", restricted_bin.string()},
+         {"XDG_CONFIG_HOME", xdg_cfg.string()},
+         {"XDG_STATE_HOME", xdg_state.string()},
+         {"JUMPUP_CONFIG", ""},
+         {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+    ::close(listen_fd);
+    EXPECT_EQ(ok_res.exit_code, 0) << ok_res.output;
+    EXPECT_EQ(read_text_file(out_url_file),
+              "http://127.0.0.1:" + std::to_string(bound_port) + "\n");
+
+    // 2) Malicious ui.bind payload must not execute shell commands inside bash -c /dev/tcp probe.
+    write_text_file(cfg_path,
+                    "[ui]\nbind = \"127.0.0.1/$(touch " + pwned_file.string() +
+                        ")\"\nport = 8080\n");
+    const auto inj_res = run_cmd_capture(
+        {launcher.string(), "--no-browser"},
+        {{"PATH", restricted_bin.string()},
+         {"XDG_CONFIG_HOME", xdg_cfg.string()},
+         {"XDG_STATE_HOME", xdg_state.string()},
+         {"JUMPUP_CONFIG", ""},
+         {"JUMPUP_LAUNCH_TIMEOUT_SEC", "1"},
+         {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+    EXPECT_NE(inj_res.exit_code, 0);
+    EXPECT_FALSE(fs::exists(pwned_file))
+        << "Shell command injection occurred via bash /dev/tcp probe";
 }
 
 }  // namespace

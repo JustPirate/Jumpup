@@ -36,6 +36,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include("${CMAKE_CURRENT_LIST_DIR}/packaging_tests.cmake")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/platform_tests.cmake" OPTIONAL)
+include("${CMAKE_CURRENT_LIST_DIR}/desktop_tests.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_LIST_DIR}/config_tests.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_LIST_DIR}/diag_tests.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_LIST_DIR}/net_discover_tests.cmake" OPTIONAL)
@@ -59,6 +60,7 @@ if(TARGET jumpup)
         PRIVATE
             jumpup_common
             jumpup_platform
+            jumpup_platform_desktop
             jumpup_config
             jumpup_diag
             jumpup_net_discover

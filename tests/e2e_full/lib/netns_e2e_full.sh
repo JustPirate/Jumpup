@@ -857,6 +857,16 @@ e2e_full_start_daemon() {
     local log_file="$5"
     shift 5
 
+    local xdg_root
+    xdg_root="$(dirname -- "$log_file")/xdg_env"
+    mkdir -p "$xdg_root/home" "$xdg_root/data" "$xdg_root/config" "$xdg_root/state" "$xdg_root/runtime"
+    chmod 0700 "$xdg_root/runtime"
+
+    HOME="$xdg_root/home" \
+    XDG_DATA_HOME="$xdg_root/data" \
+    XDG_CONFIG_HOME="$xdg_root/config" \
+    XDG_STATE_HOME="$xdg_root/state" \
+    XDG_RUNTIME_DIR="$xdg_root/runtime" \
     "$JUMPUP_DAEMON" --config "$config_path" --ui-bind "$ui_bind" --ui-port "$ui_port" "$@" >"$log_file" 2>&1 &
     local pid=$!
     e2e_ns_register_pid "$pid"

@@ -1,5 +1,8 @@
+#include "jumpup/common/crypto.hpp"
 #include "jumpup/config/config.hpp"
 #include "jumpup/config/config_manager.hpp"
+#include "jumpup/diag/error_formatter.hpp"
+#include "jumpup/stats/json.hpp"
 
 #include <gtest/gtest.h>
 
@@ -1136,6 +1139,320 @@ TEST(DownloadPathValidationTest,
         (void)::chmod(ro_dir.c_str(), 0755);
     }
 #endif
+}
+
+TEST(CryptoPrimitivesTest, Sha256HmacPbkdf2AndPasswordHashing) {
+    using namespace jumpup::common::crypto;
+
+    // SHA-256 (RFC 6234 / NIST)
+    const auto d_empty = sha256("");
+    EXPECT_EQ(to_hex_lower(d_empty.data(), d_empty.size()),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const auto d_abc = sha256("abc");
+    EXPECT_EQ(to_hex_lower(d_abc.data(), d_abc.size()),
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const auto d_448 =
+        sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+    EXPECT_EQ(to_hex_lower(d_448.data(), d_448.size()),
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+    // HMAC-SHA256 (RFC 4231)
+    const std::string key1(20, '\x0b');
+    const auto h1 = hmac_sha256(key1, "Hi There");
+    EXPECT_EQ(to_hex_lower(h1.data(), h1.size()),
+              "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+
+    const auto h2 = hmac_sha256("Jefe", "what do ya want for nothing?");
+    EXPECT_EQ(to_hex_lower(h2.data(), h2.size()),
+              "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+    const std::string key_long(131, '\xaa');
+    const auto h_long = hmac_sha256(
+        key_long, "Test Using Larger Than Block-Size Key - Hash Key First");
+    EXPECT_EQ(to_hex_lower(h_long.data(), h_long.size()),
+              "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+
+    // PBKDF2-HMAC-SHA256 (RFC 6070 / RFC 8018)
+    const auto p1 = pbkdf2_hmac_sha256("password", "salt", 1);
+    EXPECT_EQ(to_hex_lower(p1.data(), p1.size()),
+              "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    const auto p2 = pbkdf2_hmac_sha256("password", "salt", 2);
+    EXPECT_EQ(to_hex_lower(p2.data(), p2.size()),
+              "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+    const auto p4096 = pbkdf2_hmac_sha256("password", "salt", 4096);
+    EXPECT_EQ(to_hex_lower(p4096.data(), p4096.size()),
+              "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
+
+    // Constant-time comparison
+    EXPECT_TRUE(constant_time_equals("abcdef", "abcdef"));
+    EXPECT_FALSE(constant_time_equals("abcdef", "abcdeg"));
+    EXPECT_FALSE(constant_time_equals("abcdef", "abcde"));
+
+    // CSPRNG token generation
+    EXPECT_FALSE(generate_random_hex_token(0).has_value());
+    const auto tok1 = generate_random_hex_token(32);
+    const auto tok2 = generate_random_hex_token(32);
+    ASSERT_TRUE(tok1.has_value());
+    ASSERT_TRUE(tok2.has_value());
+    EXPECT_EQ(tok1.value().size(), 64u);
+    EXPECT_EQ(tok2.value().size(), 64u);
+    EXPECT_NE(tok1.value(), tok2.value());
+
+    // Password hashing & verification
+    const std::string encoded = hash_password("CorrectHorseBatteryStaple", 10000);
+    EXPECT_TRUE(is_valid_password_hash(encoded));
+    EXPECT_EQ(encoded.rfind("pbkdf2-sha256$10000$", 0), 0u);
+    EXPECT_TRUE(verify_password("CorrectHorseBatteryStaple", encoded));
+    EXPECT_FALSE(verify_password("WrongPassword", encoded));
+
+    // Rejects malformed / weak iteration hashes
+    EXPECT_FALSE(is_valid_password_hash("not-a-hash"));
+    EXPECT_FALSE(is_valid_password_hash(
+        "pbkdf2-sha256$9999$0123456789abcdef0123456789abcdef$"
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+    EXPECT_FALSE(verify_password(
+        "secret",
+        "pbkdf2-sha256$5000$0123456789abcdef0123456789abcdef$"
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+}
+
+TEST(ConfigUiHelpersTest, LoopbackBindAndAuthRequirementChecks) {
+    EXPECT_TRUE(is_loopback_bind("127.0.0.1"));
+    EXPECT_TRUE(is_loopback_bind("127.0.1.1"));
+    EXPECT_TRUE(is_loopback_bind("127.255.255.254"));
+    EXPECT_TRUE(is_loopback_bind("::1"));
+    EXPECT_TRUE(is_loopback_bind("[::1]"));
+    EXPECT_TRUE(is_loopback_bind("localhost"));
+    EXPECT_TRUE(is_loopback_bind("  LOCALHOST  "));
+
+    EXPECT_FALSE(is_loopback_bind(""));
+    EXPECT_FALSE(is_loopback_bind("0.0.0.0"));
+    EXPECT_FALSE(is_loopback_bind("::"));
+    EXPECT_FALSE(is_loopback_bind("192.168.1.50"));
+    EXPECT_FALSE(is_loopback_bind("10.0.0.1"));
+    EXPECT_FALSE(is_loopback_bind("fe80::1"));
+    EXPECT_FALSE(is_loopback_bind("127.0.0.256"));
+    EXPECT_FALSE(is_loopback_bind("[::1"));
+    EXPECT_FALSE(is_loopback_bind("example.com"));
+
+    UiConfig ui_default{};
+    EXPECT_FALSE(is_ui_auth_required(ui_default));
+
+    UiConfig ui_opt_in{};
+    ui_opt_in.auth_enabled = true;
+    EXPECT_TRUE(is_ui_auth_required(ui_opt_in));
+
+    UiConfig ui_lan{};
+    ui_lan.bind = "0.0.0.0";
+    EXPECT_TRUE(is_ui_auth_required(ui_lan));
+
+    UiConfig ui_tok{};
+    ui_tok.auth_token = "0123456789abcdef";
+    EXPECT_TRUE(is_ui_auth_required(ui_tok));
+
+    UiConfig ui_pw{};
+    ui_pw.auth_password_hash =
+        jumpup::common::crypto::hash_password("pw", 10000);
+    EXPECT_TRUE(is_ui_auth_required(ui_pw));
+}
+
+TEST(ConfigConsumerAndSecurityTest,
+     NewGeneralAndUiFieldsRoundTripValidateAndPatch) {
+    const JumpUpConfig defaults{};
+    EXPECT_FALSE(defaults.general.enable_upnp);
+    EXPECT_FALSE(defaults.general.enable_natpmp);
+    EXPECT_FALSE(defaults.general.onboarding_completed);
+    EXPECT_TRUE(defaults.general.enable_notifications);
+    EXPECT_EQ(defaults.general.disk_warn_free_bytes, 1073741824ULL);
+    EXPECT_TRUE(defaults.general.pause_on_disk_full);
+
+    EXPECT_FALSE(defaults.ui.auth_enabled);
+    EXPECT_TRUE(defaults.ui.auth_token.empty());
+    EXPECT_EQ(defaults.ui.auth_username, "jumpup");
+    EXPECT_TRUE(defaults.ui.auth_password_hash.empty());
+    EXPECT_TRUE(defaults.ui.enable_tray);
+    EXPECT_TRUE(defaults.ui.allowed_origins.empty());
+
+    JumpUpConfig custom{};
+    custom.general.enable_upnp = true;
+    custom.general.enable_natpmp = true;
+    custom.general.onboarding_completed = true;
+    custom.general.enable_notifications = false;
+    custom.general.disk_warn_free_bytes = 2147483648ULL;
+    custom.general.pause_on_disk_full = false;
+
+    custom.ui.bind = "192.168.1.50";
+    custom.ui.port = 9090;
+    custom.ui.auth_enabled = true;
+    custom.ui.auth_token = "super_secret_token_1234567890";
+    custom.ui.auth_username = "alice";
+    custom.ui.auth_password_hash =
+        jumpup::common::crypto::hash_password("s3cr3t!", 10000);
+    custom.ui.enable_tray = false;
+    custom.ui.allowed_origins = {
+        "https://jumpup.lan:8443",
+        "http://127.0.0.1:3000",
+        "http://[::1]:8080",
+    };
+
+    const auto toml_res = serialize_toml(custom);
+    ASSERT_TRUE(toml_res.has_value()) << toml_res.error().message;
+    const auto reparsed = parse_toml(toml_res.value());
+    ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+    EXPECT_EQ(reparsed.value(), custom);
+
+    // Validation failures for [ui] security fields
+    const std::string_view bad_ui_cases[] = {
+        "[ui]\nauth_token = \"too_short\"\n",
+        "[ui]\nauth_token = \"abcdefghijklmnop qrst\"\n",
+        "[ui]\nauth_token = \"abcdefghijklmnop\\nqrst\"\n",
+        "[ui]\nauth_password_hash = \"bad_hash_format\"\n",
+        "[ui]\nauth_password_hash = \"pbkdf2-sha256$5000$0123456789abcdef0123456789abcdef$0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n",
+        "[ui]\nauth_username = \"\"\nauth_password_hash = \"pbkdf2-sha256$10000$0123456789abcdef0123456789abcdef$0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n",
+        "[ui]\nallowed_origins = [\"jumpup.lan:8443\"]\n",
+        "[ui]\nallowed_origins = [\"ftp://jumpup.lan\"]\n",
+        "[ui]\nallowed_origins = [\"https://jumpup.lan/path\"]\n",
+        "[ui]\nallowed_origins = [\"https://jumpup.lan?q=1\"]\n",
+        "[ui]\nallowed_origins = [\"https://jumpup.lan:0\"]\n",
+        "[ui]\nallowed_origins = [\"https://jumpup lan\"]\n",
+    };
+    for (const auto bad : bad_ui_cases) {
+        const auto res = parse_toml(bad);
+        ASSERT_FALSE(res.has_value()) << "Expected failure for:\n" << bad;
+        EXPECT_EQ(res.error().err_no, EINVAL) << bad;
+    }
+
+    // ConfigManager GeneralPolicyPatch & UiPolicyPatch
+    auto mgr_res = ConfigManager::create_validated(custom);
+    ASSERT_TRUE(mgr_res.has_value()) << mgr_res.error().message;
+    auto& mgr = *mgr_res.value();
+
+    GeneralPolicyPatch gp{};
+    gp.enable_upnp = false;
+    gp.enable_natpmp = false;
+    gp.onboarding_completed = false;
+    gp.enable_notifications = true;
+    gp.disk_warn_free_bytes = 0ULL;
+    gp.pause_on_disk_full = true;
+    const auto g_upd = mgr.update_general_config(gp);
+    ASSERT_TRUE(g_upd.has_value()) << g_upd.error().message;
+    EXPECT_FALSE(g_upd.value().enable_upnp);
+    EXPECT_FALSE(g_upd.value().enable_natpmp);
+    EXPECT_FALSE(g_upd.value().onboarding_completed);
+    EXPECT_TRUE(g_upd.value().enable_notifications);
+    EXPECT_EQ(g_upd.value().disk_warn_free_bytes, 0ULL);
+    EXPECT_TRUE(g_upd.value().pause_on_disk_full);
+
+    UiPolicyPatch up{};
+    up.enable_tray = true;
+    const auto u_upd = mgr.update_ui_config(up);
+    ASSERT_TRUE(u_upd.has_value()) << u_upd.error().message;
+    EXPECT_TRUE(u_upd.value().enable_tray);
+    EXPECT_EQ(u_upd.value().auth_token, custom.ui.auth_token);
+    EXPECT_EQ(u_upd.value().auth_password_hash, custom.ui.auth_password_hash);
+}
+
+TEST(StatsJsonRedactionTest, RedactsUiSecretsAndEmitsNewGeneralFields) {
+    JumpUpConfig cfg{};
+    cfg.general.enable_upnp = true;
+    cfg.general.enable_natpmp = true;
+    cfg.general.onboarding_completed = true;
+    cfg.general.enable_notifications = false;
+    cfg.general.disk_warn_free_bytes = 536870912ULL;
+    cfg.general.pause_on_disk_full = false;
+
+    cfg.ui.bind = "0.0.0.0";
+    cfg.ui.port = 8443;
+    cfg.ui.auth_enabled = true;
+    cfg.ui.auth_token = "VERY_SECRET_TOKEN_VALUE_DO_NOT_LEAK";
+    cfg.ui.auth_username = "operator";
+    cfg.ui.auth_password_hash =
+        jumpup::common::crypto::hash_password("TopSecretPassword!", 10000);
+    cfg.ui.enable_tray = false;
+    cfg.ui.allowed_origins = {"https://jumpup.lan:8443"};
+
+    const std::string dumped = jumpup::stats::dump_json(jumpup::stats::to_json(cfg));
+    EXPECT_EQ(dumped.find(cfg.ui.auth_token), std::string::npos);
+    EXPECT_EQ(dumped.find(cfg.ui.auth_password_hash), std::string::npos);
+    EXPECT_EQ(dumped.find("auth_token"), std::string::npos);
+    EXPECT_EQ(dumped.find("auth_password_hash"), std::string::npos);
+
+    const auto parsed = jumpup::stats::parse_json(dumped);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    const auto* gen = parsed.value().find("general");
+    ASSERT_NE(gen, nullptr);
+    EXPECT_EQ(gen->find("enable_upnp")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(gen->find("enable_natpmp")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(gen->find("onboarding_completed")->as_bool(),
+              std::optional<bool>(true));
+    EXPECT_EQ(gen->find("enable_notifications")->as_bool(),
+              std::optional<bool>(false));
+    EXPECT_EQ(gen->find("disk_warn_free_bytes")->as_uint64(),
+              std::optional<uint64_t>(536870912ULL));
+    EXPECT_EQ(gen->find("pause_on_disk_full")->as_bool(),
+              std::optional<bool>(false));
+
+    const auto* ui = parsed.value().find("ui");
+    ASSERT_NE(ui, nullptr);
+    EXPECT_EQ(*ui->find("bind")->as_string(), "0.0.0.0");
+    EXPECT_EQ(ui->find("port")->as_uint64(), std::optional<uint64_t>(8443u));
+    EXPECT_EQ(ui->find("auth_enabled")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(ui->find("auth_required")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(*ui->find("auth_username")->as_string(), "operator");
+    EXPECT_EQ(ui->find("has_token")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(ui->find("has_password")->as_bool(), std::optional<bool>(true));
+    EXPECT_EQ(ui->find("enable_tray")->as_bool(), std::optional<bool>(false));
+    ASSERT_NE(ui->find("allowed_origins")->as_array(), nullptr);
+    ASSERT_EQ(ui->find("allowed_origins")->as_array()->size(), 1u);
+    EXPECT_EQ(*ui->find("allowed_origins")->as_array()->at(0).as_string(),
+              "https://jumpup.lan:8443");
+    EXPECT_EQ(ui->find("auth_token"), nullptr);
+    EXPECT_EQ(ui->find("auth_password_hash"), nullptr);
+}
+
+TEST(ErrorFormatterTest, TranslatesErrnoAndUiErrorsHumanFriendly) {
+    using namespace jumpup::diag;
+
+    const auto perm = translate_error(EPERM, "Polkit denied");
+    EXPECT_EQ(perm.code, "permission_denied");
+    EXPECT_FALSE(perm.summary.empty());
+    EXPECT_FALSE(perm.hint.empty());
+
+    EXPECT_EQ(translate_error(EACCES).code, "permission_denied");
+    EXPECT_EQ(translate_error(0, "CAP_NET_ADMIN required").code,
+              "permission_denied");
+
+    EXPECT_EQ(translate_error(ENOSPC).code, "disk_full");
+    EXPECT_EQ(translate_error(0, "disk_full").code, "disk_full");
+    EXPECT_EQ(translate_error(EADDRINUSE).code, "port_in_use");
+    EXPECT_EQ(translate_error(ENOENT).code, "path_not_found");
+    EXPECT_EQ(translate_error(ECONNREFUSED, "", "nethelper").code,
+              "nethelper_unavailable");
+    EXPECT_EQ(translate_error(ETIMEDOUT, "", "nethelper").code,
+              "nethelper_unavailable");
+    EXPECT_EQ(translate_error(ENOTCONN, "", "nethelper").code,
+              "nethelper_unavailable");
+    EXPECT_EQ(translate_error(EAFNOSUPPORT, "", "mptcp").code,
+              "mptcp_unsupported");
+    EXPECT_EQ(translate_error(EOPNOTSUPP, "", "mptcp").code,
+              "mptcp_unsupported");
+
+    const char* ui_codes[] = {
+        "auth_required",
+        "invalid_credentials",
+        "csrf_invalid",
+        "invalid_host",
+        "invalid_origin",
+        "unsupported_media_type",
+        "rate_limited",
+        "invalid_torrent",
+    };
+    for (const char* code : ui_codes) {
+        const auto fe = translate_ui_error(code);
+        EXPECT_EQ(fe.code, code);
+        EXPECT_FALSE(fe.summary.empty());
+        EXPECT_FALSE(fe.hint.empty());
+    }
 }
 
 }  // namespace

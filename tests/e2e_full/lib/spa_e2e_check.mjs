@@ -1211,6 +1211,29 @@ async function runCheck(opts) {
     // 6. Verify R3 dashboard controls & bindings
     checkR3Coverage(html, rawScriptTexts, doc);
 
+    // 6b. Handle first-run onboarding modal if open (onboarding_completed === false)
+    const onbModal = doc.getElementById("onboarding-modal");
+    if (onbModal && !onbModal.classList.contains("hidden")) {
+      const saveDirInp = doc.getElementById("onb-save-dir");
+      if (saveDirInp && !saveDirInp.value) {
+        saveDirInp.value = "/tmp/jumpup-downloads";
+      }
+      const nextBtn = doc.getElementById("btn-onboarding-next");
+      const finishBtn = doc.getElementById("btn-onboarding-finish");
+      if (nextBtn) nextBtn.click();
+      if (nextBtn) nextBtn.click();
+      if (finishBtn) finishBtn.click();
+      const onbClosed = await pollUntil(
+        async () => onbModal.classList.contains("hidden"),
+        opts.timeoutMs,
+        50
+      );
+      if (!onbClosed) {
+        throw new Error("Onboarding modal did not close after clicking #btn-onboarding-finish");
+      }
+      log("Verified #onboarding-modal completion in SPA E2E check");
+    }
+
     // Verify SPA actually fetched live API or received live WS telemetry and updated DOM
     const bodySnapshot = (doc.body.textContent + "\n" + doc.body.innerHTML).toLowerCase();
     if (activeIfaceNames.length > 0 && !activeIfaceNames.some((n) => bodySnapshot.includes(n.toLowerCase()))) {

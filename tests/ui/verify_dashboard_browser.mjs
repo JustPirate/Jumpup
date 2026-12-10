@@ -205,8 +205,8 @@ class CdpClient {
   }
 }
 
-async function startHarness(harnessPath, log) {
-  const child = spawn(harnessPath, [], {
+async function startHarness(harnessPath, log, extraArgs = []) {
+  const child = spawn(harnessPath, extraArgs, {
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stdoutBuf = "";
@@ -684,6 +684,83 @@ async function main() {
     await setViewport(cdp, 1440, 900);
     await cdp.send("Page.navigate", { url: `${baseUrl}/` });
 
+    // 0. Verify First-Run Onboarding Wizard opens when onboarding_completed === false, completes, and persists across reload
+    if (!opts.url) {
+      await waitFor(
+        async () =>
+          await cdp.eval(`(() => {
+            const m = document.getElementById("onboarding-modal");
+            return Boolean(m && !m.classList.contains("hidden") && getComputedStyle(m).display !== "none");
+          })()`),
+        8000,
+        100,
+        "#onboarding-modal auto-open on first run"
+      );
+      await cdp.eval(`(() => {
+        const upnp = document.getElementById("onb-enable-upnp");
+        if (upnp && !upnp.checked) upnp.click();
+      })()`);
+      await clickBySelector(cdp, "#btn-onboarding-next");
+      await waitFor(
+        async () =>
+          await cdp.eval(`(() => {
+            const s2 = document.getElementById("onb-step-2");
+            const list = document.getElementById("onb-wan-list");
+            return Boolean(s2 && !s2.classList.contains("hidden") && list && list.textContent.includes("enp3s0"));
+          })()`),
+        3000,
+        60,
+        "onboarding step 2 WAN list"
+      );
+      await clickBySelector(cdp, "#btn-onboarding-next");
+      await waitFor(
+        async () =>
+          await cdp.eval(`(() => {
+            const s3 = document.getElementById("onb-step-3");
+            return Boolean(s3 && !s3.classList.contains("hidden"));
+          })()`),
+        3000,
+        60,
+        "onboarding step 3 summary"
+      );
+      await clickBySelector(cdp, "#btn-onboarding-finish");
+      await waitFor(
+        async () =>
+          await cdp.eval(`(() => {
+            const m = document.getElementById("onboarding-modal");
+            return Boolean(m && (m.classList.contains("hidden") || getComputedStyle(m).display === "none"));
+          })()`),
+        4000,
+        80,
+        "#onboarding-modal closed after finish"
+      );
+      await waitFor(async () => {
+        const stRes = await fetch(`${baseUrl}/api/v1/status`);
+        const st = await stRes.json();
+        return Boolean(st.ui ? st.ui.onboarding_completed : st.general?.onboarding_completed);
+      }, 4000, 80, "onboarding_completed persisted in /api/v1/status");
+
+      // Reload page and confirm onboarding modal stays closed
+      await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+      await waitFor(
+        async () =>
+          await cdp.eval(`(() => {
+            const dl = document.getElementById("kpi-dl-rate");
+            return dl && dl.textContent.trim() !== "" && dl.textContent.trim() !== "—";
+          })()`),
+        8000,
+        100,
+        "post-onboarding reload hydration"
+      );
+      await sleep(200);
+      const stillClosed = await cdp.eval(`(() => {
+        const m = document.getElementById("onboarding-modal");
+        return Boolean(m && (m.classList.contains("hidden") || getComputedStyle(m).display === "none"));
+      })()`);
+      assert(stillClosed, "#onboarding-modal reopened unexpectedly after reload");
+      log("First-run onboarding wizard verified and persisted across reload");
+    }
+
     // 1. Wait for live WS telemetry & DOM hydration
     await waitFor(
       async () =>
@@ -1081,6 +1158,19 @@ async function main() {
       if (cb && cb.checked !== ${JSON.stringify(mptcpDirtyState.before)}) cb.click();
     })()`);
 
+    // Verify Optional Advanced Feature MPTCP framing, new settings toggles, and Run Setup Wizard button
+    const mptcpFramingOk = await cdp.eval(`(() => {
+      const p = document.getElementById("panel-settings");
+      const badge = document.getElementById("mptcp-optional-badge");
+      const note = document.getElementById("mptcp-optional-note");
+      return Boolean(
+        p &&
+        badge && badge.textContent.includes("Optional Advanced Feature") &&
+        note && note.textContent.toLowerCase().includes("without mptcp")
+      );
+    })()`);
+    assert(mptcpFramingOk, "Missing Optional Advanced Feature badge or explanatory note on MPTCP panel");
+
     const settingsSaved = await cdp.eval(`(() => {
       const p = document.getElementById("panel-settings");
       const maxConn = p.querySelector("#tab-max-conn") || [...p.querySelectorAll("input")].find(i => /max[-_]conn(?!.*item)/i.test(i.name + " " + i.id + " " + (i.closest(".field, label")?.textContent || "")));
@@ -1088,6 +1178,10 @@ async function main() {
       maxConn.value = "310";
       maxConn.dispatchEvent(new Event("input", { bubbles: true }));
       maxConn.dispatchEvent(new Event("change", { bubbles: true }));
+      const natpmp = document.getElementById("tab-enable-natpmp");
+      if (natpmp && !natpmp.checked) natpmp.click();
+      const tray = document.getElementById("tab-enable-tray");
+      if (tray && tray.checked) tray.click();
       const saveBt = p.querySelector("#btn-save-tab-settings") || [...p.querySelectorAll("button")].find(b => /save settings/i.test(b.textContent));
       if (!saveBt) return false;
       saveBt.click();
@@ -1096,8 +1190,33 @@ async function main() {
     assert(settingsSaved, "Could not find Save button in #panel-settings");
     await waitFor(async () => {
       const r = await (await fetch(`${baseUrl}/api/v1/settings`)).json();
-      return r.max_connections === 310;
+      const trayOk = r.ui ? (r.ui.enable_tray === false) : true;
+      return r.max_connections === 310 && r.enable_natpmp === true && trayOk;
     }, 4000, 80, "POST /api/v1/settings persistence");
+
+    // Verify Run Setup Wizard button re-opens onboarding modal and Skip closes it
+    await clickBySelector(cdp, "#btn-run-setup-wizard");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("onboarding-modal");
+          return Boolean(m && !m.classList.contains("hidden") && getComputedStyle(m).display !== "none");
+        })()`),
+      3000,
+      60,
+      "Run Setup Wizard re-opens #onboarding-modal"
+    );
+    await clickBySelector(cdp, "#btn-onboarding-skip");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("onboarding-modal");
+          return Boolean(m && (m.classList.contains("hidden") || getComputedStyle(m).display === "none"));
+        })()`),
+      3000,
+      60,
+      "#onboarding-modal closed after skip"
+    );
 
     const mptcpSaved = await cdp.eval(`(() => {
       const p = document.getElementById("panel-settings");
@@ -1381,6 +1500,172 @@ async function main() {
     if (opts.runSpaCheck) {
       await runSpaE2eScript(baseUrl, log);
     }
+
+    // 14. Additional M5 UX checks against dedicated harness modes (zero-WAN, disk-full, auth+CSRF, graceful quit)
+    if (!opts.url) {
+      const harnessPath = resolveHarnessPath(opts.harness);
+
+      // 14a. Zero-WAN + Disk-Full banners
+      const zeroHarness = await startHarness(harnessPath, log, [
+        "--onboarding-completed",
+        "--zero-wans",
+        "--disk-status",
+        "full",
+      ]);
+      try {
+        await cdp.send("Page.navigate", { url: `${zeroHarness.url}/` });
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const allDown = document.getElementById("all-down-banner");
+              const disk = document.getElementById("disk-banner");
+              return Boolean(
+                allDown && !allDown.classList.contains("hidden") &&
+                allDown.textContent.includes("No WAN interfaces detected") &&
+                disk && !disk.classList.contains("hidden") &&
+                disk.classList.contains("banner-danger")
+              );
+            })()`),
+          6000,
+          100,
+          "zero-WAN and disk-full banners visible"
+        );
+        log("Zero-WAN and disk-full banners verified");
+      } finally {
+        await stopChild(zeroHarness.child, true);
+      }
+
+      // 14b. Auth login modal, CSRF token enforcement, Sign Out, and Graceful Quit
+      const authTok = "browser-auth-token-0123456789abcdef";
+      const authHarness = await startHarness(harnessPath, log, [
+        "--onboarding-completed",
+        "--auth-token",
+        authTok,
+      ]);
+      try {
+        await cdp.send("Page.navigate", { url: `${authHarness.url}/` });
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const m = document.getElementById("auth-login-modal");
+              return Boolean(m && !m.classList.contains("hidden") && getComputedStyle(m).display !== "none");
+            })()`),
+          6000,
+          80,
+          "#auth-login-modal visible when auth required"
+        );
+
+        // Wrong token displays humanized error
+        await cdp.eval(`(() => {
+          const inp = document.getElementById("auth-token-input");
+          inp.value = "wrong-token";
+          document.getElementById("btn-auth-login").click();
+        })()`);
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const e = document.getElementById("auth-login-error");
+              return Boolean(e && !e.classList.contains("hidden") && e.textContent.trim().length > 0);
+            })()`),
+          4000,
+          60,
+          "auth login error displayed for invalid token"
+        );
+
+        // Valid token signs in, establishes WS + CSRF, and enables mutating settings save
+        await cdp.eval(`(() => {
+          const inp = document.getElementById("auth-token-input");
+          inp.value = ${JSON.stringify(authTok)};
+          document.getElementById("btn-auth-login").click();
+        })()`);
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const m = document.getElementById("auth-login-modal");
+              const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
+              const logoutBtn = document.getElementById("btn-auth-logout");
+              return Boolean(
+                m && (m.classList.contains("hidden") || getComputedStyle(m).display === "none") &&
+                /^LIVE/.test(wsTxt) &&
+                logoutBtn && !logoutBtn.classList.contains("hidden")
+              );
+            })()`),
+          6000,
+          80,
+          "authenticated dashboard + LIVE WS + logout button"
+        );
+
+        // Sign Out returns to #auth-login-modal, then sign back in
+        await clickBySelector(cdp, "#btn-auth-logout");
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const m = document.getElementById("auth-login-modal");
+              return Boolean(m && !m.classList.contains("hidden") && getComputedStyle(m).display !== "none");
+            })()`),
+          4000,
+          60,
+          "#auth-login-modal re-opened after Sign Out"
+        );
+        await cdp.eval(`(() => {
+          const inp = document.getElementById("auth-token-input");
+          inp.value = ${JSON.stringify(authTok)};
+          document.getElementById("btn-auth-login").click();
+        })()`);
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const m = document.getElementById("auth-login-modal");
+              return Boolean(m && (m.classList.contains("hidden") || getComputedStyle(m).display === "none"));
+            })()`),
+          4000,
+          60,
+          "re-authenticated after Sign Out"
+        );
+
+        // Graceful quit from Settings -> #btn-quit-daemon -> #btn-confirm-quit
+        await selectNavTab(cdp, "settings|mptcp");
+        await clickBySelector(cdp, "#btn-quit-daemon");
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const m = document.getElementById("confirm-quit-modal");
+              return Boolean(m && !m.classList.contains("hidden") && getComputedStyle(m).display !== "none");
+            })()`),
+          3000,
+          50,
+          "#confirm-quit-modal open"
+        );
+        await clickBySelector(cdp, "#btn-confirm-quit");
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const off = document.getElementById("offline-banner");
+              return Boolean(off && !off.classList.contains("hidden") && off.textContent.includes("JumpUp daemon stopped safely."));
+            })()`),
+          4000,
+          80,
+          "graceful daemon shutdown banner"
+        );
+        await Promise.race([
+          new Promise((resolve) => authHarness.child.once("exit", resolve)),
+          sleep(3000),
+        ]);
+        assert(authHarness.child.exitCode === 0, `Expected authHarness exitCode=0 after shutdown, got ${authHarness.child.exitCode}`);
+        log("Auth modal, CSRF, Sign Out, and graceful quit verified");
+      } finally {
+        await stopChild(authHarness.child, true);
+      }
+    }
+
+    assert(
+      consoleErrors.length === 0,
+      `Browser console errors observed after M5 checks: ${consoleErrors.join(" | ")}`
+    );
+    assert(
+      pageErrors.length === 0,
+      `Uncaught page exceptions observed after M5 checks: ${pageErrors.join(" | ")}`
+    );
 
     process.stdout.write(
       JSON.stringify({

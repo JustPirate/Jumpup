@@ -3363,4 +3363,278 @@ TEST(EnginePersistenceTest,
     }
 }
 
+// -----------------------------------------------------------------------------
+// 23. UpnpAndNatpmpDefaultsAndDynamicToggle
+// -----------------------------------------------------------------------------
+TEST(EngineTest, UpnpAndNatpmpDefaultsAndDynamicToggle) {
+    const ScopedDir dir(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "upnp_natpmp");
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dir.path(), 0));
+
+    EngineOptions opts;
+    EXPECT_FALSE(opts.enable_upnp);
+    EXPECT_FALSE(opts.enable_natpmp);
+    EXPECT_EQ(opts.disk_warn_free_bytes, 1073741824ULL);
+    EXPECT_TRUE(opts.pause_on_disk_full);
+
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.disable_disk_io = true;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    EXPECT_FALSE(engine.upnp_enabled());
+    EXPECT_FALSE(engine.natpmp_enabled());
+
+    config::GeneralConfig gcfg = cfg_mgr->snapshot().general;
+    gcfg.enable_upnp = true;
+    gcfg.enable_natpmp = true;
+    engine.apply_general_policy(gcfg);
+    EXPECT_TRUE(engine.upnp_enabled());
+    EXPECT_TRUE(engine.natpmp_enabled());
+
+    gcfg.enable_upnp = false;
+    gcfg.enable_natpmp = false;
+    engine.apply_general_policy(gcfg);
+    EXPECT_FALSE(engine.upnp_enabled());
+    EXPECT_FALSE(engine.natpmp_enabled());
+
+    engine.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 24. QueryDiskStatusWalksAncestorsAndHandlesUnknown
+// -----------------------------------------------------------------------------
+TEST(EngineTest, QueryDiskStatusWalksAncestorsAndHandlesUnknown) {
+    const ScopedDir dir(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "disk_query");
+
+    const auto nested_missing = dir.path() / "does_not_exist" / "nested" / "dl";
+    ASSERT_FALSE(std::filesystem::exists(nested_missing));
+
+    const auto st = query_disk_status(nested_missing, 1024ULL);
+    EXPECT_EQ(st.path, nested_missing.string());
+    EXPECT_NE(st.status, "unknown");
+    EXPECT_NE(st.state, DiskSpaceState::Unknown);
+    EXPECT_GT(st.total_bytes, 0u);
+
+    const auto empty_st = query_disk_status(std::filesystem::path{}, 1024ULL);
+    EXPECT_EQ(empty_st.status, "unknown");
+    EXPECT_EQ(empty_st.state, DiskSpaceState::Unknown);
+    EXPECT_NE(empty_st.status, "full");
+}
+
+// -----------------------------------------------------------------------------
+// 25. DiskSpaceStateMachineAlertsAutoPauseAndRecoveryHysteresis
+// -----------------------------------------------------------------------------
+TEST(EngineTest, DiskSpaceStateMachineAlertsAutoPauseAndRecoveryHysteresis) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "disk_state_machine");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "disk_tor", "file.bin", 16384u, 16384);
+    auto cfg = make_test_config(dl_dir, 0);
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+    constexpr uint64_t kWarnBytes = 1000ULL * kMiB;
+    cfg.general.disk_warn_free_bytes = kWarnBytes;
+    cfg.general.pause_on_disk_full = true;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+    std::atomic<uint64_t> fake_avail_bytes{2000ULL * kMiB};
+    std::atomic<bool> fake_unknown{false};
+    std::mutex notif_mu;
+    std::vector<platform::DesktopNotification> notifs;
+
+    diag::AlertRingBuffer alerts(64);
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.alerts = &alerts;
+    deps.on_desktop_notify = [&](const platform::DesktopNotification& n) {
+        std::lock_guard<std::mutex> lk(notif_mu);
+        notifs.push_back(n);
+    };
+    deps.disk_status_probe = [&](const std::filesystem::path& p,
+                                 uint64_t warn) -> DiskStatusSnapshot {
+        DiskStatusSnapshot s{};
+        s.path = p.string();
+        s.warn_threshold_bytes = warn;
+        if (fake_unknown.load()) {
+            s.status = "unknown";
+            s.state = DiskSpaceState::Unknown;
+            s.error = "simulated probe error";
+            return s;
+        }
+        const uint64_t avail = fake_avail_bytes.load();
+        s.available_bytes = avail;
+        s.total_bytes = 4000ULL * kMiB;
+        if (avail < kDiskCriticalFreeBytes) {
+            s.status = "full";
+            s.state = DiskSpaceState::Full;
+        } else if (warn > 0u && avail < warn) {
+            s.status = "low";
+            s.state = DiskSpaceState::Low;
+        } else {
+            s.status = "ok";
+            s.state = DiskSpaceState::Ok;
+        }
+        return s;
+    };
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.disk_check_interval = std::chrono::milliseconds(5000);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+    opts.disk_warn_free_bytes = kWarnBytes;
+    opts.pause_on_disk_full = true;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    EXPECT_EQ(engine.disk_space_state(), DiskSpaceState::Ok);
+
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snaps = engine.torrents_snapshot();
+        return snaps.size() == 1u && !snaps[0].paused;
+    }));
+
+    // Unknown probe while Ok must never trigger false Full or pause torrents.
+    fake_unknown.store(true);
+    engine.check_disk_space();
+    EXPECT_EQ(engine.disk_space_state(), DiskSpaceState::Ok);
+    EXPECT_FALSE(engine.torrents_snapshot()[0].paused);
+    fake_unknown.store(false);
+
+    // Ok -> Low
+    fake_avail_bytes.store(500ULL * kMiB);
+    engine.check_disk_space();
+    EXPECT_EQ(engine.disk_space_state(), DiskSpaceState::Low);
+    EXPECT_EQ(engine.disk_status().status, "low");
+    EXPECT_FALSE(engine.torrents_snapshot()[0].paused);
+
+    // Low -> Full (< 64 MiB) -> auto-pauses active downloading torrent
+    fake_avail_bytes.store(32ULL * kMiB);
+    engine.check_disk_space();
+    EXPECT_EQ(engine.disk_space_state(), DiskSpaceState::Full);
+    EXPECT_EQ(engine.disk_status().status, "full");
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snaps = engine.torrents_snapshot();
+        return snaps.size() == 1u && snaps[0].paused;
+    }));
+
+    // Hysteresis: 1050 MiB < 1000 MiB + 10% (1100 MiB) -> does not emit disk_space_ok yet
+    fake_avail_bytes.store(1050ULL * kMiB);
+    engine.check_disk_space();
+    EXPECT_NE(engine.disk_space_state(), DiskSpaceState::Ok);
+    EXPECT_TRUE(engine.torrents_snapshot()[0].paused);
+
+    // Recovery: 1200 MiB >= 1100 MiB -> transitions to Ok, emits disk_space_ok,
+    // and keeps disk-paused torrent paused.
+    fake_avail_bytes.store(1200ULL * kMiB);
+    engine.check_disk_space();
+    EXPECT_EQ(engine.disk_space_state(), DiskSpaceState::Ok);
+    EXPECT_EQ(engine.disk_status().status, "ok");
+    EXPECT_TRUE(engine.torrents_snapshot()[0].paused);
+
+    // Verify alert sequence
+    const auto all_alerts = alerts.recent_alerts(0);
+    auto has_alert = [&](std::string_view code) {
+        return std::any_of(all_alerts.begin(), all_alerts.end(),
+                           [&](const diag::AlertEntry& e) {
+                               return e.code == code;
+                           });
+    };
+    EXPECT_TRUE(has_alert("disk_space_low"));
+    EXPECT_TRUE(has_alert("disk_space_full"));
+    EXPECT_TRUE(has_alert("disk_space_ok"));
+
+    {
+        std::lock_guard<std::mutex> lk(notif_mu);
+        auto has_notif = [&](std::string_view key,
+                             platform::NotificationUrgency urg) {
+            return std::any_of(notifs.begin(), notifs.end(),
+                               [&](const platform::DesktopNotification& n) {
+                                   return n.dedup_key == key &&
+                                          n.urgency == urg;
+                               });
+        };
+        EXPECT_TRUE(has_notif("disk_space_low",
+                              platform::NotificationUrgency::Normal));
+        EXPECT_TRUE(has_notif("disk_space_full",
+                              platform::NotificationUrgency::Critical));
+        EXPECT_TRUE(has_notif("disk_space_ok",
+                              platform::NotificationUrgency::Normal));
+    }
+
+    // Manual resume works once space has recovered.
+    ASSERT_TRUE(engine.resume_torrent(gt.canonical_id).has_value());
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snaps = engine.torrents_snapshot();
+        return snaps.size() == 1u && !snaps[0].paused;
+    }));
+
+    engine.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 26. TorrentFinishedAlertDispatchesDesktopNotification
+// -----------------------------------------------------------------------------
+TEST(EngineTest, TorrentFinishedAlertDispatchesDesktopNotification) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "finished_notify");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "done_tor", "payload.bin", 32768u, 16384);
+    auto seeder = start_loopback_seeder(gt, seed_dir);
+    ASSERT_NE(seeder.port, 0u);
+
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    std::mutex notif_mu;
+    std::vector<platform::DesktopNotification> notifs;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.on_desktop_notify = [&](const platform::DesktopNotification& n) {
+        std::lock_guard<std::mutex> lk(notif_mu);
+        notifs.push_back(n);
+    };
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.listen_interfaces_override = "127.0.0.1:0";
+    opts.outgoing_interfaces_override = "127.0.0.1";
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    ASSERT_TRUE(engine.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port)
+                    .has_value());
+
+    const std::string expected_key = "done:" + gt.canonical_id;
+    ASSERT_TRUE(wait_until([&]() {
+        std::lock_guard<std::mutex> lk(notif_mu);
+        return std::any_of(notifs.begin(), notifs.end(),
+                           [&](const platform::DesktopNotification& n) {
+                               return n.dedup_key == expected_key;
+                           });
+    }, std::chrono::seconds(15)));
+
+    engine.stop();
+}
+
 }  // namespace

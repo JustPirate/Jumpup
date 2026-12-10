@@ -847,6 +847,106 @@ PY
     fi
     NETHELPER_PID=""
 
+    log "Step 8: Verifying jumpup-nethelper EADDRINUSE protection and startup crash-recovery cleanup"
+    local live_sock="$unpriv_dir/nethelper_live.sock"
+    local fresh_sock="$unpriv_dir/nethelper_fresh.sock"
+    local live_log="$work_dir/nethelper_live.log"
+    local probe_log="$work_dir/nethelper_probe.log"
+    local fresh_log="$work_dir/nethelper_fresh.log"
+
+    "$nethelper_bin" --socket "$live_sock" --idle-exit-sec 30 </dev/null >"$live_log" 2>&1 &
+    NETHELPER_PID=$!
+
+    tries=0
+    while [[ ! -S "$live_sock" ]] && (( tries < 100 )); do
+        if ! kill -0 "$NETHELPER_PID" 2>/dev/null; then
+            cat "$live_log" >&2 || true
+            fail "Live jumpup-nethelper exited prematurely during Step 8"
+        fi
+        sleep 0.05
+        tries=$((tries + 1))
+    done
+    [[ -S "$live_sock" ]] || fail "Live jumpup-nethelper socket did not appear at $live_sock"
+
+    # Seed simulated active JumpUp state while live instance holds <live_sock>.
+    nft add table inet jumpup_antileak
+    nft add chain inet jumpup_antileak output '{ type filter hook output priority 0; policy accept; }'
+    nft add rule inet jumpup_antileak output oifname "wan2" drop
+    ip rule add fwmark 0x1099 table 1099 proto 208 priority 10099
+    ip rule add from 10.203.0.2/32 table 1099 proto 208 priority 15099
+    ip route add 10.203.0.0/24 dev wan2 table 1099 proto 208
+
+    # Starting a second instance on <live_sock> must fail (EADDRINUSE) without
+    # tearing down the live instance's nftables table or proto-208 rules/routes.
+    local probe_rc=0
+    "$nethelper_bin" --socket "$live_sock" </dev/null >"$probe_log" 2>&1 || probe_rc=$?
+    [[ "$probe_rc" -ne 0 ]] || fail "Second jumpup-nethelper on live socket $live_sock unexpectedly succeeded"
+    if ! grep -q "another jumpup-nethelper is already listening" "$probe_log"; then
+        cat "$probe_log" >&2 || true
+        fail "Second jumpup-nethelper did not report EADDRINUSE ('another jumpup-nethelper is already listening')"
+    fi
+    kill -0 "$NETHELPER_PID" 2>/dev/null || fail "Live jumpup-nethelper died during EADDRINUSE probe"
+    nft list table inet jumpup_antileak | grep -Eq 'oifname\s+"wan2".*\bdrop\b' || \
+        fail "EADDRINUSE probe tore down live table inet jumpup_antileak"
+    python3 - "$(ip -N -j rule show)" "$(ip -N -j route show table all)" <<'PY'
+import json, sys
+rules = [r for r in json.loads(sys.argv[1]) if str(r.get("protocol")) == "208"]
+routes = [r for r in json.loads(sys.argv[2]) if str(r.get("protocol")) == "208"]
+assert len(rules) >= 2, f"Live proto-208 rules missing after EADDRINUSE probe: {rules}"
+assert len(routes) >= 1, f"Live proto-208 routes missing after EADDRINUSE probe: {routes}"
+PY
+
+    # Simulate unclean crash (SIGKILL) leaving stale nftables + proto-208 state.
+    kill -KILL "$NETHELPER_PID"
+    wait "$NETHELPER_PID" 2>/dev/null || true
+    NETHELPER_PID=""
+
+    nft list table inet jumpup_antileak | grep -Eq 'oifname\s+"wan2".*\bdrop\b' || \
+        fail "Expected simulated stale table inet jumpup_antileak after SIGKILL"
+
+    # Start fresh jumpup-nethelper on <fresh_sock> and verify BEFORE any client
+    # connects that stale table inet jumpup_antileak and proto-208 rules/routes are removed.
+    "$nethelper_bin" --socket "$fresh_sock" --idle-exit-sec 30 </dev/null >"$fresh_log" 2>&1 &
+    NETHELPER_PID=$!
+
+    local recovery_ready=0
+    tries=0
+    while (( tries < 100 )); do
+        if ! kill -0 "$NETHELPER_PID" 2>/dev/null; then
+            cat "$fresh_log" >&2 || true
+            fail "Fresh jumpup-nethelper exited prematurely during crash-recovery check"
+        fi
+        if [[ -S "$fresh_sock" ]] && grep -q "Startup crash-recovery cleanup completed" "$fresh_log" 2>/dev/null; then
+            recovery_ready=1
+            break
+        fi
+        sleep 0.05
+        tries=$((tries + 1))
+    done
+    if [[ "$recovery_ready" != "1" ]]; then
+        cat "$fresh_log" >&2 || true
+        fail "Timed out waiting for fresh jumpup-nethelper startup crash-recovery cleanup"
+    fi
+
+    if nft list table inet jumpup_antileak >/dev/null 2>&1; then
+        nft list table inet jumpup_antileak >&2 || true
+        fail "Stale table inet jumpup_antileak remained after jumpup-nethelper startup recovery"
+    fi
+    python3 - "$(ip -N -j rule show)" "$(ip -N -j route show table all)" <<'PY'
+import json, sys
+rules = [r for r in json.loads(sys.argv[1]) if str(r.get("protocol")) == "208"]
+routes = [r for r in json.loads(sys.argv[2]) if str(r.get("protocol")) == "208"]
+assert len(rules) == 0, f"Stale proto-208 ip rules remained after startup recovery: {rules}"
+assert len(routes) == 0, f"Stale proto-208 ip routes remained after startup recovery: {routes}"
+PY
+
+    if kill -0 "$NETHELPER_PID" 2>/dev/null; then
+        kill -TERM "$NETHELPER_PID" 2>/dev/null || true
+        wait "$NETHELPER_PID" 2>/dev/null || true
+    fi
+    NETHELPER_PID=""
+    rm -f -- "$live_sock"
+
     log "All isolated netns privilege-separation assertions PASSED"
 }
 

@@ -1,5 +1,6 @@
 #include "jumpup/diag/alerts.hpp"
 #include "jumpup/diag/diagnostics.hpp"
+#include "jumpup/diag/error_formatter.hpp"
 #include "jumpup/diag/logger.hpp"
 
 #include <gtest/gtest.h>
@@ -624,6 +625,85 @@ TEST(DiagCollectorTest, CollectsSnapshotsWithMocksAndHandlesNonFatalErrors) {
                 .second;
         EXPECT_TRUE(inserted)
             << "Duplicate route entry in live snapshot: " << rt.raw_line;
+    }
+}
+
+TEST(DiagErrorFormatterTest, ScrubsUnmappedErrnoTokensAndPreservesNormalText) {
+    struct ErrCase {
+        int err_no;
+        std::string_view raw;
+        std::string_view leaked_token;
+    };
+
+    const std::vector<ErrCase> raw_cases = {
+        {EIO, "EIO", "EIO"},
+        {EBUSY, "EBUSY", "EBUSY"},
+        {EXDEV, "EXDEV", "EXDEV"},
+        {ENOMEM, "ENOMEM", "ENOMEM"},
+        {EMFILE, "EMFILE", "EMFILE"},
+        {EEXIST, "EEXIST", "EEXIST"},
+        {ENODEV, "ENODEV", "ENODEV"},
+        {ESRCH, "ESRCH", "ESRCH"},
+        {EIO, "EIO: read failure", "EIO"},
+        {EBUSY, "(EBUSY)", "EBUSY"},
+        {ECONNRESET, "ECONNRESET during peer read", "ECONNRESET"},
+        {E2BIG, "E2BIG argument list", "E2BIG"},
+        {EINVAL, "EINVAL: bad argument", "EINVAL"},
+    };
+
+    for (const auto& c : raw_cases) {
+        const FriendlyError fe = translate_error(c.err_no, c.raw);
+        EXPECT_FALSE(fe.code.empty()) << "raw=" << c.raw;
+        EXPECT_FALSE(fe.summary.empty()) << "raw=" << c.raw;
+        EXPECT_FALSE(fe.hint.empty()) << "raw=" << c.raw;
+        EXPECT_EQ(fe.summary.find(c.leaked_token), std::string::npos)
+            << "translate_error leaked '" << c.leaked_token
+            << "' in summary: " << fe.summary;
+
+        for (const std::string_view ui_code :
+             {std::string_view(""), std::string_view("internal_error"),
+              std::string_view("custom_error")}) {
+            const FriendlyError ufe = translate_ui_error(ui_code, c.raw);
+            EXPECT_FALSE(ufe.code.empty()) << "raw=" << c.raw;
+            EXPECT_FALSE(ufe.summary.empty()) << "raw=" << c.raw;
+            EXPECT_FALSE(ufe.hint.empty()) << "raw=" << c.raw;
+            EXPECT_EQ(ufe.summary.find(c.leaked_token), std::string::npos)
+                << "translate_ui_error leaked '" << c.leaked_token
+                << "' in summary: " << ufe.summary;
+        }
+    }
+
+    // EIO, EBUSY, EISDIR map to dedicated friendly codes and summaries.
+    {
+        const FriendlyError fe_io = translate_error(EIO, "EIO: read failure");
+        EXPECT_EQ(fe_io.code, "io_error");
+        EXPECT_EQ(fe_io.summary.find("EIO"), std::string::npos);
+
+        const FriendlyError fe_busy = translate_error(EBUSY, "(EBUSY)");
+        EXPECT_EQ(fe_busy.code, "resource_busy");
+        EXPECT_EQ(fe_busy.summary.find("EBUSY"), std::string::npos);
+
+        const FriendlyError fe_dir = translate_error(EISDIR, "EISDIR: path");
+        EXPECT_EQ(fe_dir.code, "is_directory");
+        EXPECT_EQ(fe_dir.summary.find("EISDIR"), std::string::npos);
+    }
+
+    const std::vector<std::string_view> normal_messages = {
+        "Invalid JSON payload",
+        "Enable notifications",
+        "Error connecting to tracker",
+        "Engine is busy processing torrent",
+    };
+
+    for (const auto msg : normal_messages) {
+        const FriendlyError fe_val = translate_error(EINVAL, msg);
+        EXPECT_EQ(fe_val.summary, msg);
+
+        const FriendlyError fe_unmapped = translate_error(EXDEV, msg);
+        EXPECT_EQ(fe_unmapped.summary, msg);
+
+        const FriendlyError ufe = translate_ui_error("bad_request", msg);
+        EXPECT_EQ(ufe.summary, msg);
     }
 }
 

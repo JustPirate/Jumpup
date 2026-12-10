@@ -1,6 +1,7 @@
 #include "jumpup/ui/ui_server.hpp"
 
 #include "jumpup/bw_meter/bw_meter.hpp"
+#include "jumpup/common/crypto.hpp"
 #include "jumpup/common/types.hpp"
 #include "jumpup/config/config.hpp"
 #include "jumpup/config/config_manager.hpp"
@@ -29,6 +30,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -36,6 +38,8 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -2189,6 +2193,1201 @@ TEST(UiTest, TorrentDetailsFilesBulkAndSettingsEndpoints) {
                   .status_code,
               503);
     srv_null.stop();
+}
+
+// ============================================================================
+// Milestone M4 Security, Auth, CSRF, Host/Origin & REST Contract Tests
+// ============================================================================
+
+HttpClientResponse send_raw_on_connected_socket(
+    ClientSocket sock,
+    std::string_view raw_request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) {
+    HttpClientResponse out{};
+    if (sock == kInvalidClientSocket) {
+        return out;
+    }
+    if (!send_all_sock(sock, raw_request.data(), raw_request.size())) {
+        return out;
+    }
+
+    std::string raw;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    char buf[8192]{};
+    while (true) {
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (rem.count() <= 0) {
+            return out;
+        }
+        const int prc = poll_read_socket(
+            sock, static_cast<int>(std::min<long long>(rem.count(), 250)));
+        if (prc < 0) {
+            return out;
+        }
+        if (prc == 0) {
+            continue;
+        }
+        const auto n = ::recv(sock, buf, static_cast<int>(sizeof(buf)), 0);
+        if (n > 0) {
+            raw.append(buf, static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n == 0) {
+            break;
+        }
+        const int err = last_client_errno();
+        if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK) {
+            continue;
+        }
+        break;
+    }
+
+    const std::size_t hdr_end = raw.find("\r\n\r\n");
+    if (hdr_end == std::string::npos) {
+        return out;
+    }
+    out.raw_headers = raw.substr(0, hdr_end + 4u);
+    out.body = raw.substr(hdr_end + 4u);
+
+    const std::string_view hdr_sv(raw.data(), hdr_end);
+    const std::size_t first_crlf = hdr_sv.find("\r\n");
+    const std::string_view sline = (first_crlf == std::string_view::npos)
+                                       ? hdr_sv
+                                       : hdr_sv.substr(0, first_crlf);
+    out.status_line = std::string(sline);
+    const std::size_t sp1 = sline.find(' ');
+    if (sp1 == std::string_view::npos || sp1 + 4u > sline.size()) {
+        return out;
+    }
+    out.status_code = std::stoi(std::string(sline.substr(sp1 + 1u, 3u)));
+
+    if (first_crlf != std::string_view::npos) {
+        std::size_t pos = first_crlf + 2u;
+        while (pos < hdr_sv.size()) {
+            const std::size_t next = hdr_sv.find("\r\n", pos);
+            const std::size_t end =
+                (next == std::string_view::npos) ? hdr_sv.size() : next;
+            const std::string_view line = hdr_sv.substr(pos, end - pos);
+            const std::size_t colon = line.find(':');
+            if (colon != std::string_view::npos) {
+                const std::string k =
+                    lower_ascii(trim_ascii_copy(line.substr(0, colon)));
+                const std::string v = trim_ascii_copy(line.substr(colon + 1u));
+                out.headers[k] = v;
+            }
+            if (next == std::string_view::npos) {
+                break;
+            }
+            pos = next + 2u;
+        }
+    }
+    out.ok = true;
+    return out;
+}
+
+std::string build_http_request(
+    uint16_t port,
+    std::string_view method,
+    std::string_view target,
+    std::string_view body,
+    const std::vector<std::pair<std::string, std::string>>& extra_headers,
+    bool include_default_host = true) {
+    bool has_host = false;
+    bool has_ct = false;
+    for (const auto& [k, v] : extra_headers) {
+        (void)v;
+        const std::string lk = lower_ascii(k);
+        if (lk == "host") has_host = true;
+        if (lk == "content-type") has_ct = true;
+    }
+    std::string req;
+    req.append(method);
+    req.push_back(' ');
+    req.append(target);
+    req.append(" HTTP/1.1\r\n");
+    if (include_default_host && !has_host) {
+        req.append("Host: 127.0.0.1:");
+        req.append(std::to_string(port));
+        req.append("\r\n");
+    }
+    req.append("Connection: close\r\n");
+    for (const auto& [k, v] : extra_headers) {
+        req.append(k);
+        req.append(": ");
+        req.append(v);
+        req.append("\r\n");
+    }
+    if (!body.empty() || (!has_ct && (method == "POST" || method == "PATCH"))) {
+        if (!has_ct) {
+            req.append("Content-Type: application/json\r\n");
+        }
+        req.append("Content-Length: ");
+        req.append(std::to_string(body.size()));
+        req.append("\r\n");
+    }
+    req.append("\r\n");
+    req.append(body);
+    return req;
+}
+
+HttpClientResponse http_call_ex(
+    uint16_t port,
+    std::string_view method,
+    std::string_view target,
+    std::string_view body = {},
+    const std::vector<std::pair<std::string, std::string>>& extra_headers = {},
+    bool include_default_host = true) {
+    return send_raw_http_request(
+        port, build_http_request(port, method, target, body, extra_headers,
+                                 include_default_host));
+}
+
+std::string extract_cookie_pair(std::string_view set_cookie) {
+    const std::size_t semi = set_cookie.find(';');
+    const std::string_view pair =
+        (semi == std::string_view::npos) ? set_cookie
+                                         : set_cookie.substr(0u, semi);
+    return trim_ascii_copy(pair);
+}
+
+ClientSocket connect_tcp_v6_loopback(uint16_t port) {
+    const ClientSocket s = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (s == kInvalidClientSocket) {
+        return kInvalidClientSocket;
+    }
+#if defined(__APPLE__)
+    int one = 1;
+    (void)::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    sockaddr_in6 addr{};
+    addr.sin6_family = AF_INET6;
+    addr.sin6_port = htons(port);
+    if (::inet_pton(AF_INET6, "::1", &addr.sin6_addr) != 1) {
+        close_client_socket(s);
+        return kInvalidClientSocket;
+    }
+    if (::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) !=
+        0) {
+        close_client_socket(s);
+        return kInvalidClientSocket;
+    }
+    return s;
+}
+
+ClientSocket connect_tcp_bound_v4(const std::string& src_ip, uint16_t port) {
+    const ClientSocket s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == kInvalidClientSocket) {
+        return kInvalidClientSocket;
+    }
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_port = 0;
+    if (::inet_pton(AF_INET, src_ip.c_str(), &local.sin_addr) != 1) {
+        close_client_socket(s);
+        return kInvalidClientSocket;
+    }
+    if (::bind(s, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) !=
+        0) {
+        close_client_socket(s);
+        return kInvalidClientSocket;
+    }
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+    if (::connect(s, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) !=
+        0) {
+        close_client_socket(s);
+        return kInvalidClientSocket;
+    }
+    return s;
+}
+
+TEST(UiTest, AuthFailClosedTokensCookiesAndLogout) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+
+    // 1. Non-loopback bind (0.0.0.0) with auth_enabled=false and empty credentials
+    //    MUST fail closed (generates ephemeral token in memory).
+    {
+        UiDependencies deps{};
+        deps.config_mgr = h.cfg_mgr;
+        deps.stats = h.stats.get();
+        UiServerOptions opts{};
+        opts.bind = "0.0.0.0";
+        opts.port = 0;
+        opts.auth_enabled = false;
+
+        UiServer srv(deps, opts);
+        ASSERT_TRUE(srv.start().has_value());
+        const uint16_t port = srv.actual_port();
+
+        const auto st_public =
+            http_call_ex(port, "GET", "/api/v1/auth/status");
+        ASSERT_TRUE(st_public.ok);
+        EXPECT_EQ(st_public.status_code, 200);
+        EXPECT_EQ(st_public.header("x-content-type-options"), "nosniff");
+        EXPECT_EQ(st_public.header("x-frame-options"), "DENY");
+        EXPECT_EQ(st_public.header("referrer-policy"), "no-referrer");
+        EXPECT_EQ(st_public.header("cache-control"), "no-store");
+        EXPECT_NE(st_public.header("content-security-policy").find("default-src 'self'"),
+                  std::string::npos);
+
+        const auto j_auth = parse_json(st_public.body);
+        ASSERT_TRUE(j_auth.has_value());
+        EXPECT_EQ(j_auth.value().find("auth_required")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_EQ(j_auth.value().find("authenticated")->as_bool(),
+                  std::optional<bool>(false));
+        EXPECT_EQ(j_auth.value().find("has_token")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_EQ(j_auth.value().find("has_password")->as_bool(),
+                  std::optional<bool>(false));
+        ASSERT_NE(j_auth.value().find("csrf_token"), nullptr);
+        EXPECT_FALSE(j_auth.value().find("csrf_token")->as_string()->empty());
+
+        // Static SPA shell remains public.
+        const auto root_r = http_call_ex(port, "GET", "/");
+        ASSERT_TRUE(root_r.ok);
+        EXPECT_EQ(root_r.status_code, 200);
+
+        // Protected routes fail closed with 401 + error_code = "auth_required".
+        for (const auto& [m, p, b] :
+             std::vector<std::tuple<std::string, std::string, std::string>>{
+                 {"GET", "/api/v1/status", ""},
+                 {"GET", "/api/v1/config", ""},
+                 {"POST", "/api/v1/settings", R"({"enable_upnp":true})"},
+             }) {
+            const auto r = http_call_ex(port, m, p, b);
+            ASSERT_TRUE(r.ok);
+            EXPECT_EQ(r.status_code, 401) << m << " " << p;
+            const auto jr = parse_json(r.body);
+            ASSERT_TRUE(jr.has_value());
+            EXPECT_EQ(*jr.value().find("error_code")->as_string(),
+                      "auth_required");
+            EXPECT_FALSE(jr.value().find("error")->as_string()->empty());
+            EXPECT_FALSE(jr.value().find("error_hint")->as_string()->empty());
+        }
+
+        // Unauthenticated WS upgrade fails closed with 401 before 101.
+        const auto ws_401 = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" +
+                std::to_string(port) +
+                "\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(ws_401.ok);
+        EXPECT_EQ(ws_401.status_code, 401);
+
+        srv.stop();
+    }
+
+    // 2. Explicit token + PBKDF2 password + local_ipc_token + cookie + logout
+    {
+        const std::string api_tok = "tok-super-secret-0123456789abcdef";
+        const std::string local_tok = "local-ipc-secret-9876543210fedcba";
+        const std::string pw_hash =
+            common::crypto::hash_password("hunter2pass!", 10000u);
+        ASSERT_TRUE(common::crypto::is_valid_password_hash(pw_hash));
+
+        {
+            config::JumpUpConfig cfg = h.cfg_mgr->snapshot();
+            cfg.ui.auth_enabled = true;
+            cfg.ui.auth_token = api_tok;
+            cfg.ui.auth_username = "alice";
+            cfg.ui.auth_password_hash = pw_hash;
+            ASSERT_TRUE(h.cfg_mgr->replace_config(cfg).has_value());
+        }
+
+        UiDependencies deps{};
+        deps.config_mgr = h.cfg_mgr;
+        deps.stats = h.stats.get();
+        UiServerOptions opts{};
+        opts.bind = "127.0.0.1";
+        opts.port = 0;
+        opts.auth_enabled = true;
+        opts.auth_token = api_tok;
+        opts.auth_username = "alice";
+        opts.auth_password_hash = pw_hash;
+        opts.local_ipc_token = local_tok;
+
+        UiServer srv(deps, opts);
+        ASSERT_TRUE(srv.start().has_value());
+        const uint16_t port = srv.actual_port();
+
+        // Bearer token, X-JumpUp-Token, and loopback X-JumpUp-Local-Token
+        {
+            const auto r_bearer = http_call_ex(
+                port, "GET", "/api/v1/config", "",
+                {{"Authorization", "Bearer " + api_tok}});
+            ASSERT_TRUE(r_bearer.ok);
+            EXPECT_EQ(r_bearer.status_code, 200);
+            // Secret redaction check
+            EXPECT_EQ(r_bearer.body.find(api_tok), std::string::npos);
+            EXPECT_EQ(r_bearer.body.find(pw_hash), std::string::npos);
+            const auto jc = parse_json(r_bearer.body);
+            ASSERT_TRUE(jc.has_value());
+            const auto* uio = jc.value().find("ui");
+            ASSERT_NE(uio, nullptr);
+            EXPECT_EQ(uio->find("auth_required")->as_bool(),
+                      std::optional<bool>(true));
+            EXPECT_EQ(uio->find("has_token")->as_bool(),
+                      std::optional<bool>(true));
+            EXPECT_EQ(uio->find("has_password")->as_bool(),
+                      std::optional<bool>(true));
+            EXPECT_EQ(uio->find("auth_token"), nullptr);
+            EXPECT_EQ(uio->find("auth_password_hash"), nullptr);
+
+            EXPECT_EQ(http_call_ex(port, "GET", "/api/v1/status", "",
+                                   {{"X-JumpUp-Token", api_tok}})
+                          .status_code,
+                      200);
+            EXPECT_EQ(http_call_ex(port, "GET", "/api/v1/status", "",
+                                   {{"X-JumpUp-Token", "wrong-token"}})
+                          .status_code,
+                      401);
+            EXPECT_EQ(http_call_ex(port, "GET", "/api/v1/status", "",
+                                   {{"X-JumpUp-Local-Token", local_tok}})
+                          .status_code,
+                      200);
+        }
+
+        // Login with password -> HttpOnly; SameSite=Strict cookie + csrf_token
+        std::string cookie_pair;
+        std::string csrf_tok;
+        {
+            const auto bad_pw = http_call_ex(
+                port, "POST", "/api/v1/auth/login",
+                R"({"username":"alice","password":"wrong"})");
+            ASSERT_TRUE(bad_pw.ok);
+            EXPECT_EQ(bad_pw.status_code, 401);
+            const auto jb = parse_json(bad_pw.body);
+            ASSERT_TRUE(jb.has_value());
+            EXPECT_EQ(*jb.value().find("error_code")->as_string(),
+                      "invalid_credentials");
+
+            const auto good_pw = http_call_ex(
+                port, "POST", "/api/v1/auth/login",
+                R"({"username":"alice","password":"hunter2pass!"})");
+            ASSERT_TRUE(good_pw.ok);
+            EXPECT_EQ(good_pw.status_code, 200);
+            const std::string sc = good_pw.header("set-cookie");
+            EXPECT_NE(sc.find("jumpup_session="), std::string::npos);
+            EXPECT_NE(sc.find("HttpOnly"), std::string::npos);
+            EXPECT_NE(sc.find("SameSite=Strict"), std::string::npos);
+            cookie_pair = extract_cookie_pair(sc);
+            const auto jg = parse_json(good_pw.body);
+            ASSERT_TRUE(jg.has_value());
+            EXPECT_EQ(jg.value().find("authenticated")->as_bool(),
+                      std::optional<bool>(true));
+            csrf_tok = *jg.value().find("csrf_token")->as_string();
+            EXPECT_FALSE(csrf_tok.empty());
+        }
+
+        // Cookie authenticates status, auth/status, and WS upgrade
+        {
+            const auto r_st = http_call_ex(port, "GET", "/api/v1/auth/status",
+                                           "", {{"Cookie", cookie_pair}});
+            ASSERT_TRUE(r_st.ok);
+            EXPECT_EQ(r_st.status_code, 200);
+            const auto js = parse_json(r_st.body);
+            ASSERT_TRUE(js.has_value());
+            EXPECT_EQ(js.value().find("authenticated")->as_bool(),
+                      std::optional<bool>(true));
+            EXPECT_EQ(*js.value().find("csrf_token")->as_string(), csrf_tok);
+
+            // Tampered cookie fails
+            std::string bad_cookie = cookie_pair;
+            bad_cookie.back() = (bad_cookie.back() == 'a') ? 'b' : 'a';
+            EXPECT_EQ(http_call_ex(port, "GET", "/api/v1/status", "",
+                                   {{"Cookie", bad_cookie}})
+                          .status_code,
+                      401);
+
+            // Browser WS upgrade with Cookie + same-origin Origin succeeds
+            ScopedSocket ws(connect_tcp_127(port));
+            ASSERT_TRUE(ws.valid());
+            const std::string ws_req =
+                "GET /api/v1/ws HTTP/1.1\r\n"
+                "Host: 127.0.0.1:" +
+                std::to_string(port) +
+                "\r\n"
+                "Origin: http://127.0.0.1:" +
+                std::to_string(port) +
+                "\r\n"
+                "Cookie: " +
+                cookie_pair +
+                "\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n";
+            ASSERT_TRUE(send_all_sock(ws.get(), ws_req.data(), ws_req.size()));
+            std::string leftover, hdrs;
+            ASSERT_TRUE(recv_http_upgrade_headers(ws.get(), leftover, hdrs));
+            EXPECT_NE(hdrs.find("101 Switching Protocols"), std::string::npos);
+            WsFrameDecoder dec(1024u * 1024u, false);
+            const auto f0 = read_ws_frame_from_sock(
+                ws.get(), leftover, dec, std::chrono::milliseconds(1500));
+            ASSERT_TRUE(f0.has_value());
+            EXPECT_EQ(f0->opcode, WsOpcode::Text);
+        }
+
+        // Logout invalidates issued cookie via epoch bump
+        {
+            const auto r_out = http_call_ex(
+                port, "POST", "/api/v1/auth/logout", "",
+                {{"Cookie", cookie_pair}, {"X-CSRF-Token", csrf_tok}});
+            ASSERT_TRUE(r_out.ok);
+            EXPECT_EQ(r_out.status_code, 200);
+            EXPECT_NE(r_out.header("set-cookie").find("Max-Age=0"),
+                      std::string::npos);
+
+            EXPECT_EQ(http_call_ex(port, "GET", "/api/v1/status", "",
+                                   {{"Cookie", cookie_pair}})
+                          .status_code,
+                      401);
+        }
+
+        srv.stop();
+    }
+}
+
+TEST(UiTest, DualStackLoopbackLocalTokenAndWildcardBind) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    UiServerOptions opts{};
+    opts.bind = "::";
+    opts.port = 0;
+    opts.local_ipc_token = "dual-stack-local-token-1234567890";
+
+    UiServer srv(deps, opts);
+    const auto start_res = srv.start();
+    if (!start_res.has_value()) {
+        GTEST_SKIP() << "IPv6 wildcard bind '::' unavailable: "
+                     << start_res.error().message;
+    }
+    const uint16_t port = srv.actual_port();
+
+    // IPv4 client connecting to '::' produces ::ffff:127.0.0.1 peer on dual-stack socket
+    {
+        const auto r_no_tok = http_call_ex(port, "GET", "/api/v1/status");
+        ASSERT_TRUE(r_no_tok.ok);
+        EXPECT_EQ(r_no_tok.status_code, 401);
+
+        const auto r_local = http_call_ex(
+            port, "GET", "/api/v1/status", "",
+            {{"X-JumpUp-Local-Token", opts.local_ipc_token}});
+        ASSERT_TRUE(r_local.ok);
+        EXPECT_EQ(r_local.status_code, 200);
+    }
+
+    // Native IPv6 ::1 loopback client also works with X-JumpUp-Local-Token
+    {
+        ScopedSocket s6(connect_tcp_v6_loopback(port));
+        if (s6.valid()) {
+            const std::string req = build_http_request(
+                port, "GET", "/api/v1/status", "",
+                {{"Host", "[::1]:" + std::to_string(port)},
+                 {"X-JumpUp-Local-Token", opts.local_ipc_token}});
+            const auto r6 = send_raw_on_connected_socket(s6.get(), req);
+            ASSERT_TRUE(r6.ok);
+            EXPECT_EQ(r6.status_code, 200);
+        }
+    }
+
+    srv.stop();
+}
+
+TEST(UiTest, LoginRateLimiterCooldownResetAndBoundedMap) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+    opts.auth_enabled = true;
+    opts.auth_token = "valid-rate-limit-token-0123456789";
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    // 4 consecutive failures followed by success resets the failure counter
+    for (int i = 0; i < 4; ++i) {
+        const auto r = http_call_ex(port, "POST", "/api/v1/auth/login",
+                                    R"({"token":"wrong"})");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 401);
+    }
+    {
+        const auto r_ok = http_call_ex(
+            port, "POST", "/api/v1/auth/login",
+            std::string(R"({"token":")") + opts.auth_token + "\"}");
+        ASSERT_TRUE(r_ok.ok);
+        EXPECT_EQ(r_ok.status_code, 200);
+    }
+
+    // 5 consecutive failures trigger 429 cooldown on subsequent attempts
+    for (int i = 0; i < 5; ++i) {
+        const auto r = http_call_ex(port, "POST", "/api/v1/auth/login",
+                                    R"({"token":"wrong"})");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 401);
+    }
+    {
+        const auto r_429 = http_call_ex(
+            port, "POST", "/api/v1/auth/login",
+            std::string(R"({"token":")") + opts.auth_token + "\"}");
+        ASSERT_TRUE(r_429.ok);
+        EXPECT_EQ(r_429.status_code, 429);
+        EXPECT_FALSE(r_429.header("retry-after").empty());
+        const auto j429 = parse_json(r_429.body);
+        ASSERT_TRUE(j429.has_value());
+        EXPECT_EQ(*j429.value().find("error_code")->as_string(),
+                  "rate_limited");
+    }
+
+    // Exercise >1024 distinct loopback IPs (127.0.x.y) if kernel permits binding them
+    {
+        ScopedSocket probe(connect_tcp_bound_v4("127.0.1.1", port));
+        if (probe.valid()) {
+            probe.close_now();
+            for (int idx = 1; idx <= 1030; ++idx) {
+                const int b2 = (idx >> 8) + 1;
+                const int b3 = (idx & 0xFF);
+                if (b3 == 0 || b3 == 255) {
+                    continue;
+                }
+                const std::string ip =
+                    "127.0." + std::to_string(b2) + "." + std::to_string(b3);
+                ScopedSocket s(connect_tcp_bound_v4(ip, port));
+                if (!s.valid()) {
+                    continue;
+                }
+                const std::string req = build_http_request(
+                    port, "POST", "/api/v1/auth/login",
+                    R"({"token":"wrong"})", {});
+                const auto r = send_raw_on_connected_socket(s.get(), req);
+                ASSERT_TRUE(r.ok);
+                EXPECT_EQ(r.status_code, 401);
+            }
+            // Verify 127.0.1.1 was evicted when exceeding 1024 entries (fresh 401, not 429)
+            ScopedSocket s_first(connect_tcp_bound_v4("127.0.1.1", port));
+            ASSERT_TRUE(s_first.valid());
+            const auto r_evicted = send_raw_on_connected_socket(
+                s_first.get(),
+                build_http_request(port, "POST", "/api/v1/auth/login",
+                                   R"({"token":"wrong"})", {}));
+            ASSERT_TRUE(r_evicted.ok);
+            EXPECT_EQ(r_evicted.status_code, 401);
+        }
+    }
+
+    srv.stop();
+}
+
+TEST(UiTest, SecurityHostOriginContentTypeAndCsrfDefense) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+    opts.auth_enabled = false;
+    opts.allowed_origins = {"https://jumpup.lan:8443"};
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    // 1. Host header validation (DNS rebinding defense across HTTP & WS)
+    for (const std::string& bad_host :
+         {std::string("evil.example:8080"), std::string("192.168.1.50:8080"),
+          std::string("127.0.0.1:99999"), std::string("")}) {
+        const auto r_get = http_call_ex(
+            port, "GET", "/api/v1/status", "",
+            bad_host.empty()
+                ? std::vector<std::pair<std::string, std::string>>{}
+                : std::vector<std::pair<std::string, std::string>>{
+                      {"Host", bad_host}},
+            false);
+        ASSERT_TRUE(r_get.ok);
+        EXPECT_EQ(r_get.status_code, 403) << "host=" << bad_host;
+        const auto j = parse_json(r_get.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("error_code")->as_string(), "invalid_host");
+    }
+
+    // Bad Host on POST and WS upgrade
+    {
+        const auto r_post = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Host", "evil.example:8080"}}, false);
+        ASSERT_TRUE(r_post.ok);
+        EXPECT_EQ(r_post.status_code, 403);
+
+        const auto r_ws = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: evil.example:8080\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(r_ws.ok);
+        EXPECT_EQ(r_ws.status_code, 403);
+    }
+
+    // Allowed origin host works
+    {
+        const auto r_ao = http_call_ex(
+            port, "GET", "/api/v1/status", "",
+            {{"Host", "jumpup.lan:8443"}}, false);
+        ASSERT_TRUE(r_ao.ok);
+        EXPECT_EQ(r_ao.status_code, 200);
+    }
+
+    // 2. Origin & Sec-Fetch-Site validation on mutating HTTP & WS upgrade
+    for (const auto& hdrs :
+         std::vector<std::vector<std::pair<std::string, std::string>>>{
+             {{"Origin", "https://evil.example"}},
+             {{"Origin", "null"}},
+             {{"Origin", "http://127.0.0.1:9999"}},
+             {{"Sec-Fetch-Site", "cross-site"}},
+         }) {
+        const auto r = http_call_ex(port, "POST", "/api/v1/settings",
+                                    R"({"enable_upnp":true})", hdrs);
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 403);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("error_code")->as_string(), "invalid_origin");
+    }
+
+    {
+        const auto r_ws_origin = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" +
+                std::to_string(port) +
+                "\r\n"
+                "Origin: https://evil.example\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(r_ws_origin.ok);
+        EXPECT_EQ(r_ws_origin.status_code, 403);
+
+        const auto r_ws_sfs = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" +
+                std::to_string(port) +
+                "\r\n"
+                "Sec-Fetch-Site: cross-site\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(r_ws_sfs.ok);
+        EXPECT_EQ(r_ws_sfs.status_code, 403);
+    }
+
+    // 3. Content-Type guard (415 on form / multipart / text/plain)
+    for (const std::string& ct :
+         {std::string("application/x-www-form-urlencoded"),
+          std::string("multipart/form-data; boundary=abc"),
+          std::string("text/plain;charset=UTF-8")}) {
+        const auto r = http_call_ex(port, "POST", "/api/v1/settings",
+                                    "enable_upnp=true", {{"Content-Type", ct}});
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 415) << ct;
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("error_code")->as_string(),
+                  "unsupported_media_type");
+    }
+
+    // 4. CSRF token check for browser requests (Origin/Sec-Fetch/Cookie)
+    {
+        const auto auth_st = http_call_ex(port, "GET", "/api/v1/auth/status");
+        ASSERT_TRUE(auth_st.ok);
+        const auto ja = parse_json(auth_st.body);
+        ASSERT_TRUE(ja.has_value());
+        const std::string csrf = *ja.value().find("csrf_token")->as_string();
+        EXPECT_FALSE(csrf.empty());
+
+        const std::string same_origin = "http://127.0.0.1:" + std::to_string(port);
+        // Browser request without X-CSRF-Token -> 403 csrf_invalid
+        const auto r_no_csrf = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Origin", same_origin}, {"Sec-Fetch-Site", "same-origin"}});
+        ASSERT_TRUE(r_no_csrf.ok);
+        EXPECT_EQ(r_no_csrf.status_code, 403);
+        const auto j_no_csrf = parse_json(r_no_csrf.body);
+        ASSERT_TRUE(j_no_csrf.has_value());
+        EXPECT_EQ(*j_no_csrf.value().find("error_code")->as_string(),
+                  "csrf_invalid");
+
+        // Browser request with X-CSRF-Token -> 200
+        const auto r_with_csrf = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Origin", same_origin},
+             {"Sec-Fetch-Site", "same-origin"},
+             {"X-CSRF-Token", csrf}});
+        ASSERT_TRUE(r_with_csrf.ok);
+        EXPECT_EQ(r_with_csrf.status_code, 200);
+
+        // Allowed origin entry works with CSRF
+        const auto r_ao_post = http_call_ex(
+            port, "PATCH", "/api/v1/settings", R"({"enable_natpmp":true})",
+            {{"Origin", "https://jumpup.lan:8443"}, {"X-CSRF-Token", csrf}});
+        ASSERT_TRUE(r_ao_post.ok);
+        EXPECT_EQ(r_ao_post.status_code, 200);
+    }
+
+    srv.stop();
+}
+
+TEST(UiTest, StatusDiskUiSettingsPatchOnboardingAndShutdown) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+    std::atomic<int> policy_changed_count{0};
+    std::atomic<int> shutdown_count{0};
+
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    deps.torrent_ctrl = &h.torrent_ctrl;
+    deps.on_policy_changed = [&]() {
+        policy_changed_count.fetch_add(1, std::memory_order_relaxed);
+    };
+    deps.on_shutdown_requested = [&]() {
+        shutdown_count.fetch_add(1, std::memory_order_relaxed);
+    };
+
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+
+    // 1. When get_disk_status is null -> disk.status == "unknown"
+    {
+        UiServer srv_nodisk(deps, opts);
+        ASSERT_TRUE(srv_nodisk.start().has_value());
+        const auto r =
+            http_call_ex(srv_nodisk.actual_port(), "GET", "/api/v1/status");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 200);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        ASSERT_NE(j.value().find("disk"), nullptr);
+        EXPECT_EQ(*j.value().find("disk")->find("status")->as_string(),
+                  "unknown");
+        ASSERT_NE(j.value().find("ui"), nullptr);
+        EXPECT_EQ(j.value().find("ui")->find("auth_required")->as_bool(),
+                  std::optional<bool>(false));
+        EXPECT_EQ(j.value().find("ui")->find("onboarding_completed")->as_bool(),
+                  std::optional<bool>(false));
+        srv_nodisk.stop();
+    }
+
+    // 2. Populated get_disk_status, PATCH /api/v1/settings, onboarding, shutdown
+    deps.get_disk_status = []() {
+        DiskStatusSnapshot d{};
+        d.path = "/downloads";
+        d.available_bytes = 500ULL * 1024ULL * 1024ULL;
+        d.total_bytes = 100ULL * 1024ULL * 1024ULL * 1024ULL;
+        d.warn_threshold_bytes = 1024ULL * 1024ULL * 1024ULL;
+        d.status = "low";
+        return d;
+    };
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    // GET /api/v1/status includes disk + ui
+    {
+        const auto r = http_call_ex(port, "GET", "/api/v1/status");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 200);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("disk")->find("status")->as_string(), "low");
+        EXPECT_EQ(j.value().find("disk")->find("available_bytes")->as_uint64(),
+                  std::optional<uint64_t>(500ULL * 1024ULL * 1024ULL));
+        EXPECT_EQ(j.value().find("ui")->find("onboarding_completed")->as_bool(),
+                  std::optional<bool>(false));
+    }
+
+    // GET, POST, PATCH /api/v1/settings with new fields + enable_tray
+    {
+        const auto r_get = http_call_ex(port, "GET", "/api/v1/settings");
+        ASSERT_TRUE(r_get.ok);
+        EXPECT_EQ(r_get.status_code, 200);
+        const auto jg = parse_json(r_get.body);
+        ASSERT_TRUE(jg.has_value());
+        ASSERT_NE(jg.value().find("ui"), nullptr);
+        EXPECT_EQ(jg.value().find("ui")->find("enable_tray")->as_bool(),
+                  std::optional<bool>(true));
+
+        const auto r_patch = http_call_ex(
+            port, "PATCH", "/api/v1/settings",
+            R"({"enable_upnp":true,"enable_natpmp":true,"enable_notifications":false,"disk_warn_free_bytes":2147483648,"pause_on_disk_full":false,"enable_tray":false})");
+        ASSERT_TRUE(r_patch.ok);
+        EXPECT_EQ(r_patch.status_code, 200);
+        const auto jp = parse_json(r_patch.body);
+        ASSERT_TRUE(jp.has_value());
+        EXPECT_EQ(jp.value().find("enable_upnp")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_EQ(jp.value().find("enable_natpmp")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_EQ(jp.value().find("enable_notifications")->as_bool(),
+                  std::optional<bool>(false));
+        EXPECT_EQ(jp.value().find("disk_warn_free_bytes")->as_uint64(),
+                  std::optional<uint64_t>(2147483648ULL));
+        EXPECT_EQ(jp.value().find("pause_on_disk_full")->as_bool(),
+                  std::optional<bool>(false));
+        EXPECT_EQ(jp.value().find("ui")->find("enable_tray")->as_bool(),
+                  std::optional<bool>(false));
+
+        const auto r_del = http_call_ex(port, "DELETE", "/api/v1/settings");
+        ASSERT_TRUE(r_del.ok);
+        EXPECT_EQ(r_del.status_code, 405);
+        EXPECT_NE(r_del.header("allow").find("PATCH"), std::string::npos);
+    }
+
+    // POST /api/v1/onboarding/complete validation & persistence
+    {
+        const auto r_bad_rel = http_call_ex(
+            port, "POST", "/api/v1/onboarding/complete",
+            R"({"save_dir":"relative/path"})");
+        ASSERT_TRUE(r_bad_rel.ok);
+        EXPECT_EQ(r_bad_rel.status_code, 400);
+
+        const std::filesystem::path tmp_dir =
+            std::filesystem::temp_directory_path() /
+            "jumpup_ui_onboarding_test_dir";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_dir, ec);
+
+        const std::string body =
+            std::string(R"({"save_dir":")") + tmp_dir.generic_string() +
+            R"(","enable_upnp":false,"enable_natpmp":true,"enable_notifications":true})";
+        const auto r_onb =
+            http_call_ex(port, "POST", "/api/v1/onboarding/complete", body);
+        ASSERT_TRUE(r_onb.ok);
+        EXPECT_EQ(r_onb.status_code, 200);
+        const auto jo = parse_json(r_onb.body);
+        ASSERT_TRUE(jo.has_value());
+        EXPECT_EQ(jo.value().find("ok")->as_bool(), std::optional<bool>(true));
+        EXPECT_EQ(jo.value().find("onboarding_completed")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_TRUE(std::filesystem::is_directory(tmp_dir, ec));
+        std::filesystem::remove_all(tmp_dir, ec);
+
+        const auto r_st = http_call_ex(port, "GET", "/api/v1/status");
+        ASSERT_TRUE(r_st.ok);
+        const auto j_st = parse_json(r_st.body);
+        ASSERT_TRUE(j_st.has_value());
+        EXPECT_EQ(j_st.value()
+                      .find("ui")
+                      ->find("onboarding_completed")
+                      ->as_bool(),
+                  std::optional<bool>(true));
+    }
+
+    // Friendly error fields on invalid_torrent
+    {
+        const auto r_inv = http_call_ex(port, "POST", "/api/v1/torrents",
+                                        R"({"magnet":"not-a-magnet"})");
+        ASSERT_TRUE(r_inv.ok);
+        EXPECT_EQ(r_inv.status_code, 400);
+        const auto ji = parse_json(r_inv.body);
+        ASSERT_TRUE(ji.has_value());
+        EXPECT_EQ(*ji.value().find("error_code")->as_string(),
+                  "invalid_torrent");
+        EXPECT_FALSE(ji.value().find("error")->as_string()->empty());
+        EXPECT_FALSE(ji.value().find("error_hint")->as_string()->empty());
+    }
+
+    // POST /api/v1/system/shutdown -> 202 Accepted and invokes callback
+    {
+        const auto r_shut =
+            http_call_ex(port, "POST", "/api/v1/system/shutdown");
+        ASSERT_TRUE(r_shut.ok);
+        EXPECT_EQ(r_shut.status_code, 202);
+        const auto jsh = parse_json(r_shut.body);
+        ASSERT_TRUE(jsh.has_value());
+        EXPECT_EQ(jsh.value().find("ok")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_EQ(jsh.value().find("shutting_down")->as_bool(),
+                  std::optional<bool>(true));
+        EXPECT_TRUE(wait_until(
+            [&]() { return shutdown_count.load() == 1; },
+            std::chrono::milliseconds(1000)));
+    }
+
+    srv.stop();
+}
+
+TEST(UiTest, ScrubsRawErrnoErrorsAndHardensOriginAndOnboarding) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    class RawErrnoTorrentControl final : public ITorrentControl {
+    public:
+        common::Result<UiTorrentAddResult> add_torrent_base64(
+            std::string_view,
+            std::string_view) override {
+            return common::Result<UiTorrentAddResult>::err(
+                EIO, "EIO: failed to decode torrent");
+        }
+        common::Result<UiTorrentAddResult> add_magnet(
+            std::string_view,
+            std::string_view) override {
+            return common::Result<UiTorrentAddResult>::err(
+                EIO, "EIO: failed to add magnet");
+        }
+        common::Result<void> pause_torrent(std::string_view id) override {
+            return error_for_id(id);
+        }
+        common::Result<void> resume_torrent(std::string_view id) override {
+            return error_for_id(id);
+        }
+        common::Result<void> remove_torrent(std::string_view id, bool) override {
+            return error_for_id(id);
+        }
+        common::Result<void> set_file_priority(std::string_view id,
+                                               int32_t,
+                                               int32_t) override {
+            return error_for_id(id);
+        }
+
+    private:
+        static common::Result<void> error_for_id(std::string_view id) {
+            if (id == "missing") {
+                return common::Result<void>::err(ENOENT,
+                                                 "ENOENT: no such torrent");
+            }
+            if (id == "bad-id") {
+                return common::Result<void>::err(EINVAL,
+                                                 "EINVAL: malformed id");
+            }
+            if (id == "unsupported") {
+                return common::Result<void>::err(
+                    ENOTSUP, "ENOTSUP: operation not supported");
+            }
+            if (id == "fail-ebusy") {
+                return common::Result<void>::err(EBUSY, "(EBUSY) resource busy");
+            }
+            return common::Result<void>::err(EIO, "EIO: read failure");
+        }
+    };
+
+    auto assert_no_raw_errno = [](std::string_view text,
+                                  std::string_view ctx) {
+        EXPECT_FALSE(text.empty()) << ctx;
+        for (const std::string_view tok :
+             {"EIO", "EBUSY", "ENOENT", "EINVAL", "ENOTSUP", "errno",
+              "strerror"}) {
+            EXPECT_EQ(text.find(tok), std::string::npos)
+                << ctx << " leaked '" << tok << "' in: " << text;
+        }
+    };
+
+    TestHarness h;
+    RawErrnoTorrentControl raw_ctrl;
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    deps.torrent_ctrl = &raw_ctrl;
+
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+    opts.auth_enabled = false;
+    opts.allowed_origins = {"https://jumpup.lan:8443"};
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    // 1. Torrent action endpoints scrub raw errno messages and preserve HTTP statuses
+    struct StatusCase {
+        std::string_view id;
+        int expected_status;
+    };
+    const std::vector<StatusCase> cases = {
+        {"missing", 404},
+        {"bad-id", 400},
+        {"unsupported", 501},
+        {"fail-eio", 500},
+        {"fail-ebusy", 500},
+    };
+
+    for (const auto& c : cases) {
+        for (const std::string_view action : {"pause", "resume", "remove"}) {
+            const std::string path = "/api/v1/torrents/" + std::string(c.id) +
+                                     "/" + std::string(action);
+            const auto r = http_call_ex(port, "POST", path, "{}");
+            ASSERT_TRUE(r.ok) << path;
+            EXPECT_EQ(r.status_code, c.expected_status) << path;
+            const auto j = parse_json(r.body);
+            ASSERT_TRUE(j.has_value()) << path << ": " << r.body;
+            const auto* err_str = j.value().find("error")->as_string();
+            const auto* code_str = j.value().find("error_code")->as_string();
+            const auto* hint_str = j.value().find("error_hint")->as_string();
+            ASSERT_NE(err_str, nullptr) << path;
+            ASSERT_NE(code_str, nullptr) << path;
+            ASSERT_NE(hint_str, nullptr) << path;
+            EXPECT_FALSE(code_str->empty()) << path;
+            EXPECT_FALSE(hint_str->empty()) << path;
+            assert_no_raw_errno(*err_str, path);
+        }
+
+        const std::string files_path =
+            "/api/v1/torrents/" + std::string(c.id) + "/files";
+        const auto rf = http_call_ex(port, "POST", files_path,
+                                     R"({"index":0,"priority":1})");
+        ASSERT_TRUE(rf.ok) << files_path;
+        EXPECT_EQ(rf.status_code, c.expected_status) << files_path;
+        const auto jf = parse_json(rf.body);
+        ASSERT_TRUE(jf.has_value()) << files_path << ": " << rf.body;
+        const auto* err_str = jf.value().find("error")->as_string();
+        const auto* code_str = jf.value().find("error_code")->as_string();
+        const auto* hint_str = jf.value().find("error_hint")->as_string();
+        ASSERT_NE(err_str, nullptr) << files_path;
+        ASSERT_NE(code_str, nullptr) << files_path;
+        ASSERT_NE(hint_str, nullptr) << files_path;
+        EXPECT_FALSE(code_str->empty()) << files_path;
+        EXPECT_FALSE(hint_str->empty()) << files_path;
+        assert_no_raw_errno(*err_str, files_path);
+    }
+
+    // 2. /api/v1/torrents/bulk scrubs per-item raw errno errors
+    {
+        const auto rb = http_call_ex(
+            port, "POST", "/api/v1/torrents/bulk",
+            R"({"action":"pause","ids":["missing","bad-id","unsupported","fail-eio","fail-ebusy"]})");
+        ASSERT_TRUE(rb.ok);
+        EXPECT_EQ(rb.status_code, 200);
+        const auto jb = parse_json(rb.body);
+        ASSERT_TRUE(jb.has_value()) << rb.body;
+        EXPECT_EQ(jb.value().find("ok")->as_bool(), std::optional<bool>(false));
+        EXPECT_EQ(jb.value().find("affected")->as_uint64(),
+                  std::optional<uint64_t>(0u));
+        const auto* errs = jb.value().find("errors")->as_array();
+        ASSERT_NE(errs, nullptr);
+        ASSERT_EQ(errs->size(), 5u);
+        for (const auto& entry : *errs) {
+            const auto* id_s = entry.find("id")->as_string();
+            const auto* err_s = entry.find("error")->as_string();
+            const auto* code_s = entry.find("error_code")->as_string();
+            const auto* hint_s = entry.find("error_hint")->as_string();
+            ASSERT_NE(id_s, nullptr);
+            ASSERT_NE(err_s, nullptr);
+            ASSERT_NE(code_s, nullptr);
+            ASSERT_NE(hint_s, nullptr);
+            EXPECT_FALSE(code_s->empty());
+            EXPECT_FALSE(hint_s->empty());
+            assert_no_raw_errno(*err_s, "bulk:" + *id_s);
+        }
+    }
+
+    // 3. json_error endpoints returning 400 without explicit error_code emit structured friendly error
+    {
+        const auto r_settings = http_call_ex(port, "POST", "/api/v1/settings",
+                                             R"({"log_level":"bogus"})");
+        ASSERT_TRUE(r_settings.ok);
+        EXPECT_EQ(r_settings.status_code, 400);
+        const auto js = parse_json(r_settings.body);
+        ASSERT_TRUE(js.has_value());
+        EXPECT_EQ(*js.value().find("error_code")->as_string(), "bad_request");
+        assert_no_raw_errno(*js.value().find("error")->as_string(),
+                            "settings_bad_log_level");
+    }
+
+    // 4. Plain-HTTP server rejects https://127.0.0.1:<port> Origin when not in allowed_origins
+    {
+        const std::string https_origin =
+            "https://127.0.0.1:" + std::to_string(port);
+        const auto r_http = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Origin", https_origin}});
+        ASSERT_TRUE(r_http.ok);
+        EXPECT_EQ(r_http.status_code, 403);
+        const auto jh = parse_json(r_http.body);
+        ASSERT_TRUE(jh.has_value());
+        EXPECT_EQ(*jh.value().find("error_code")->as_string(),
+                  "invalid_origin");
+
+        const auto r_ws = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" +
+                std::to_string(port) +
+                "\r\n"
+                "Origin: " +
+                https_origin +
+                "\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(r_ws.ok);
+        EXPECT_EQ(r_ws.status_code, 403);
+    }
+
+    // 5. Onboarding with relative save_dir returns 400 and does NOT create directory on disk
+    {
+        const std::filesystem::path rel_root("jumpup_rel_onboarding_probe");
+        const std::filesystem::path rel_sub = rel_root / "sub";
+        struct RelCleanup {
+            std::filesystem::path p;
+            ~RelCleanup() {
+                std::error_code ec;
+                std::filesystem::remove_all(p, ec);
+            }
+        } cleanup{rel_root};
+        std::error_code ec;
+        std::filesystem::remove_all(rel_root, ec);
+        ASSERT_FALSE(std::filesystem::exists(rel_root, ec));
+
+        const auto r_rel = http_call_ex(
+            port, "POST", "/api/v1/onboarding/complete",
+            std::string(R"({"save_dir":")") + rel_sub.generic_string() + "\"}");
+        ASSERT_TRUE(r_rel.ok);
+        EXPECT_EQ(r_rel.status_code, 400);
+        EXPECT_FALSE(std::filesystem::exists(rel_root, ec))
+            << "Relative save_dir created directory on disk before validation";
+    }
+
+    srv.stop();
 }
 
 }  // namespace
