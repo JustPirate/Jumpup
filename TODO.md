@@ -206,10 +206,12 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 13. Category 6: Distro Packaging & Release Distribution (Planned — After Real-World Testing)
-- [ ] **Linux Native Packages** *(CMake `install()` rules are already in `cmake/packaging.cmake`)*
-  - [ ] Add Arch Linux `PKGBUILD` (with `systemd` preset/socket activation notes) and verify clean `makepkg` build/install
-  - [ ] Add Debian/Ubuntu `.deb` and Fedora `.rpm` packaging (via `CPack` or native packaging specs) with dependency declarations (`libtorrent-rasterbar`, `libmnl`, `libnftables`, `tomlplusplus`, `polkit`)
-  - [ ] Evaluate and package portable tarball / AppImage (documenting Polkit/`jumpup-nethelper` setup constraints)
-- [ ] **Automated Release Pipeline**
-  - [ ] Add GitHub Releases CI workflow on version tags (`v*`) to build packages, generate SHA-256 checksums, and publish release artifacts
+### 13. Category 6: Distro Packaging & Release Distribution (Specs & CI Workflow Implemented; Native `.deb`/`.rpm`/`.AppImage` Binaries Built in CI, `NOT TESTED` Locally on Arch)
+- [x] **Linux Native Packages** *(CMake `install()` & CPack rules in `cmake/packaging.cmake`, `cmake/cpack.cmake`, `cmake/CPackProjectConfig.cmake.in`)*
+  - [x] Add Arch Linux `PKGBUILD` & `jumpup.install` (`packaging/arch/`, `-DCMAKE_INSTALL_LIBEXECDIR=lib`, `systemd` preset & `jumpup-nethelper.socket` `SocketMode=0666` non-enablement notes) *(local verification builds `.pkg.tar.zst` via `makepkg`)*
+  - [x] Add Debian/Ubuntu `.deb` (`packaging/debian/{control,rules,changelog,copyright,postinst,prerm,postrm}` + CPack `DEB` config with `dh_installsystemd --no-enable --no-start` and `dh_shlibdeps --dpkg-shlibdeps-params=--ignore-missing-info`) and Fedora `.rpm` (`packaging/rpm/jumpup.spec` with `%autosetup -n Jumpup-%{version}` and `%systemd_post`/`%systemd_preun` presets) with required dependencies (`libtorrent-rasterbar`/`rb_libtorrent`, `libmnl`, `libnftables`/`nftables`, `tomlplusplus`, `polkit`) *(local verification covers syntax/manifest checks; live `.deb` via `dpkg-deb`/`dpkg-buildpackage` and `.rpm` via `rpmbuild` run in CI and are **`NOT TESTED`** locally on Arch)*
+  - [x] Evaluate and package portable tarball (`packaging/portable/{build_portable.sh,install-helper.sh}`, `$ORIGIN/../lib` `RUNPATH`, `.tar.xz`) and AppImage (`packaging/appimage/{AppRun,build_appimage.sh}`, exit code `77` propagation, `--dir-only` `AppDir`), and document Polkit/FUSE/`jumpup-nethelper` setup constraints and `GPL-2.0-only` bundling obligations in `docs/PACKAGING.md` *(local verification builds `.tar.xz` and `AppDir`; final `.AppImage` via `appimagetool` runs in CI and is **`NOT TESTED`** locally on Arch)*
+- [x] **Automated Release Pipeline**
+  - [x] Add GitHub Releases CI workflow on version tags (`v*`) and `workflow_dispatch` (`.github/workflows/release.yml`) to build Arch `.pkg.tar.zst`, Ubuntu 24.04 `.deb`, Fedora `.rpm`, portable `.tar.xz`, and `.AppImage`, generate/verify `SHA256SUMS`, and publish GitHub Release artifacts *(YAML schema & workflow structure checked locally; end-to-end tag workflow execution **`NOT TESTED`** locally)*
+- [ ] **CI-Only Binary Artifact Builds (Host Environment Gap)**
+  - [ ] Live `.deb` (`dpkg-deb` / `dpkg-buildpackage`), `.rpm` (`rpmbuild`), and SquashFS `.AppImage` (`appimagetool`) binary generation & full `.github/workflows/release.yml` tag execution — **`NOT TESTED`** locally on Arch Linux (absent host tools; executed in Ubuntu/Fedora CI containers)

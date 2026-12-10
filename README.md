@@ -14,7 +14,7 @@
 
 ---
 
-**[Architecture](#-architecture)** · **[Quick Start](#-quick-start)** · **[Features](#-features)** · **[Documentation](#-documentation)** · **[Contributing](#-contributing)**
+**[Architecture](#-architecture)** · **[Quick Start](#-quick-start)** · **[Packages & Releases](#-packages--releases)** · **[Features](#-features)** · **[Documentation](#-documentation)** · **[Contributing](#-contributing)**
 
 </div>
 
@@ -207,6 +207,21 @@ On first run without an existing configuration file, `jumpup` automatically crea
 
 ---
 
+## 📦 Packages & Releases
+
+The **v1.0** consumer release is scoped exclusively to **Linux (`x86_64`)** (Windows and macOS PAL backends remain deferred post-v1.0). Prebuilt release artifacts and checksums (`SHA256SUMS`) are published on [GitHub Releases](https://github.com/JustPirate/Jumpup/releases) via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+- **Native Distro Packages (`Arch`, `Debian/Ubuntu`, `Fedora`):**
+  - **Arch Linux** ([`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)): Build with `makepkg` or install the `.pkg.tar.zst` package. Uses Polkit (`pkexec`) out of the box; `jumpup-nethelper.socket` (`SocketMode=0666`) is intentionally **not** auto-enabled on install (opt in with `sudo systemctl enable --now jumpup-nethelper.socket`).
+  - **Debian / Ubuntu** ([`packaging/debian/`](packaging/debian/control)): `.deb` built in CI on `ubuntu:24.04` (`--no-enable --no-start` systemd security invariant).
+  - **Fedora** ([`packaging/rpm/jumpup.spec`](packaging/rpm/jumpup.spec)): `.rpm` built in CI on `fedora:latest` following vendor systemd presets.
+- **Portable Tarball & AppImage ([`packaging/portable/`](packaging/portable/build_portable.sh), [`packaging/appimage/`](packaging/appimage/build_appimage.sh)):**
+  - `jumpup` requires `jumpup-nethelper` or `CAP_NET_ADMIN` (exiting with code `77` on `EPERM`). Because Polkit requires `/usr/share/polkit-1/actions/org.jumpup.nethelper.policy` and FUSE-mounted AppImages (`/tmp/.mount_*`) are inaccessible to `pkexec`/`root`, extract the tarball or run `--appimage-extract` and execute `sudo ./install-helper.sh` once (or run `jumpup-nethelper --socket ...` manually and pass `--nethelper-sock`).
+
+See the full **[Packaging & Release Guide](docs/PACKAGING.md)** for build instructions, dependency mappings, Polkit/FUSE constraints, and `GPL-2.0-only` bundling notes.
+
+---
+
 ## 🛠️ Testing & Developer Guide
 
 ### Developer & Test-Only Dependencies
@@ -334,6 +349,7 @@ JumpUp has a layered test suite — from fast unit tests to full multi-WAN simul
 |:---------|:------------|
 | 📐 [Architecture Specification](docs/MULTI_WAN_BITTORRENT_SPEC.md) | Full technical design — 14 modules, data flow, scheduling algorithms |
 | 📦 [Dependencies Manifest](docs/DEPENDENCIES.md) | Every package, exact version, license, verified with `pacman -Qi` |
+| 📤 [Packaging & Release Guide](docs/PACKAGING.md) | Arch/Debian/Fedora packages, portable tarball & AppImage helper setup, CI releases |
 | 🔬 [Networking Research](docs/NETWORKING_RESEARCH.md) | Verified Linux kernel constraints, socket binding behavior, PBR edge cases |
 | 🧪 [Real World Test Plan](docs/REAL_WORLD_TEST_PLAN.md) | Multi-hardware test procedures with specific torrents and swarm conditions |
 | 📊 [Phase 1 Findings](docs/PHASE1_FINDINGS.md) | Initial implementation results and validated assumptions |
