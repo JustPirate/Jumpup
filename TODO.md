@@ -173,23 +173,23 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 10. Category 3: Security Hardening for End Users (Planned)
-- [ ] **Web UI Authentication & CSRF Protection (`src/ui/ui_server.cpp`)**
-  - [ ] Add token/password authentication for Web UI HTTP & WebSocket endpoints (mandatory whenever `ui.bind` is configured outside loopback `127.0.0.1` / `::1`)
-  - [ ] Add `Host`/`Origin` validation and CSRF token protection on mutating REST endpoints and WebSocket upgrades
-- [ ] **Crash Recovery & Routing Safety**
-  - [ ] Verify stale `nftables` (`table inet jumpup_antileak`) and `ip rule` cleanup on `jumpup-nethelper` startup/restart after unclean termination so user connectivity is never left broken
+### 10. Category 3: Security Hardening for End Users (Finished)
+- [x] **Web UI Authentication & CSRF Protection (`src/ui/ui_server.cpp`, `src/common/crypto.cpp`)**
+  - [x] Token/PBKDF2 password authentication for Web UI HTTP & WebSocket endpoints (mandatory whenever `ui.bind` is configured outside loopback `127.0.0.1` / `::1`, with ephemeral `ui.token` / `local.token` generation and login rate limiting)
+  - [x] `Host`/`Origin`/`Sec-Fetch-Site` validation and CSRF token protection on mutating REST endpoints and WebSocket upgrades
+- [x] **Crash Recovery & Routing Safety (`src/tools/jumpup_nethelper.cpp`, `src/route/route_manager.cpp`)**
+  - [x] Verified stale `nftables` (`table inet jumpup_antileak`) and `ip rule` cleanup on `jumpup-nethelper` startup/restart after unclean termination (`tests/integration/test_nethelper_netns.sh` and `jumpup_nethelper_tests`)
 
 ---
 
-### 11. Category 4: Consumer UX & OS Integration Polish (Planned)
-- [ ] **In-UI First-Run Onboarding Wizard (`src/ui/assets/`)**
-  - [ ] Add Web UI first-run setup flow for download directory selection, detected WAN inspection, and metered/cellular link confirmation (preventing accidental mobile data usage)
-- [ ] **OS & Desktop Integration**
-  - [ ] Register `MimeType=x-scheme-handler/magnet;application/x-bittorrent;` in `jumpup.desktop` and support forwarding `magnet:` / `.torrent` arguments via `jumpup-launch` to the running daemon/UI
-  - [ ] Add desktop notifications for download completion, interface failover, and metered cap alerts (plus optional system tray indicator)
-- [ ] **Consumer Edge-Case Resilience**
-  - [ ] Add low-disk-space / disk-full alerts, clear zero-WAN offline banner, optional UPnP/NAT-PMP port mapping setting, and human-friendly UI error messages instead of raw `errno` strings
+### 11. Category 4: Consumer UX & OS Integration Polish (Finished)
+- [x] **In-UI First-Run Onboarding Wizard (`src/ui/assets/`, `src/app/main.cpp`)**
+  - [x] Web UI first-run setup flow (`/api/v1/onboarding/complete`) for download directory selection, detected WAN inspection, and metered/cellular link confirmation (preventing accidental mobile data usage)
+- [x] **OS & Desktop Integration (`packaging/`, `src/platform/linux/desktop_notifier.cpp`, `src/platform/linux/tray_sni.cpp`)**
+  - [x] Registered `MimeType=x-scheme-handler/magnet;application/x-bittorrent;` in `jumpup.desktop` and implemented `magnet:` / `.torrent` / `file://` URI forwarding via `jumpup-launch` to the running daemon/UI
+  - [x] Desktop notifications (`org.freedesktop.Notifications` / `notify-send`) for download completion, interface failover, and metered cap alerts, plus optional `StatusNotifierItem` system tray indicator (`enable_tray`)
+- [x] **Consumer Edge-Case Resilience (`src/diag/error_formatter.cpp`, `src/engine/engine.cpp`, `src/ui/ui_server.cpp`)**
+  - [x] Low-disk-space / disk-full alerts & auto-pause (`pause_on_disk_full`), clear zero-WAN offline banner (`all_wans_down_paused`), optional UPnP/NAT-PMP port mapping setting (`enable_upnp`, `enable_natpmp`), and human-friendly UI error messages instead of raw `errno` strings *(verified across `11/11` CTest suites, `sync_dashboard_assets.py --check`, `verify_dashboard_browser.mjs --run-spa-check`, and `test_nethelper_netns.sh`)*
 
 ---
 
