@@ -58,6 +58,24 @@ TEST(ConfigValidationAndRoundTripTest, DefaultsValidateAndRoundTripViaToml) {
     EXPECT_EQ(parsed.value(), defaults);
 }
 
+TEST(ConfigValidationAndRoundTripTest, HealthProbeTargetsDefaultToPort443) {
+    const JumpUpConfig defaults{};
+    const std::vector<std::string> expected{
+        "1.1.1.1:443",
+        "8.8.8.8:443",
+        "9.9.9.9:443",
+    };
+    EXPECT_EQ(defaults.health.probe_targets, expected);
+    for (const auto& target : defaults.health.probe_targets) {
+        EXPECT_EQ(target.find(":80"), std::string::npos)
+            << "Unexpected port 80 probe target: " << target;
+    }
+
+    const auto parsed_empty = parse_toml("");
+    ASSERT_TRUE(parsed_empty.has_value()) << parsed_empty.error().message;
+    EXPECT_EQ(parsed_empty.value().health.probe_targets, expected);
+}
+
 TEST(ConfigSaveLoadTest, AtomicSaveAndLoadRoundTripAndErrors) {
     TempDirGuard tmp("jumpup_cfg_test");
     const auto cfg_path = tmp.dir / "nested" / "config.toml";
