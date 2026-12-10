@@ -92,7 +92,7 @@ struct UiConfig {
 [[nodiscard]] bool is_ui_auth_required(const UiConfig& ui) noexcept;
 
 struct HealthConfig {
-    std::vector<std::string> probe_targets = {"1.1.1.1:80", "9.9.9.9:80"};
+    std::vector<std::string> probe_targets = {"1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"};
     uint32_t probe_interval_ms = 2000;
     uint32_t probe_timeout_ms = 1500;
     uint32_t degraded_rtt_ms = 100;
