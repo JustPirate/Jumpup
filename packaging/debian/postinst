@@ -1,0 +1,37 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if command -v ldconfig >/dev/null 2>&1; then
+            ldconfig
+        fi
+        if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+        fi
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+        fi
+        cat <<'EOF'
+JumpUp note: jumpup-nethelper.socket is NOT enabled by default (SocketMode=0666).
+Out of the box, JumpUp uses Polkit (pkexec) for multi-WAN routing setup.
+To opt in to zero-prompt socket activation:
+  sudo systemctl enable --now jumpup-nethelper.socket
+To start the unprivileged daemon on user login:
+  systemctl --user enable --now jumpup.service
+EOF
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+    *)
+        echo "postinst called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

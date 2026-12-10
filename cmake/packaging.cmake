@@ -1,5 +1,10 @@
 include(GNUInstallDirs)
 
+set(JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR "lib/systemd/system" CACHE STRING
+    "Installation directory for systemd system units (relative to CMAKE_INSTALL_PREFIX)")
+set(JUMPUP_SYSTEMD_USER_UNIT_DIR "lib/systemd/user" CACHE STRING
+    "Installation directory for systemd user units (relative to CMAKE_INSTALL_PREFIX)")
+
 set(_jumpup_pkg_src "${CMAKE_CURRENT_SOURCE_DIR}/packaging")
 set(_jumpup_pkg_bin "${CMAKE_BINARY_DIR}/packaging")
 
@@ -88,12 +93,12 @@ endif()
 install(FILES
     "${_jumpup_pkg_bin}/systemd/jumpup-nethelper.socket"
     "${_jumpup_pkg_bin}/systemd/jumpup-nethelper.service"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/system"
+    DESTINATION "${JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR}"
 )
 
 install(FILES
     "${_jumpup_pkg_bin}/systemd/jumpup.service"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/user"
+    DESTINATION "${JUMPUP_SYSTEMD_USER_UNIT_DIR}"
 )
 
 install(FILES
@@ -110,3 +115,11 @@ install(FILES
     "${_jumpup_pkg_bin}/icons/jumpup.svg"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
 )
+
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/${PROJECT_NAME}"
+)
+
+if(PROJECT_IS_TOP_LEVEL)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cpack.cmake")
+endif()

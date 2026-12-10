@@ -19,13 +19,14 @@ EOF
 
 fail_msg() {
     _msg=$1
+    _code=${2:-1}
     printf 'jumpup-launch: error: %s\n' "$_msg" >&2
     if [ "$NO_BROWSER" -eq 0 ] && \
        { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && \
        command -v zenity >/dev/null 2>&1; then
         zenity --error --title="JumpUp Error" --text="$_msg" >/dev/null 2>&1 || true
     fi
-    exit 1
+    exit "$_code"
 }
 
 decode_file_uri() {
@@ -372,14 +373,33 @@ if ! ui_ready; then
         DAEMON_PID=$!
     fi
 
+    daemon_exited() {
+        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+            return 0
+        fi
+        if [ -r "/proc/$DAEMON_PID/stat" ]; then
+            _stat_line=""
+            if IFS= read -r _stat_line < "/proc/$DAEMON_PID/stat" 2>/dev/null; then
+                case "${_stat_line##*) }" in
+                    Z*) return 0 ;;
+                esac
+            fi
+        fi
+        return 1
+    }
+
     READY=0
+    _daemon_rc=0
+    _daemon_reaped=0
     i=0
     while [ "$i" -lt "$MAX_POLLS" ]; do
         if ui_ready; then
             READY=1
             break
         fi
-        if [ -n "$DAEMON_PID" ] && ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+        if [ -n "$DAEMON_PID" ] && daemon_exited; then
+            _daemon_reaped=1
+            wait "$DAEMON_PID" || _daemon_rc=$?
             break
         fi
         sleep 0.1 2>/dev/null || { sleep 1; i=$((i + 9)); }
@@ -387,10 +407,20 @@ if ! ui_ready; then
     done
 
     if [ "$READY" -ne 1 ]; then
-        if [ -n "$LOG_FILE" ]; then
-            fail_msg "JumpUp daemon failed to start at ${UI_URL} within ${TIMEOUT_SEC}s (log: ${LOG_FILE})."
+        if [ -n "$DAEMON_PID" ] && [ "$_daemon_reaped" -eq 0 ] && daemon_exited; then
+            wait "$DAEMON_PID" || _daemon_rc=$?
         fi
-        fail_msg "JumpUp daemon failed to become ready at ${UI_URL} within ${TIMEOUT_SEC}s."
+        _exit_rc=1
+        if [ "$_daemon_rc" -eq 77 ]; then
+            _exit_rc=77
+        fi
+        if [ -n "$LOG_FILE" ]; then
+            if [ "$_exit_rc" -eq 77 ]; then
+                fail_msg "JumpUp daemon exited with status 77 (CAP_NET_ADMIN or jumpup-nethelper required; log: ${LOG_FILE})." "$_exit_rc"
+            fi
+            fail_msg "JumpUp daemon failed to start at ${UI_URL} within ${TIMEOUT_SEC}s (log: ${LOG_FILE})." "$_exit_rc"
+        fi
+        fail_msg "JumpUp daemon failed to become ready at ${UI_URL} within ${TIMEOUT_SEC}s." "$_exit_rc"
     fi
 fi
 

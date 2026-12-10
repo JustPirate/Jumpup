@@ -1,0 +1,44 @@
+Source: jumpup
+Section: net
+Priority: optional
+Maintainer: vijaygovindBiju <vijaygovindbiju@gmail.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ cmake (>= 3.22),
+ ninja-build,
+ pkgconf,
+ libboost-dev,
+ libtorrent-rasterbar-dev,
+ libmnl-dev,
+ libnftables-dev,
+ libtomlplusplus-dev,
+ libsystemd-dev,
+ libssl-dev,
+ zlib1g-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/JustPirate/Jumpup
+Vcs-Git: https://github.com/JustPirate/Jumpup.git
+Vcs-Browser: https://github.com/JustPirate/Jumpup
+Rules-Requires-Root: no
+
+Package: jumpup
+Architecture: amd64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ polkitd | policykit-1,
+ pkexec | policykit-1,
+ iproute2,
+ nftables,
+ curl,
+ xdg-utils,
+ systemd
+Recommends:
+ zenity,
+ mptcpd,
+ libnotify-bin
+Description: Multi-WAN BitTorrent client
+ JumpUp distributes BitTorrent peer connections across multiple simultaneous
+ network interfaces (Ethernet, Wi-Fi, USB tethering, 4G/5G) using Linux
+ policy-based routing, nftables anti-leak rules, and a privilege-separated
+ network helper.

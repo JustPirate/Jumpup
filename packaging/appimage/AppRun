@@ -1,0 +1,75 @@
+#!/bin/sh
+set -eu
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+APPDIR="${APPDIR:-$SELF_DIR}"
+
+export PATH="${APPDIR}/usr/bin:${PATH}"
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+
+print_usage() {
+    cat <<'EOF'
+JumpUp AppImage Entrypoint
+
+Usage:
+  AppRun [jumpup-launch options] [MAGNET_URI | TORRENT_FILE ...]
+  AppRun --daemon [jumpup options]
+  AppRun -h | --help
+
+Options:
+  --daemon    Run the jumpup daemon binary directly instead of jumpup-launch
+  -h, --help  Show this help message and exit
+EOF
+}
+
+show_exit77_hint() {
+    _msg="JumpUp exited with code 77 (EPERM): CAP_NET_ADMIN or jumpup-nethelper is required.
+
+Because AppImages run from a user-owned FUSE mount (/tmp/.mount_*), pkexec/root cannot execute the bundled helper inside the AppImage, and SquashFS cannot store CAP_NET_ADMIN or Polkit policies.
+
+Recommended fixes:
+  1) Extract and install the system helper + Polkit policy:
+       ./JumpUp-*.AppImage --appimage-extract
+       sudo ./squashfs-root/install-helper.sh
+     Then re-run the AppImage normally.
+  2) Or run the extracted helper manually:
+       sudo ./squashfs-root/usr/libexec/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock
+     and launch with:
+       --daemon --nethelper-sock /tmp/jumpup-nethelper.sock"
+
+    printf 'AppRun: %s\n' "$_msg" >&2
+    if [ "${JUMPUP_LAUNCH_NO_BROWSER:-0}" != "1" ] && \
+       { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && \
+       command -v zenity >/dev/null 2>&1; then
+        zenity --error --title="JumpUp Privilege Setup Required" --text="$_msg" >/dev/null 2>&1 || true
+    fi
+}
+
+TARGET_BIN="${APPDIR}/usr/bin/jumpup-launch"
+if [ "$#" -gt 0 ]; then
+    case "$1" in
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        --daemon)
+            shift
+            TARGET_BIN="${APPDIR}/usr/bin/jumpup"
+            ;;
+    esac
+fi
+
+if [ ! -x "$TARGET_BIN" ]; then
+    printf 'AppRun: error: missing executable %s\n' "$TARGET_BIN" >&2
+    exit 127
+fi
+
+rc=0
+"$TARGET_BIN" "$@" || rc=$?
+
+if [ "$rc" -eq 77 ]; then
+    show_exit77_hint
+    exit 77
+fi
+
+exit "$rc"

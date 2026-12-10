@@ -860,17 +860,51 @@ std::optional<std::filesystem::path> find_nethelper_binary(
         }
     }
 #endif
-    if (!daemon_executable_path.empty()) {
+    static constexpr const char* kHostInstallPaths[] = {
+        "/usr/local/libexec/jumpup/jumpup-nethelper",
+        "/usr/libexec/jumpup/jumpup-nethelper",
+        "/usr/lib/jumpup/jumpup-nethelper",
+    };
+    for (const char* host_path : kHostInstallPaths) {
+        const std::filesystem::path candidate(host_path);
+        if (is_executable_file(candidate)) {
+            return candidate;
+        }
+    }
+
+    std::filesystem::path exe_path = daemon_executable_path;
+    if (exe_path.empty() || !exe_path.has_parent_path()) {
         std::error_code ec;
-        const auto abs = std::filesystem::weakly_canonical(
-            daemon_executable_path, ec);
+        const auto self_exe =
+            std::filesystem::read_symlink("/proc/self/exe", ec);
+        if (!ec && !self_exe.empty()) {
+            exe_path = self_exe;
+        }
+    }
+
+    if (!exe_path.empty()) {
+        std::error_code ec;
+        const auto abs = std::filesystem::weakly_canonical(exe_path, ec);
         const std::filesystem::path base =
             (!ec && abs.has_parent_path()) ? abs.parent_path()
-                                           : daemon_executable_path.parent_path();
+                                           : exe_path.parent_path();
         if (!base.empty()) {
             const auto sibling = base / "jumpup-nethelper";
             if (is_executable_file(sibling)) {
                 return sibling;
+            }
+            if (base.has_parent_path() && base != base.root_path()) {
+                const std::filesystem::path prefix = base.parent_path();
+                const auto rel_libexec =
+                    prefix / "libexec" / "jumpup" / "jumpup-nethelper";
+                if (is_executable_file(rel_libexec)) {
+                    return rel_libexec;
+                }
+                const auto rel_lib =
+                    prefix / "lib" / "jumpup" / "jumpup-nethelper";
+                if (is_executable_file(rel_lib)) {
+                    return rel_lib;
+                }
             }
         }
     }

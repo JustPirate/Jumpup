@@ -1,0 +1,34 @@
+post_install() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+
+    cat <<'EOF'
+==> JumpUp privilege separation notes:
+  - By default, jumpup-nethelper.socket is NOT enabled (SocketMode=0666 allows
+    local unprivileged connections while active). Out of the box, jumpup uses
+    Polkit (pkexec) when configuring multi-WAN routing and nftables rules.
+  - To opt in to zero-prompt socket activation (Arch systemd preset note):
+      sudo systemctl enable --now jumpup-nethelper.socket
+  - To start the unprivileged JumpUp daemon automatically on user login:
+      systemctl --user enable --now jumpup.service
+  - Launch the desktop client or Web UI with:
+      jumpup-launch
+EOF
+}
+
+post_upgrade() {
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    post_install
+}
+
+pre_remove() {
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl stop jumpup-nethelper.socket jumpup-nethelper.service >/dev/null 2>&1 || true
+    fi
+}

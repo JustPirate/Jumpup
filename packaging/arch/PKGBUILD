@@ -1,0 +1,75 @@
+# Maintainer: vijaygovindBiju <vijaygovindbiju@gmail.com>
+
+pkgname=jumpup
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Multi-WAN BitTorrent client that aggregates bandwidth across network interfaces'
+arch=('x86_64')
+url='https://github.com/JustPirate/Jumpup'
+license=('GPL-2.0-only')
+depends=(
+    'boost-libs'
+    'curl'
+    'hicolor-icon-theme'
+    'iproute2'
+    'libmnl'
+    'libtorrent-rasterbar'
+    'nftables'
+    'openssl'
+    'polkit'
+    'systemd-libs'
+    'tomlplusplus'
+    'xdg-utils'
+    'zlib'
+)
+makedepends=(
+    'boost'
+    'cmake'
+    'ninja'
+    'pkgconf'
+    'systemd'
+)
+optdepends=(
+    'zenity: graphical error dialogs in jumpup-launch'
+    'libnotify: desktop notifications'
+    'mptcpd: userspace MPTCP path manager daemon'
+)
+options=('!debug')
+install="$pkgname.install"
+source=("$pkgname-$pkgver.tar.gz::https://github.com/JustPirate/Jumpup/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+_jumpup_srcdir() {
+    if [ -d "$srcdir/Jumpup-$pkgver" ]; then
+        printf '%s\n' "$srcdir/Jumpup-$pkgver"
+    elif [ -d "$srcdir/$pkgname-$pkgver" ]; then
+        printf '%s\n' "$srcdir/$pkgname-$pkgver"
+    else
+        printf '%s\n' "$srcdir/Jumpup-$pkgver"
+    fi
+}
+
+build() {
+    cd "$(_jumpup_srcdir)"
+    cmake -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBEXECDIR=lib \
+        -DJUMPUP_ENABLE_ENGINE=ON \
+        -DJUMPUP_BUILD_TESTS=OFF \
+        -Wno-dev
+    cmake --build build
+}
+
+check() {
+    cd "$(_jumpup_srcdir)"
+    ./build/jumpup --version
+    ./build/jumpup-nethelper --version
+    sh -n build/packaging/bin/jumpup-launch
+}
+
+package() {
+    cd "$(_jumpup_srcdir)"
+    DESTDIR="$pkgdir" cmake --install build
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

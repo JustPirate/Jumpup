@@ -1,0 +1,413 @@
+name: JumpUp Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch Linux build and packaging dependencies
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed \
+            git \
+            sudo \
+            base-devel \
+            cmake \
+            ninja \
+            pkgconf \
+            boost \
+            boost-libs \
+            libtorrent-rasterbar \
+            iproute2 \
+            nftables \
+            libmnl \
+            libnftnl \
+            libnetfilter_conntrack \
+            libnl \
+            openssl \
+            zlib \
+            tomlplusplus \
+            systemd \
+            systemd-libs \
+            polkit \
+            curl \
+            xdg-utils
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and stage source tarball
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-pre)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          if [[ "$VERSION" == *-* ]]; then
+            BASE_VER="${VERSION%%-*}"
+            PRE=$(printf '%s' "${VERSION#*-}" | tr '-' '.')
+            PKGVER="${BASE_VER}.${PRE}"
+          else
+            PKGVER="${VERSION}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "pkgver=$PKGVER" >> "$GITHUB_OUTPUT"
+          git archive --format=tar.gz --prefix="Jumpup-${PKGVER}/" -o "/tmp/Jumpup-${PKGVER}.tar.gz" HEAD
+
+      - name: Build and verify Arch package via makepkg
+        env:
+          PKGVER: ${{ steps.meta.outputs.pkgver }}
+        run: |
+          set -euo pipefail
+          id -u builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
+          echo "builder ALL=(ALL) NOPASSWD: /usr/bin/pacman" > /etc/sudoers.d/builder
+          chmod 0440 /etc/sudoers.d/builder
+
+          WORKDIR="/tmp/arch-pkg"
+          rm -rf "$WORKDIR"
+          mkdir -p "$WORKDIR"
+          cp packaging/arch/PKGBUILD packaging/arch/jumpup.install "$WORKDIR/"
+          cp "/tmp/Jumpup-${PKGVER}.tar.gz" "$WORKDIR/jumpup-${PKGVER}.tar.gz"
+          sed -i "s|^pkgver=.*|pkgver=${PKGVER}|" "$WORKDIR/PKGBUILD"
+          chown -R builder:builder "$WORKDIR"
+
+          su - builder -c "cd '$WORKDIR' && makepkg -s --noconfirm"
+
+          mkdir -p dist-arch
+          find "$WORKDIR" -maxdepth 1 -type f -name 'jumpup-*.pkg.tar.zst' ! -name '*-debug-*' -exec cp {} dist-arch/ \;
+          ls -lh dist-arch/
+          for pkg in dist-arch/*.pkg.tar.zst; do
+            echo "=== Inspecting $pkg ==="
+            zstd -dc "$pkg" | tar -tf - | awk 'NR <= 50'
+          done
+
+      - name: Upload Arch Linux package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-arch-pkg
+          path: dist-arch/*.pkg.tar.zst
+          if-no-files-found: error
+
+  build-deb:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04
+    steps:
+      - name: Install Debian packaging toolchain
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git \
+            ca-certificates \
+            dpkg-dev \
+            debhelper \
+            devscripts \
+            cmake \
+            ninja-build \
+            pkgconf \
+            g++ \
+            file
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and prepare debian directory
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-pre)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          if [[ "$VERSION" == *-* ]]; then
+            BASE_VER="${VERSION%%-*}"
+            PRE=$(printf '%s' "${VERSION#*-}" | tr '-' '.')
+            DEB_VERSION="${BASE_VER}~${PRE}-1"
+          else
+            DEB_VERSION="${VERSION}-1"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "deb_version=$DEB_VERSION" >> "$GITHUB_OUTPUT"
+
+          rm -rf debian
+          cp -r packaging/debian debian
+          chmod 0755 debian/rules debian/postinst debian/prerm debian/postrm
+          DEBFULLNAME="JumpUp Release Bot" DEBEMAIL="noreply@example.com" \
+            debchange --force-bad-version --newversion "$DEB_VERSION" --distribution noble "Release v${VERSION}"
+
+      - name: Install Build-Depends
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get build-dep -y .
+
+      - name: Build and verify Debian package
+        run: |
+          set -euo pipefail
+          dpkg-buildpackage -us -uc -b
+          mkdir -p dist-deb
+          find .. -maxdepth 1 -type f -name 'jumpup_*.deb' ! -name '*-dbgsym_*' -exec cp {} dist-deb/ \;
+          ls -lh dist-deb/
+          for deb in dist-deb/*.deb; do
+            echo "=== Inspecting $deb ==="
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+          done
+
+      - name: Upload Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-deb-pkg
+          path: dist-deb/*.deb
+          if-no-files-found: error
+
+  build-rpm:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install Fedora RPM build toolchain
+        run: |
+          set -euo pipefail
+          dnf install -y \
+            git \
+            rpm-build \
+            rpmdevtools \
+            dnf-plugins-core \
+            tar \
+            gzip \
+            sed
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version, stage sources, and build RPM
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-pre)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          if [[ "$VERSION" == *-* ]]; then
+            BASE_VER="${VERSION%%-*}"
+            PRE=$(printf '%s' "${VERSION#*-}" | tr '-' '.')
+            RPM_VERSION="${BASE_VER}"
+            RPM_RELEASE="0.1.${PRE}"
+          else
+            RPM_VERSION="${VERSION}"
+            RPM_RELEASE="1"
+          fi
+
+          rpmdev-setuptree
+          git archive --format=tar.gz --prefix="Jumpup-${RPM_VERSION}/" -o "$HOME/rpmbuild/SOURCES/jumpup-${RPM_VERSION}.tar.gz" HEAD
+          sed -E \
+            -e "s|^Version:[[:space:]]*.*|Version:        ${RPM_VERSION}|" \
+            -e "s|^Release:[[:space:]]*.*|Release:        ${RPM_RELEASE}%{?dist}|" \
+            packaging/rpm/jumpup.spec > "$HOME/rpmbuild/SPECS/jumpup.spec"
+
+          dnf builddep -y "$HOME/rpmbuild/SPECS/jumpup.spec"
+          rpmbuild -ba "$HOME/rpmbuild/SPECS/jumpup.spec"
+
+          mkdir -p dist-rpm
+          find "$HOME/rpmbuild/RPMS" -type f -name 'jumpup-*.rpm' \
+            ! -name '*-debuginfo-*' ! -name '*-debugsource-*' \
+            -exec cp {} dist-rpm/ \;
+          ls -lh dist-rpm/
+          for rpm_file in dist-rpm/*.rpm; do
+            echo "=== Inspecting $rpm_file ==="
+            rpm -qip "$rpm_file"
+            rpm -qlp "$rpm_file"
+          done
+
+      - name: Upload Fedora RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-rpm-pkg
+          path: dist-rpm/*.rpm
+          if-no-files-found: error
+
+  build-portable-appimage:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04
+    steps:
+      - name: Install build and AppImage dependencies
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git \
+            ca-certificates \
+            curl \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkgconf \
+            xz-utils \
+            tar \
+            binutils \
+            file \
+            desktop-file-utils \
+            python3 \
+            libboost-dev \
+            libtorrent-rasterbar-dev \
+            libmnl-dev \
+            libnftables-dev \
+            libtomlplusplus-dev \
+            libsystemd-dev \
+            libssl-dev \
+            zlib1g-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-pre)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build Portable Tarball (.tar.xz)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          packaging/portable/build_portable.sh \
+            --version "$VERSION" \
+            --build-dir build-portable \
+            --out-dir dist-portable
+          ls -lh dist-portable/
+
+      - name: Download appimagetool and build AppImage
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          curl -fSL -o /tmp/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod 0755 /tmp/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
+            packaging/appimage/build_appimage.sh \
+              --version "$VERSION" \
+              --build-dir build-appimage \
+              --out-dir dist-appimage \
+              --bundle-libs \
+              --appimagetool /tmp/appimagetool
+          ls -lh dist-appimage/*.AppImage
+
+      - name: Upload Portable Tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-portable
+          path: dist-portable/*.tar.xz
+          if-no-files-found: error
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-appimage
+          path: dist-appimage/*.AppImage
+          if-no-files-found: error
+
+  publish-release:
+    needs:
+      - build-arch
+      - build-deb
+      - build-rpm
+      - build-portable-appimage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum -- * > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload combined release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-release-bundle
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

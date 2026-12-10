@@ -1,0 +1,7 @@
+jumpup (0.1.0-1) unstable; urgency=medium
+
+  * Initial Linux release packaging (v0.1.0).
+  * Privilege-separated jumpup-nethelper with Polkit and optional
+    systemd socket activation.
+
+ -- vijaygovindBiju <vijaygovindbiju@gmail.com>  Fri, 11 Dec 2026 00:00:00 +0000
