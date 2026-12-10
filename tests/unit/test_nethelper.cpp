@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -1315,6 +1316,143 @@ TEST(NethelperStartupRecoveryTest, RealBinaryStartupRecoveryAcrossModes) {
         EXPECT_NE(out.find("SOCK_RECOVERY_AND_EADDRINUSE_OK"),
                   std::string::npos)
             << out;
+    }
+}
+
+TEST(NethelperClientTest, FindNethelperBinarySearchesPortableLayout) {
+    struct EnvPathGuard {
+        bool had_path = false;
+        std::string orig_path{};
+        EnvPathGuard() {
+            if (const char* p = std::getenv("PATH")) {
+                had_path = true;
+                orig_path = p;
+            }
+        }
+        ~EnvPathGuard() {
+            if (had_path) {
+                ::setenv("PATH", orig_path.c_str(), 1);
+            } else {
+                ::unsetenv("PATH");
+            }
+        }
+        EnvPathGuard(const EnvPathGuard&) = delete;
+        EnvPathGuard& operator=(const EnvPathGuard&) = delete;
+    } path_guard;
+
+    auto is_exec_file = [](const std::filesystem::path& p) {
+        std::error_code ec;
+        return ::access(p.c_str(), X_OK) == 0 &&
+               !std::filesystem::is_directory(p, ec);
+    };
+
+    const std::vector<std::filesystem::path> host_candidates = {
+        "/usr/local/libexec/jumpup/jumpup-nethelper",
+        "/usr/libexec/jumpup/jumpup-nethelper",
+        "/usr/lib/jumpup/jumpup-nethelper",
+    };
+    for (const auto& host_p : host_candidates) {
+        if (is_exec_file(host_p)) {
+            const auto found = find_nethelper_binary("");
+            ASSERT_TRUE(found.has_value());
+            EXPECT_EQ(*found, host_p);
+            return;
+        }
+    }
+
+    ScopedTempDir tmp("find_nethelper");
+    const auto bin_dir = tmp.path / "bin";
+    const auto daemon_bin = bin_dir / "jumpup";
+    const auto sibling = bin_dir / "jumpup-nethelper";
+    const auto rel_libexec =
+        tmp.path / "libexec" / "jumpup" / "jumpup-nethelper";
+    const auto rel_lib = tmp.path / "lib" / "jumpup" / "jumpup-nethelper";
+    const auto path_dir = tmp.path / "path_bin";
+    const auto path_helper = path_dir / "jumpup-nethelper";
+
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directories(bin_dir, ec));
+    ASSERT_TRUE(
+        std::filesystem::create_directories(rel_libexec.parent_path(), ec));
+    ASSERT_TRUE(std::filesystem::create_directories(rel_lib.parent_path(), ec));
+    ASSERT_TRUE(std::filesystem::create_directories(path_dir, ec));
+
+    {
+        std::ofstream ofs(daemon_bin, std::ios::binary);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << "#!/bin/sh\nexit 0\n";
+    }
+    ASSERT_EQ(::chmod(daemon_bin.c_str(), 0755), 0);
+
+    ::setenv("PATH", "", 1);
+    EXPECT_FALSE(find_nethelper_binary(daemon_bin).has_value());
+
+    // Directory named jumpup-nethelper must be ignored.
+    ASSERT_TRUE(std::filesystem::create_directories(sibling, ec));
+    EXPECT_FALSE(find_nethelper_binary(daemon_bin).has_value());
+    ASSERT_TRUE(std::filesystem::remove(sibling, ec));
+
+    // Non-executable helper file must be ignored.
+    {
+        std::ofstream ofs(rel_libexec, std::ios::binary);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << "#!/bin/sh\nexit 0\n";
+    }
+    ASSERT_EQ(::chmod(rel_libexec.c_str(), 0644), 0);
+    EXPECT_FALSE(find_nethelper_binary(daemon_bin).has_value());
+
+    // Relative ../lib/jumpup/jumpup-nethelper fallback works.
+    {
+        std::ofstream ofs(rel_lib, std::ios::binary);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << "#!/bin/sh\nexit 0\n";
+    }
+    ASSERT_EQ(::chmod(rel_lib.c_str(), 0755), 0);
+    {
+        const auto found = find_nethelper_binary(daemon_bin);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(std::filesystem::weakly_canonical(*found, ec),
+                  std::filesystem::weakly_canonical(rel_lib, ec));
+    }
+
+    // Relative ../libexec/jumpup/jumpup-nethelper takes precedence over ../lib/...
+    ASSERT_EQ(::chmod(rel_libexec.c_str(), 0755), 0);
+    {
+        const auto found = find_nethelper_binary(daemon_bin);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(std::filesystem::weakly_canonical(*found, ec),
+                  std::filesystem::weakly_canonical(rel_libexec, ec));
+    }
+
+    // Sibling bin/jumpup-nethelper takes precedence over relative libexec/lib.
+    {
+        std::ofstream ofs(sibling, std::ios::binary);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << "#!/bin/sh\nexit 0\n";
+    }
+    ASSERT_EQ(::chmod(sibling.c_str(), 0755), 0);
+    {
+        const auto found = find_nethelper_binary(daemon_bin);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(std::filesystem::weakly_canonical(*found, ec),
+                  std::filesystem::weakly_canonical(sibling, ec));
+    }
+
+    // PATH fallback works when no sibling or relative helper exists.
+    std::filesystem::remove(sibling, ec);
+    std::filesystem::remove(rel_libexec, ec);
+    std::filesystem::remove(rel_lib, ec);
+    {
+        std::ofstream ofs(path_helper, std::ios::binary);
+        ASSERT_TRUE(ofs.is_open());
+        ofs << "#!/bin/sh\nexit 0\n";
+    }
+    ASSERT_EQ(::chmod(path_helper.c_str(), 0755), 0);
+    ::setenv("PATH", path_dir.c_str(), 1);
+    {
+        const auto found = find_nethelper_binary(daemon_bin);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(*found, path_helper);
     }
 }
 

@@ -922,4 +922,550 @@ TEST(PackagingTest, LauncherTcpProbePositionalArgsAndInjectionSafety) {
         << "Shell command injection occurred via bash /dev/tcp probe";
 }
 
+bool has_active_systemctl_enable(std::string_view script_text) {
+    std::istringstream iss{std::string(script_text)};
+    std::string line;
+    std::string heredoc_delim;
+
+    while (std::getline(iss, line)) {
+        std::string trimmed = line;
+        const auto first_non_ws = trimmed.find_first_not_of(" \t");
+        if (first_non_ws == std::string::npos) {
+            continue;
+        }
+        trimmed.erase(0, first_non_ws);
+
+        if (!heredoc_delim.empty()) {
+            if (trimmed == heredoc_delim) {
+                heredoc_delim.clear();
+            }
+            continue;
+        }
+
+        if (trimmed.front() == '#') {
+            continue;
+        }
+
+        const auto hd_pos = trimmed.find("<<");
+        if (hd_pos != std::string::npos) {
+            std::string rest = trimmed.substr(hd_pos + 2);
+            if (!rest.empty() && rest.front() == '-') {
+                rest.erase(0, 1);
+            }
+            const auto ws = rest.find_first_not_of(" \t");
+            if (ws != std::string::npos) {
+                rest.erase(0, ws);
+                std::string delim;
+                for (char ch : rest) {
+                    if (ch == '\'' || ch == '"') {
+                        continue;
+                    }
+                    if (ch == ' ' || ch == '\t' || ch == ';') {
+                        break;
+                    }
+                    delim.push_back(ch);
+                }
+                if (!delim.empty()) {
+                    heredoc_delim = delim;
+                }
+            }
+            continue;
+        }
+
+        if (trimmed.find("systemctl enable") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+TEST(PackagingTest, DistroAndReleaseManifestFilesExist) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+
+    const std::vector<fs::path> required_files = {
+        src_dir / "LICENSE",
+        src_dir / "cmake" / "packaging.cmake",
+        src_dir / "cmake" / "cpack.cmake",
+        src_dir / "cmake" / "CPackProjectConfig.cmake.in",
+        src_dir / "packaging" / "arch" / "PKGBUILD",
+        src_dir / "packaging" / "arch" / "jumpup.install",
+        src_dir / "packaging" / "debian" / "control",
+        src_dir / "packaging" / "debian" / "rules",
+        src_dir / "packaging" / "debian" / "changelog",
+        src_dir / "packaging" / "debian" / "copyright",
+        src_dir / "packaging" / "debian" / "postinst",
+        src_dir / "packaging" / "debian" / "prerm",
+        src_dir / "packaging" / "debian" / "postrm",
+        src_dir / "packaging" / "rpm" / "jumpup.spec",
+        src_dir / "packaging" / "portable" / "build_portable.sh",
+        src_dir / "packaging" / "portable" / "install-helper.sh",
+        src_dir / "packaging" / "appimage" / "AppRun",
+        src_dir / "packaging" / "appimage" / "build_appimage.sh",
+        src_dir / ".github" / "workflows" / "release.yml",
+        src_dir / "tests" / "packaging" / "verify_packaging.sh",
+    };
+
+    for (const auto& f : required_files) {
+        ASSERT_TRUE(fs::exists(f)) << "Missing packaging file: " << f;
+        ASSERT_TRUE(fs::is_regular_file(f)) << "Not a regular file: " << f;
+        EXPECT_FALSE(read_text_file(f).empty()) << "Empty packaging file: " << f;
+    }
+
+    const std::vector<fs::path> executable_files = {
+        src_dir / "packaging" / "debian" / "rules",
+        src_dir / "packaging" / "debian" / "postinst",
+        src_dir / "packaging" / "debian" / "prerm",
+        src_dir / "packaging" / "debian" / "postrm",
+        src_dir / "packaging" / "portable" / "build_portable.sh",
+        src_dir / "packaging" / "portable" / "install-helper.sh",
+        src_dir / "packaging" / "appimage" / "AppRun",
+        src_dir / "packaging" / "appimage" / "build_appimage.sh",
+        src_dir / "tests" / "packaging" / "verify_packaging.sh",
+    };
+    for (const auto& f : executable_files) {
+        const auto perms = fs::status(f).permissions();
+        EXPECT_NE((perms & fs::perms::owner_exec), fs::perms::none)
+            << "Expected executable permission on: " << f;
+    }
+}
+
+TEST(PackagingTest, DependencyLicenseAndSecurityInvariants) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+
+    const std::string pkg_cmake = read_text_file(src_dir / "cmake" / "packaging.cmake");
+    const std::string cpack_cmake = read_text_file(src_dir / "cmake" / "cpack.cmake");
+    const std::string cpack_proj =
+        read_text_file(src_dir / "cmake" / "CPackProjectConfig.cmake.in");
+    const std::string pkgbuild = read_text_file(src_dir / "packaging" / "arch" / "PKGBUILD");
+    const std::string arch_install =
+        read_text_file(src_dir / "packaging" / "arch" / "jumpup.install");
+    const std::string deb_control =
+        read_text_file(src_dir / "packaging" / "debian" / "control");
+    const std::string deb_rules =
+        read_text_file(src_dir / "packaging" / "debian" / "rules");
+    const std::string deb_copyright =
+        read_text_file(src_dir / "packaging" / "debian" / "copyright");
+    const std::string deb_postinst =
+        read_text_file(src_dir / "packaging" / "debian" / "postinst");
+    const std::string rpm_spec =
+        read_text_file(src_dir / "packaging" / "rpm" / "jumpup.spec");
+    const std::string helper_installer =
+        read_text_file(src_dir / "packaging" / "portable" / "install-helper.sh");
+
+    // Systemd unit dir CMake variables + LICENSE installation
+    EXPECT_NE(pkg_cmake.find("JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR"), std::string::npos);
+    EXPECT_NE(pkg_cmake.find("JUMPUP_SYSTEMD_USER_UNIT_DIR"), std::string::npos);
+    EXPECT_NE(pkg_cmake.find("licenses/${PROJECT_NAME}"), std::string::npos);
+    EXPECT_NE(pkg_cmake.find("cmake/cpack.cmake"), std::string::npos);
+
+    // CPack contract
+    EXPECT_NE(cpack_cmake.find("CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON"), std::string::npos);
+    EXPECT_NE(cpack_cmake.find("CPACK_RPM_PACKAGE_LICENSE \"GPL-2.0-only\""),
+              std::string::npos);
+    EXPECT_NE(cpack_cmake.find("polkitd | policykit-1"), std::string::npos);
+    EXPECT_NE(cpack_proj.find("CPACK_PACKAGING_INSTALL_PREFIX"), std::string::npos);
+
+    // Arch PKGBUILD dependencies & license
+    EXPECT_NE(pkgbuild.find("license=('GPL-2.0-only')"), std::string::npos);
+    for (const std::string_view dep :
+         {"'libtorrent-rasterbar'", "'libmnl'", "'nftables'", "'tomlplusplus'",
+          "'polkit'", "'systemd-libs'", "'iproute2'", "'boost-libs'", "'boost'"}) {
+        EXPECT_NE(pkgbuild.find(dep), std::string::npos) << "PKGBUILD missing: " << dep;
+    }
+    EXPECT_NE(pkgbuild.find("-DCMAKE_INSTALL_LIBEXECDIR=lib"), std::string::npos);
+
+    // Debian control, copyright, rules
+    for (const std::string_view dep :
+         {"libtorrent-rasterbar-dev", "libmnl-dev", "libnftables-dev",
+          "libtomlplusplus-dev", "libsystemd-dev", "libboost-dev",
+          "${shlibs:Depends}", "polkitd | policykit-1", "pkexec | policykit-1",
+          "nftables", "iproute2"}) {
+        EXPECT_NE(deb_control.find(dep), std::string::npos)
+            << "debian/control missing: " << dep;
+    }
+    EXPECT_NE(deb_copyright.find("License: GPL-2.0-only"), std::string::npos);
+    EXPECT_NE(deb_copyright.find("/usr/share/common-licenses/GPL-2"),
+              std::string::npos);
+    EXPECT_NE(deb_rules.find("override_dh_installsystemd"), std::string::npos);
+    EXPECT_NE(deb_rules.find("dh_installsystemd --no-enable --no-start"),
+              std::string::npos);
+    EXPECT_NE(deb_rules.find("JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system"),
+              std::string::npos);
+    EXPECT_NE(deb_rules.find("JUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user"),
+              std::string::npos);
+
+    // Fedora RPM spec
+    EXPECT_NE(rpm_spec.find("GPL-2.0-only"), std::string::npos);
+    for (const std::string_view dep :
+         {"rb_libtorrent-devel", "libmnl-devel", "nftables-devel",
+          "tomlplusplus-devel", "boost-devel", "systemd-devel",
+          "systemd-rpm-macros", "rb_libtorrent", "libmnl", "nftables",
+          "tomlplusplus", "polkit"}) {
+        EXPECT_NE(rpm_spec.find(dep), std::string::npos)
+            << "jumpup.spec missing: " << dep;
+    }
+    EXPECT_NE(rpm_spec.find("JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system"),
+              std::string::npos);
+    EXPECT_NE(rpm_spec.find("JUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user"),
+              std::string::npos);
+    EXPECT_NE(rpm_spec.find("%license LICENSE"), std::string::npos);
+
+    // Non-force-enable socket invariant (jumpup-nethelper.socket uses SocketMode=0666)
+    EXPECT_FALSE(has_active_systemctl_enable(arch_install))
+        << "jumpup.install must not force-enable systemd units";
+    EXPECT_FALSE(has_active_systemctl_enable(deb_postinst))
+        << "debian/postinst must not force-enable systemd units";
+    EXPECT_FALSE(has_active_systemctl_enable(helper_installer))
+        << "install-helper.sh must not force-enable systemd units";
+}
+
+TEST(PackagingTest, ShellScriptSyntaxChecks) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+
+    const std::vector<fs::path> posix_scripts = {
+        src_dir / "packaging" / "arch" / "jumpup.install",
+        src_dir / "packaging" / "debian" / "postinst",
+        src_dir / "packaging" / "debian" / "prerm",
+        src_dir / "packaging" / "debian" / "postrm",
+        src_dir / "packaging" / "portable" / "build_portable.sh",
+        src_dir / "packaging" / "portable" / "install-helper.sh",
+        src_dir / "packaging" / "appimage" / "AppRun",
+        src_dir / "packaging" / "appimage" / "build_appimage.sh",
+    };
+
+    for (const auto& s : posix_scripts) {
+        const auto res = run_cmd_capture({"sh", "-n", s.string()});
+        EXPECT_EQ(res.exit_code, 0) << "sh -n failed for " << s << ": " << res.output;
+    }
+
+    if (const auto bash_bin = find_in_path("bash")) {
+        const std::vector<fs::path> bash_scripts = {
+            src_dir / "packaging" / "arch" / "PKGBUILD",
+            src_dir / "tests" / "packaging" / "verify_packaging.sh",
+        };
+        for (const auto& s : bash_scripts) {
+            const auto res = run_cmd_capture({bash_bin->string(), "-n", s.string()});
+            EXPECT_EQ(res.exit_code, 0)
+                << "bash -n failed for " << s << ": " << res.output;
+        }
+    }
+}
+
+TEST(PackagingTest, ExitCode77PreservedInLauncherAndAppRun) {
+    const fs::path launcher = fs::path(JUMPUP_PACKAGING_BIN_DIR) / "bin" / "jumpup-launch";
+    const fs::path apprun_src =
+        fs::path(JUMPUP_SOURCE_DIR) / "packaging" / "appimage" / "AppRun";
+
+    // 1) jumpup-launch reaps stub daemon exiting 77 and returns 77 without waiting for timeout.
+    {
+        ScopedTempDir tmp("launcher_exit77");
+        const fs::path stub_bin = tmp.path / "bin";
+        const fs::path xdg_state = tmp.path / "xdg_state";
+        ASSERT_TRUE(fs::create_directories(stub_bin));
+        ASSERT_TRUE(fs::create_directories(xdg_state));
+
+        fs::copy_file(launcher, stub_bin / "jumpup-launch",
+                      fs::copy_options::overwrite_existing);
+        ASSERT_EQ(::chmod((stub_bin / "jumpup-launch").c_str(), 0755), 0);
+
+        write_text_file(stub_bin / "curl", "#!/bin/sh\nexit 7\n");
+        write_text_file(stub_bin / "jumpup", "#!/bin/sh\nexit 77\n");
+        ASSERT_EQ(::chmod((stub_bin / "curl").c_str(), 0755), 0);
+        ASSERT_EQ(::chmod((stub_bin / "jumpup").c_str(), 0755), 0);
+
+        const char* orig_path = std::getenv("PATH");
+        const std::string test_path =
+            stub_bin.string() + (orig_path != nullptr ? std::string(":") + orig_path : "");
+
+        const auto res = run_cmd_capture(
+            {(stub_bin / "jumpup-launch").string(), "--no-browser"},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", (tmp.path / "cfg").string()},
+             {"XDG_STATE_HOME", xdg_state.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_TIMEOUT_SEC", "10"},
+             {"DISPLAY", ""},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 77) << res.output;
+        EXPECT_NE(res.output.find("77"), std::string::npos) << res.output;
+        EXPECT_NE(res.output.find("CAP_NET_ADMIN"), std::string::npos) << res.output;
+    }
+
+    // 2) AppRun preserves exit code 77 for both default launcher and --daemon paths.
+    {
+        ScopedTempDir tmp("apprun_exit77");
+        const fs::path appdir = tmp.path / "AppDir";
+        const fs::path usr_bin = appdir / "usr" / "bin";
+        const fs::path daemon_args = tmp.path / "daemon_args.txt";
+        ASSERT_TRUE(fs::create_directories(usr_bin));
+
+        fs::copy_file(apprun_src, appdir / "AppRun",
+                      fs::copy_options::overwrite_existing);
+        ASSERT_EQ(::chmod((appdir / "AppRun").c_str(), 0755), 0);
+
+        write_text_file(usr_bin / "jumpup-launch", "#!/bin/sh\nexit 77\n");
+        write_text_file(
+            usr_bin / "jumpup",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + daemon_args.string() +
+                "\"\nexit 77\n");
+        ASSERT_EQ(::chmod((usr_bin / "jumpup-launch").c_str(), 0755), 0);
+        ASSERT_EQ(::chmod((usr_bin / "jumpup").c_str(), 0755), 0);
+
+        const auto help_res = run_cmd_capture(
+            {(appdir / "AppRun").string(), "--help"},
+            {{"APPDIR", ""}, {"DISPLAY", ""}, {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(help_res.exit_code, 0) << help_res.output;
+        EXPECT_NE(help_res.output.find("JumpUp AppImage Entrypoint"), std::string::npos);
+
+        const auto launch_77 = run_cmd_capture(
+            {(appdir / "AppRun").string(), "--no-browser"},
+            {{"APPDIR", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", "1"},
+             {"DISPLAY", ""},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(launch_77.exit_code, 77) << launch_77.output;
+        EXPECT_NE(launch_77.output.find("FUSE"), std::string::npos) << launch_77.output;
+        EXPECT_NE(launch_77.output.find("install-helper.sh"), std::string::npos)
+            << launch_77.output;
+
+        const auto daemon_77 = run_cmd_capture(
+            {(appdir / "AppRun").string(), "--daemon", "--version"},
+            {{"APPDIR", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", "1"},
+             {"DISPLAY", ""},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(daemon_77.exit_code, 77) << daemon_77.output;
+        EXPECT_EQ(read_text_file(daemon_args), "--version\n");
+        EXPECT_NE(daemon_77.output.find("install-helper.sh"), std::string::npos)
+            << daemon_77.output;
+    }
+}
+
+TEST(PackagingTest, ReleaseWorkflowYamlSchemaAndJobs) {
+    const auto py3 = find_in_path("python3");
+    if (!py3.has_value()) {
+        GTEST_SKIP() << "python3 not found in PATH";
+    }
+
+    const fs::path workflow =
+        fs::path(JUMPUP_SOURCE_DIR) / ".github" / "workflows" / "release.yml";
+    ASSERT_TRUE(fs::exists(workflow)) << "Missing release workflow: " << workflow;
+
+    const std::string py_check =
+        "import sys\n"
+        "try:\n"
+        "    import yaml\n"
+        "except ImportError:\n"
+        "    sys.exit(42)\n"
+        "with open(sys.argv[1], 'r', encoding='utf-8') as f:\n"
+        "    doc = yaml.safe_load(f)\n"
+        "assert isinstance(doc, dict), type(doc)\n"
+        "on_cfg = doc.get('on') if 'on' in doc else doc.get(True)\n"
+        "assert isinstance(on_cfg, dict), on_cfg\n"
+        "assert 'v*' in on_cfg.get('push', {}).get('tags', []), on_cfg\n"
+        "assert 'workflow_dispatch' in on_cfg, on_cfg\n"
+        "jobs = doc.get('jobs', {})\n"
+        "expected_jobs = [\n"
+        "    'build-arch',\n"
+        "    'build-deb',\n"
+        "    'build-rpm',\n"
+        "    'build-portable-appimage',\n"
+        "    'publish-release',\n"
+        "]\n"
+        "for j in expected_jobs:\n"
+        "    assert j in jobs, f'Missing job {j}'\n"
+        "for jname, jbody in jobs.items():\n"
+        "    for idx, step in enumerate(jbody.get('steps', [])):\n"
+        "        if 'run' in step:\n"
+        "            script = step['run']\n"
+        "            assert '${{' not in script, f'{jname} step {idx} embeds ${{...}} inside run:'\n"
+        "            assert 'set -euo pipefail' in script, f'{jname} step {idx} missing set -euo pipefail'\n"
+        "arch_str = str(jobs['build-arch'])\n"
+        "deb_str = str(jobs['build-deb'])\n"
+        "rpm_str = str(jobs['build-rpm'])\n"
+        "assert 'PKGVER' in arch_str and 'DEB_VERSION' in deb_str\n"
+        "assert 'RPM_VERSION' in rpm_str and 'RPM_RELEASE' in rpm_str\n"
+        "pub = jobs['publish-release']\n"
+        "assert pub.get('permissions', {}).get('contents') == 'write', pub\n"
+        "assert set(pub.get('needs', [])) >= {'build-arch', 'build-deb', 'build-rpm', 'build-portable-appimage'}, pub\n"
+        "pub_text = str(pub)\n"
+        "assert 'SHA256SUMS' in pub_text\n"
+        "assert 'softprops/action-gh-release' in pub_text\n"
+        "assert 'makepkg' in arch_str\n"
+        "assert 'dpkg-buildpackage' in deb_str\n"
+        "assert 'rpmbuild' in rpm_str\n"
+        "pa_text = str(jobs['build-portable-appimage'])\n"
+        "assert 'build_portable.sh' in pa_text\n"
+        "assert 'build_appimage.sh' in pa_text\n";
+
+    const auto res = run_cmd_capture({py3->string(), "-c", py_check, workflow.string()});
+    if (res.exit_code == 42) {
+        GTEST_SKIP() << "Python PyYAML (yaml) module not available";
+    }
+    EXPECT_EQ(res.exit_code, 0) << res.output;
+}
+
+TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+    const fs::path pkg_dir(JUMPUP_PACKAGING_BIN_DIR);
+    const fs::path installer_src =
+        src_dir / "packaging" / "portable" / "install-helper.sh";
+
+    ScopedTempDir tmp("install_helper_special");
+    const fs::path bundle = tmp.path / "bundle";
+    const fs::path stub_bin = tmp.path / "stub_bin";
+    const fs::path out_root = tmp.path / "out_root";
+    ASSERT_TRUE(fs::create_directories(bundle / "libexec" / "jumpup"));
+    ASSERT_TRUE(fs::create_directories(bundle / "share" / "polkit-1" / "actions"));
+    ASSERT_TRUE(fs::create_directories(bundle / "lib" / "systemd" / "system"));
+    ASSERT_TRUE(fs::create_directories(stub_bin));
+    ASSERT_TRUE(fs::create_directories(out_root));
+
+    fs::copy_file(installer_src, bundle / "install-helper.sh",
+                  fs::copy_options::overwrite_existing);
+    ASSERT_EQ(::chmod((bundle / "install-helper.sh").c_str(), 0755), 0);
+
+    write_text_file(bundle / "libexec" / "jumpup" / "jumpup-nethelper",
+                    "#!/bin/sh\nexit 0\n");
+    ASSERT_EQ(
+        ::chmod((bundle / "libexec" / "jumpup" / "jumpup-nethelper").c_str(), 0755),
+        0);
+
+    fs::copy_file(pkg_dir / "polkit" / "org.jumpup.nethelper.policy",
+                  bundle / "share" / "polkit-1" / "actions" /
+                      "org.jumpup.nethelper.policy",
+                  fs::copy_options::overwrite_existing);
+    fs::copy_file(pkg_dir / "systemd" / "jumpup-nethelper.service",
+                  bundle / "lib" / "systemd" / "system" /
+                      "jumpup-nethelper.service",
+                  fs::copy_options::overwrite_existing);
+    fs::copy_file(pkg_dir / "systemd" / "jumpup-nethelper.socket",
+                  bundle / "lib" / "systemd" / "system" /
+                      "jumpup-nethelper.socket",
+                  fs::copy_options::overwrite_existing);
+
+    // 1) Dry-run checks for spaces, '&', and rejection of unsafe double-quote prefixes.
+    {
+        const auto dry_spaces = run_cmd_capture(
+            {(bundle / "install-helper.sh").string(), "--dry-run", "--prefix",
+             "/tmp/my prefix"});
+        EXPECT_EQ(dry_spaces.exit_code, 0) << dry_spaces.output;
+        EXPECT_NE(dry_spaces.output.find("/tmp/my prefix/libexec/jumpup/jumpup-nethelper"),
+                  std::string::npos);
+
+        const auto dry_amp = run_cmd_capture(
+            {(bundle / "install-helper.sh").string(), "--dry-run", "--prefix",
+             "/tmp/a&b"});
+        EXPECT_EQ(dry_amp.exit_code, 0) << dry_amp.output;
+        EXPECT_NE(dry_amp.output.find("/tmp/a&b/libexec/jumpup/jumpup-nethelper"),
+                  std::string::npos);
+
+        const auto bad_quote = run_cmd_capture(
+            {(bundle / "install-helper.sh").string(), "--dry-run", "--prefix",
+             "/tmp/bad\"prefix"});
+        EXPECT_NE(bad_quote.exit_code, 0);
+    }
+
+    // 2) Full execution using stub 'install' capturing generated files under out_root
+    //    (using unshare -Ur if supported on host, else a stub id returning 0).
+    write_text_file(stub_bin / "systemctl", "#!/bin/sh\nexit 0\n");
+    write_text_file(
+        stub_bin / "install",
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "OUT_ROOT=\"" + out_root.string() + "\"\n"
+        "dir_mode=0\n"
+        "while [ \"$#\" -gt 0 ]; do\n"
+        "  case \"$1\" in\n"
+        "    -d) dir_mode=1; shift ;;\n"
+        "    -m) shift 2 ;;\n"
+        "    *) break ;;\n"
+        "  esac\n"
+        "done\n"
+        "if [ \"$dir_mode\" -eq 1 ]; then\n"
+        "  for d in \"$@\"; do mkdir -p \"${OUT_ROOT}${d}\"; done\n"
+        "  exit 0\n"
+        "fi\n"
+        "src=$1\n"
+        "dst=$2\n"
+        "mkdir -p \"$(dirname -- \"${OUT_ROOT}${dst}\")\"\n"
+        "cp \"$src\" \"${OUT_ROOT}${dst}\"\n");
+    ASSERT_EQ(::chmod((stub_bin / "systemctl").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "install").c_str(), 0755), 0);
+
+    bool use_unshare = false;
+    if (const auto unshare_bin = find_in_path("unshare")) {
+        const auto probe = run_cmd_capture({unshare_bin->string(), "-Ur", "true"});
+        use_unshare = (probe.exit_code == 0);
+    }
+    if (!use_unshare) {
+        write_text_file(stub_bin / "id", "#!/bin/sh\necho 0\n");
+        ASSERT_EQ(::chmod((stub_bin / "id").c_str(), 0755), 0);
+    }
+
+    const char* orig_path = std::getenv("PATH");
+    const std::string test_path =
+        stub_bin.string() + (orig_path != nullptr ? std::string(":") + orig_path : "");
+
+    auto run_installer = [&](const std::string& prefix) -> CmdResult {
+        std::error_code ec;
+        fs::remove_all(out_root, ec);
+        fs::create_directories(out_root, ec);
+        if (use_unshare) {
+            return run_cmd_capture(
+                {"unshare", "-Ur", (bundle / "install-helper.sh").string(),
+                 "--prefix", prefix},
+                {{"PATH", test_path}});
+        }
+        return run_cmd_capture(
+            {(bundle / "install-helper.sh").string(), "--prefix", prefix},
+            {{"PATH", test_path}});
+    };
+
+    const fs::path installed_policy =
+        out_root / "usr" / "share" / "polkit-1" / "actions" /
+        "org.jumpup.nethelper.policy";
+    const fs::path installed_service =
+        out_root / "usr" / "lib" / "systemd" / "system" /
+        "jumpup-nethelper.service";
+
+    // Spaces in prefix -> quoted ExecStart and unescaped space in Polkit XML
+    {
+        const auto res = run_installer("/tmp/my prefix");
+        ASSERT_EQ(res.exit_code, 0) << res.output;
+        const std::string svc = read_text_file(installed_service);
+        const std::string pol = read_text_file(installed_policy);
+        EXPECT_NE(svc.find("ExecStart=\"/tmp/my prefix/libexec/jumpup/jumpup-nethelper\" --systemd --idle-exit-sec 30\n"),
+                  std::string::npos)
+            << svc;
+        EXPECT_NE(pol.find("<annotate key=\"org.freedesktop.policykit.exec.path\">/tmp/my prefix/libexec/jumpup/jumpup-nethelper</annotate>"),
+                  std::string::npos)
+            << pol;
+        if (const auto xmllint = find_in_path("xmllint")) {
+            const auto xml_res =
+                run_cmd_capture({xmllint->string(), "--noout", installed_policy.string()});
+            EXPECT_EQ(xml_res.exit_code, 0) << xml_res.output;
+        }
+    }
+
+    // '&' in prefix -> '&amp;' in Polkit XML (valid XML), literal '&' inside quoted ExecStart
+    {
+        const auto res = run_installer("/tmp/a&b");
+        ASSERT_EQ(res.exit_code, 0) << res.output;
+        const std::string svc = read_text_file(installed_service);
+        const std::string pol = read_text_file(installed_policy);
+        EXPECT_NE(svc.find("ExecStart=\"/tmp/a&b/libexec/jumpup/jumpup-nethelper\" --systemd --idle-exit-sec 30\n"),
+                  std::string::npos)
+            << svc;
+        EXPECT_NE(pol.find("<annotate key=\"org.freedesktop.policykit.exec.path\">/tmp/a&amp;b/libexec/jumpup/jumpup-nethelper</annotate>"),
+                  std::string::npos)
+            << pol;
+        if (const auto xmllint = find_in_path("xmllint")) {
+            const auto xml_res =
+                run_cmd_capture({xmllint->string(), "--noout", installed_policy.string()});
+            EXPECT_EQ(xml_res.exit_code, 0) << xml_res.output;
+        }
+    }
+}
+
 }  // namespace
