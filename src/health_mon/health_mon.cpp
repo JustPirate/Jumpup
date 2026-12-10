@@ -3,7 +3,6 @@
 #include "jumpup/platform/platform.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <future>
 #include <system_error>
@@ -18,38 +17,27 @@ std::string policy_lookup_key(const platform::PlatformInterfaceInfo& info) {
 }
 
 bool has_usable_ip(const platform::PlatformInterfaceInfo& info) noexcept {
-    return !info.ipv4_addrs.empty() || !info.ipv6_addrs.empty();
-}
-
-bool is_link_local_ipv6(std::string_view addr) noexcept {
-    if (addr.size() < 5u) {
-        return false;
-    }
-    auto lower_ch = [](char c) {
-        return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    };
-    return lower_ch(addr[0]) == 'f' && lower_ch(addr[1]) == 'e' &&
-           lower_ch(addr[2]) == '8' && lower_ch(addr[3]) == '0' &&
-           addr[4] == ':';
+    return platform::has_usable_wan_address(info);
 }
 
 std::optional<std::string> select_source_ip(
     const platform::PlatformInterfaceInfo& info,
     platform::AddressFamily target_family) {
     auto pick_v4 = [&]() -> std::optional<std::string> {
-        if (!info.ipv4_addrs.empty()) {
-            return info.ipv4_addrs.front().address;
+        std::string norm;
+        for (const auto& ip : info.ipv4_addrs) {
+            if (platform::is_usable_wan_ipv4(ip.address, &norm)) {
+                return norm;
+            }
         }
         return std::nullopt;
     };
     auto pick_v6 = [&]() -> std::optional<std::string> {
+        std::string norm;
         for (const auto& ip : info.ipv6_addrs) {
-            if (!is_link_local_ipv6(ip.address)) {
-                return ip.address;
+            if (platform::is_usable_wan_ipv6(ip.address, &norm)) {
+                return norm;
             }
-        }
-        if (!info.ipv6_addrs.empty()) {
-            return info.ipv6_addrs.front().address;
         }
         return std::nullopt;
     };

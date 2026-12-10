@@ -3,6 +3,17 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <cstring>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
 
 namespace jumpup::platform {
 
@@ -217,6 +228,116 @@ common::Result<void> validate_native_id(std::string_view native_id,
 
 bool is_valid_native_id(std::string_view native_id, PlatformOs os) noexcept {
     return validate_native_id(native_id, os).has_value();
+}
+
+bool is_usable_wan_ipv4(std::string_view ip_str,
+                        std::string* out_norm) noexcept {
+    if (ip_str.empty() || ip_str.find('\0') != std::string_view::npos) {
+        return false;
+    }
+    char raw[INET_ADDRSTRLEN]{};
+    if (ip_str.size() >= sizeof(raw)) {
+        return false;
+    }
+    std::memcpy(raw, ip_str.data(), ip_str.size());
+    raw[ip_str.size()] = '\0';
+
+    struct in_addr addr {};
+    if (::inet_pton(AF_INET, raw, &addr) != 1) {
+        return false;
+    }
+    if (addr.s_addr == 0u) {
+        return false;
+    }
+
+    if (out_norm != nullptr) {
+        char norm[INET_ADDRSTRLEN]{};
+        if (::inet_ntop(AF_INET, &addr, norm, sizeof(norm)) == nullptr) {
+            return false;
+        }
+        *out_norm = norm;
+    }
+    return true;
+}
+
+bool is_usable_wan_ipv6(std::string_view ip_str,
+                        std::string* out_norm) noexcept {
+    if (ip_str.find('\0') != std::string_view::npos) {
+        return false;
+    }
+    const std::size_t pct = ip_str.find('%');
+    if (pct != std::string_view::npos) {
+        ip_str = ip_str.substr(0, pct);
+    }
+    if (ip_str.empty()) {
+        return false;
+    }
+    char raw[64]{};
+    if (ip_str.size() >= sizeof(raw)) {
+        return false;
+    }
+    std::memcpy(raw, ip_str.data(), ip_str.size());
+    raw[ip_str.size()] = '\0';
+
+    struct in6_addr addr {};
+    if (::inet_pton(AF_INET6, raw, &addr) != 1) {
+        return false;
+    }
+
+    const uint8_t* b = addr.s6_addr;
+    bool all_zero = true;
+    for (int i = 0; i < 16; ++i) {
+        if (b[i] != 0u) {
+            all_zero = false;
+            break;
+        }
+    }
+    if (all_zero) {
+        return false;
+    }
+
+    bool is_loopback = (b[15] == 1u);
+    if (is_loopback) {
+        for (int i = 0; i < 15; ++i) {
+            if (b[i] != 0u) {
+                is_loopback = false;
+                break;
+            }
+        }
+    }
+    if (is_loopback) {
+        return false;
+    }
+
+    if (b[0] == 0xffu) {
+        return false;
+    }
+    if (b[0] == 0xfeu && (b[1] & 0xc0u) == 0x80u) {
+        return false;
+    }
+
+    if (out_norm != nullptr) {
+        char norm[INET6_ADDRSTRLEN]{};
+        if (::inet_ntop(AF_INET6, &addr, norm, sizeof(norm)) == nullptr) {
+            return false;
+        }
+        *out_norm = norm;
+    }
+    return true;
+}
+
+bool has_usable_wan_address(const PlatformInterfaceInfo& info) noexcept {
+    for (const auto& ip : info.ipv4_addrs) {
+        if (is_usable_wan_ipv4(ip.address)) {
+            return true;
+        }
+    }
+    for (const auto& ip : info.ipv6_addrs) {
+        if (is_usable_wan_ipv6(ip.address)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 PlatformInterfaceType classify_linux_interface_props(

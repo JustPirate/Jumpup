@@ -301,34 +301,12 @@ common::Result<std::vector<char>> decode_base64_strict(std::string_view input) {
     return common::Result<std::vector<char>>::ok(std::move(out));
 }
 
-bool is_usable_ipv4(std::string_view ip_str, std::string& out_norm) {
-    lt::error_code ec;
-    const lt::address addr = lt::make_address(std::string(ip_str), ec);
-    if (ec || !addr.is_v4() || addr.is_unspecified()) {
-        return false;
-    }
-    out_norm = addr.to_string();
-    return true;
+bool is_usable_ipv4(std::string_view ip_str, std::string& out_norm) noexcept {
+    return platform::is_usable_wan_ipv4(ip_str, &out_norm);
 }
 
-bool is_usable_ipv6(std::string_view ip_str, std::string& out_norm) {
-    std::string raw(ip_str);
-    const std::size_t pct = raw.find('%');
-    if (pct != std::string::npos) {
-        raw.resize(pct);
-    }
-    lt::error_code ec;
-    const lt::address addr = lt::make_address(raw, ec);
-    if (ec || !addr.is_v6() || addr.is_unspecified() || addr.is_loopback()) {
-        return false;
-    }
-    const auto v6 = addr.to_v6();
-    if (v6.is_link_local() || v6.is_loopback() || v6.is_multicast() ||
-        v6.is_unspecified()) {
-        return false;
-    }
-    out_norm = v6.to_string();
-    return true;
+bool is_usable_ipv6(std::string_view ip_str, std::string& out_norm) noexcept {
+    return platform::is_usable_wan_ipv6(ip_str, &out_norm);
 }
 
 std::string join_csv(const std::vector<std::string>& items) {
@@ -703,11 +681,30 @@ void sync_routes_and_antileak_impl(
         }
     }
 
-    auto is_route_ready = [](const RouteAntileakWanSpec& w) noexcept {
+    auto has_usable_ipv4 = [](const std::vector<platform::IpPrefix>& addrs) {
+        std::string norm;
+        for (const auto& v4 : addrs) {
+            if (is_usable_ipv4(v4.address, norm)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto has_usable_ipv6 = [](const std::vector<platform::IpPrefix>& addrs) {
+        std::string norm;
+        for (const auto& v6 : addrs) {
+            if (is_usable_ipv6(v6.address, norm)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto is_route_ready = [&has_usable_ipv4, &has_usable_ipv6](
+                              const RouteAntileakWanSpec& w) {
         return w.policy.enabled && w.is_eligible_wan &&
                w.platform_info.admin_up && w.platform_info.carrier_up &&
-               (!w.platform_info.ipv4_addrs.empty() ||
-                !w.platform_info.ipv6_addrs.empty()) &&
+               (has_usable_ipv4(w.platform_info.ipv4_addrs) ||
+                has_usable_ipv6(w.platform_info.ipv6_addrs)) &&
                !(w.policy.is_metered && w.metered_cap_reached);
     };
 
@@ -727,8 +724,12 @@ void sync_routes_and_antileak_impl(
             spec.native_id = w.native_id;
             spec.display_name = w.ifname;
             spec.ifindex = w.ifindex;
-            if (!w.platform_info.ipv4_addrs.empty()) {
-                spec.ipv4_cidr = w.platform_info.ipv4_addrs.front();
+            for (const auto& v4 : w.platform_info.ipv4_addrs) {
+                std::string norm;
+                if (is_usable_ipv4(v4.address, norm)) {
+                    spec.ipv4_cidr = platform::IpPrefix{norm, v4.prefix_len};
+                    break;
+                }
             }
             spec.gateway_v4 = w.platform_info.gateway_v4;
             for (const auto& v6 : w.platform_info.ipv6_addrs) {
@@ -804,7 +805,7 @@ void sync_routes_and_antileak_impl(
                 continue;
             }
             const bool route_ready = is_route_ready(w);
-            if (w.active) {
+            if (w.active && route_ready) {
                 anti.allowed_wans.push_back(platform::AllowedWanBinding{
                     w.native_id,
                     w.ifname,
@@ -3365,6 +3366,8 @@ TorrentEngine::ComputedPolicy TorrentEngine::compute_network_policy() const {
         }
 
         w.active = w.policy.enabled && w.is_eligible_wan &&
+                   w.platform_info.admin_up && w.platform_info.carrier_up &&
+                   platform::has_usable_wan_address(w.platform_info) &&
                    common::is_active_wan_state(w.state) &&
                    !(w.policy.is_metered && w.metered_cap_reached);
         w.schedulable =

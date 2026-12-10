@@ -477,7 +477,18 @@ common::Result<std::string> build_antileak_apply_script(
     oss << "        type filter hook output priority filter; policy accept;\n";
     oss << "        oifname \"lo\" accept\n";
     for (const auto& denied : unique_denied) {
-        oss << "        oifname \"" << denied << "\" counter drop\n";
+        if (policy.strict_unmarked) {
+            if (policy.uid.has_value()) {
+                oss << "        meta skuid " << *policy.uid << " oifname \""
+                    << denied << "\" counter drop\n";
+            } else {
+                oss << "        oifname \"" << denied << "\" counter drop\n";
+            }
+        } else {
+            oss << "        oifname \"" << denied
+                << "\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta "
+                   "mark <= 0xffff counter drop\n";
+        }
     }
     oss << "        meta mark . meta oifname @allowed_marks counter accept\n";
     oss << "        meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff counter drop\n";

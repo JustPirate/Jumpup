@@ -54,7 +54,7 @@ bool is_interface_eligible_wan(
     if (!info.admin_up || !info.carrier_up) {
         return false;
     }
-    if (info.ipv4_addrs.empty() && info.ipv6_addrs.empty()) {
+    if (!platform::has_usable_wan_address(info)) {
         return false;
     }
     return true;

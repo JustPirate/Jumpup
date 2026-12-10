@@ -234,6 +234,17 @@ struct PlatformCapabilities {
     std::string_view native_id,
     PlatformOs os = PlatformOs::Unknown) noexcept;
 
+// Usable WAN address validation / normalization (portable across Linux/macOS/Windows).
+// - IPv4: valid IPv4 literal via inet_pton, rejects 0.0.0.0 and empty/NUL.
+// - IPv6: strips optional %zone suffix, valid IPv6 via inet_pton, rejects ::,
+//   ::1, ff00::/8 (multicast), and fe80::/10 (link-local).
+[[nodiscard]] bool is_usable_wan_ipv4(std::string_view ip_str,
+                                      std::string* out_norm = nullptr) noexcept;
+[[nodiscard]] bool is_usable_wan_ipv6(std::string_view ip_str,
+                                      std::string* out_norm = nullptr) noexcept;
+[[nodiscard]] bool has_usable_wan_address(
+    const PlatformInterfaceInfo& info) noexcept;
+
 // Pure Linux NIC classification & sysfs parsing helpers (portable, unit-testable).
 struct LinuxInterfaceSysfsProps {
     std::string_view ifname{};
