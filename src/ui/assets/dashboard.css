@@ -500,9 +500,20 @@ body {
   color: var(--text-primary);
 }
 
+.banner-warn {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--text-primary);
+}
+
 .banner-danger .pill-err {
   background: var(--bg-canvas);
   border-color: var(--err);
+}
+
+.banner-warn .pill-warn {
+  background: var(--bg-canvas);
+  border-color: var(--warn);
 }
 
 .banner-offline {
@@ -1448,6 +1459,7 @@ tbody tr.torrent-row.selected-row {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 select {
   background: var(--bg-well);
@@ -1466,6 +1478,7 @@ input::placeholder {
 }
 
 input[type="text"]:focus,
+input[type="password"]:focus,
 input[type="number"]:focus,
 select:focus {
   border-color: var(--accent);
@@ -1495,6 +1508,115 @@ select:focus {
   box-shadow: var(--shadow-overlay);
   max-height: 90vh;
   overflow-y: auto;
+}
+
+.modal-card-wide {
+  max-width: 680px;
+}
+
+.onb-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.onb-wan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.onb-wan-item {
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onb-wan-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.onb-wan-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.onb-cap-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.onb-cap-wrap input[type="number"] {
+  width: 105px;
+}
+
+.onb-summary {
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onb-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.82rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+}
+
+.onb-summary-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.auth-or-sep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.auth-or-sep::before,
+.auth-or-sep::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.auth-error {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--err-soft);
+  border: 1px solid var(--err);
+  color: var(--text-primary);
+  font-size: 0.8rem;
 }
 
 .modal-hdr {

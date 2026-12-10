@@ -1,8 +1,194 @@
 #!/bin/sh
 set -eu
 
+NO_BROWSER=0
+if [ "${JUMPUP_LAUNCH_NO_BROWSER:-0}" = "1" ]; then
+    NO_BROWSER=1
+fi
+
+print_usage() {
+    cat <<'EOF'
+Usage: jumpup-launch [OPTIONS] [MAGNET_URI | TORRENT_FILE | FILE_URI ...]
+
+Options:
+  --no-browser       Do not open the Web UI in a browser (or set JUMPUP_LAUNCH_NO_BROWSER=1)
+  --config <path>    Use a specific JumpUp TOML configuration file
+  -h, --help         Show this help message and exit
+EOF
+}
+
+fail_msg() {
+    _msg=$1
+    printf 'jumpup-launch: error: %s\n' "$_msg" >&2
+    if [ "$NO_BROWSER" -eq 0 ] && \
+       { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && \
+       command -v zenity >/dev/null 2>&1; then
+        zenity --error --title="JumpUp Error" --text="$_msg" >/dev/null 2>&1 || true
+    fi
+    exit 1
+}
+
+decode_file_uri() {
+    _uri=$1
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$_uri" | python3 -c '
+import sys, urllib.parse
+u = sys.stdin.read()
+p = urllib.parse.urlparse(u)
+if p.scheme.lower() != "file":
+    sys.exit(1)
+if p.netloc and p.netloc.lower() != "localhost":
+    sys.exit(1)
+path = urllib.parse.unquote(p.path)
+if not path or "\x00" in path:
+    sys.exit(1)
+sys.stdout.write(path)
+'
+        return $?
+    fi
+    if command -v awk >/dev/null 2>&1; then
+        printf '%s' "$_uri" | LC_ALL=C awk '
+        BEGIN {
+            for (i = 0; i < 16; i++) {
+                h[sprintf("%x", i)] = i
+                h[sprintf("%X", i)] = i
+            }
+        }
+        {
+            s = $0
+            ls = tolower(s)
+            if (ls ~ /^file:\/\/localhost\//) {
+                s = substr(s, 17)
+            } else if (ls ~ /^file:\/\/\//) {
+                s = substr(s, 8)
+            } else if (ls ~ /^file:\// && ls !~ /^file:\/\//) {
+                s = substr(s, 6)
+            } else {
+                exit 1
+            }
+            out = ""
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (c == "%") {
+                    if (i + 2 > n) exit 1
+                    c1 = substr(s, i + 1, 1)
+                    c2 = substr(s, i + 2, 1)
+                    if (!(c1 in h) || !(c2 in h)) exit 1
+                    val = h[c1] * 16 + h[c2]
+                    if (val == 0) exit 1
+                    out = out sprintf("%c", val)
+                    i += 2
+                } else {
+                    out = out c
+                }
+            }
+            if (length(out) == 0) exit 1
+            printf "%s", out
+        }'
+        return $?
+    fi
+    return 1
+}
+
+check_torrent_file() {
+    _tf=$1
+    if [ ! -e "$_tf" ]; then
+        fail_msg "Torrent file not found: $_tf"
+    fi
+    if [ ! -f "$_tf" ] || [ ! -r "$_tf" ]; then
+        fail_msg "Torrent file is not readable: $_tf"
+    fi
+    if [ ! -s "$_tf" ]; then
+        fail_msg "Torrent file is empty: $_tf"
+    fi
+}
+
+CLI_CONFIG_FILE=""
+END_OF_OPTS=0
+_rem=$#
+while [ "$_rem" -gt 0 ]; do
+    _arg=$1
+    shift
+    _rem=$((_rem - 1))
+
+    if [ "$END_OF_OPTS" -eq 0 ]; then
+        case "$_arg" in
+            -h|--help)
+                print_usage
+                exit 0
+                ;;
+            --no-browser)
+                NO_BROWSER=1
+                continue
+                ;;
+            --config)
+                if [ "$_rem" -le 0 ]; then
+                    fail_msg "Option '--config' requires a file path."
+                fi
+                CLI_CONFIG_FILE=$1
+                shift
+                _rem=$((_rem - 1))
+                if [ -z "$CLI_CONFIG_FILE" ]; then
+                    fail_msg "Option '--config' requires a non-empty file path."
+                fi
+                continue
+                ;;
+            --config=*)
+                CLI_CONFIG_FILE=${_arg#--config=}
+                if [ -z "$CLI_CONFIG_FILE" ]; then
+                    fail_msg "Option '--config=' requires a non-empty file path."
+                fi
+                continue
+                ;;
+            --)
+                END_OF_OPTS=1
+                continue
+                ;;
+            -*)
+                fail_msg "Unknown option: $_arg"
+                ;;
+        esac
+    fi
+
+    if [ -z "$_arg" ]; then
+        fail_msg "Empty torrent argument."
+    fi
+
+    case "$_arg" in
+        magnet:*|MAGNET:*)
+            set -- "$@" "M:${_arg}"
+            ;;
+        file:*|FILE:*)
+            _decoded=$(decode_file_uri "$_arg") || fail_msg "Invalid or unsupported file:// URI: $_arg"
+            check_torrent_file "$_decoded"
+            set -- "$@" "F:${_decoded}"
+            ;;
+        *://*)
+            fail_msg "Unsupported URI scheme: $_arg"
+            ;;
+        *)
+            check_torrent_file "$_arg"
+            set -- "$@" "F:${_arg}"
+            ;;
+    esac
+done
+
 CONFIG_FILE=""
-if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -f "$XDG_CONFIG_HOME/jumpup/config.toml" ]; then
+EXPLICIT_CONFIG=0
+if [ -n "$CLI_CONFIG_FILE" ]; then
+    if [ ! -f "$CLI_CONFIG_FILE" ]; then
+        fail_msg "Configuration file not found: $CLI_CONFIG_FILE"
+    fi
+    CONFIG_FILE=$CLI_CONFIG_FILE
+    EXPLICIT_CONFIG=1
+elif [ -n "${JUMPUP_CONFIG:-}" ]; then
+    if [ ! -f "$JUMPUP_CONFIG" ]; then
+        fail_msg "Configuration file not found (\$JUMPUP_CONFIG): $JUMPUP_CONFIG"
+    fi
+    CONFIG_FILE=$JUMPUP_CONFIG
+    EXPLICIT_CONFIG=1
+elif [ -n "${XDG_CONFIG_HOME:-}" ] && [ -f "$XDG_CONFIG_HOME/jumpup/config.toml" ]; then
     CONFIG_FILE="$XDG_CONFIG_HOME/jumpup/config.toml"
 elif [ -n "${HOME:-}" ] && [ -f "$HOME/.config/jumpup/config.toml" ]; then
     CONFIG_FILE="$HOME/.config/jumpup/config.toml"
@@ -10,9 +196,35 @@ fi
 
 UI_HOST="127.0.0.1"
 UI_PORT="8080"
+CFG_AUTH_TOKEN=""
 if [ -n "$CONFIG_FILE" ] && command -v awk >/dev/null 2>&1; then
-    PARSED_UI=$(awk '
-        BEGIN { in_ui = 0; bind = ""; port = ""; sq = sprintf("%c", 39) }
+    PARSED_UI=$(LC_ALL=C awk '
+        BEGIN { in_ui = 0; bind = ""; port = ""; auth_token = ""; sq = sprintf("%c", 39) }
+        function extract_str(raw,    first, out, i, c, esc) {
+            first = substr(raw, 1, 1)
+            if (first == "\"") {
+                out = ""
+                esc = 0
+                for (i = 2; i <= length(raw); i++) {
+                    c = substr(raw, i, 1)
+                    if (esc) {
+                        out = out c
+                        esc = 0
+                    } else if (c == "\\") {
+                        esc = 1
+                    } else if (c == "\"") {
+                        return out
+                    } else {
+                        out = out c
+                    }
+                }
+            } else if (first == sq) {
+                raw = substr(raw, 2)
+                i = index(raw, sq)
+                if (i > 0) return substr(raw, 1, i - 1)
+            }
+            return ""
+        }
         {
             line = $0
             sub(/^[[:space:]]+/, "", line)
@@ -30,17 +242,7 @@ if [ -n "$CONFIG_FILE" ] && command -v awk >/dev/null 2>&1; then
             if (line ~ /^bind[[:space:]]*=/) {
                 val = line
                 sub(/^bind[[:space:]]*=[[:space:]]*/, "", val)
-                first = substr(val, 1, 1)
-                if (first == "\"") {
-                    sub(/^"/, "", val)
-                    sub(/".*$/, "", val)
-                    bind = val
-                } else if (first == sq) {
-                    val = substr(val, 2)
-                    idx = index(val, sq)
-                    if (idx > 0) val = substr(val, 1, idx - 1)
-                    bind = val
-                }
+                bind = extract_str(val)
             } else if (line ~ /^port[[:space:]]*=/) {
                 val = line
                 sub(/^port[[:space:]]*=[[:space:]]*/, "", val)
@@ -49,22 +251,38 @@ if [ -n "$CONFIG_FILE" ] && command -v awk >/dev/null 2>&1; then
                     p = val + 0
                     if (p >= 1 && p <= 65535) port = val
                 }
+            } else if (line ~ /^auth_token[[:space:]]*=/) {
+                val = line
+                sub(/^auth_token[[:space:]]*=[[:space:]]*/, "", val)
+                auth_token = extract_str(val)
             }
         }
-        END { printf "%s\t%s\n", bind, port }
+        END {
+            printf "bind=%s\nport=%s\nauth_token=%s\n", bind, port, auth_token
+        }
     ' "$CONFIG_FILE" 2>/dev/null || true)
-    PARSED_HOST=$(printf '%s' "$PARSED_UI" | awk -F '\t' '{print $1}')
-    PARSED_PORT=$(printf '%s' "$PARSED_UI" | awk -F '\t' '{print $2}')
-    if [ -n "$PARSED_HOST" ]; then
-        UI_HOST="$PARSED_HOST"
-    fi
-    if [ -n "$PARSED_PORT" ]; then
-        UI_PORT="$PARSED_PORT"
-    fi
+
+    while IFS= read -r _line; do
+        case "$_line" in
+            bind=*)
+                _v=${_line#bind=}
+                if [ -n "$_v" ]; then UI_HOST=$_v; fi
+                ;;
+            port=*)
+                _v=${_line#port=}
+                if [ -n "$_v" ]; then UI_PORT=$_v; fi
+                ;;
+            auth_token=*)
+                CFG_AUTH_TOKEN=${_line#auth_token=}
+                ;;
+        esac
+    done <<EOF
+$PARSED_UI
+EOF
 fi
 
 case "$UI_HOST" in
-    0.0.0.0)
+    0.0.0.0|"")
         UI_HOST="127.0.0.1"
         ;;
     ::|"[::]")
@@ -81,20 +299,20 @@ UI_URL="http://${UI_HOST}:${UI_PORT}"
 
 ui_ready() {
     if command -v curl >/dev/null 2>&1; then
-        curl -gfsS --max-time 1 -o /dev/null "${UI_URL}/" >/dev/null 2>&1
+        curl -gfsS --max-time 1 -o /dev/null "${UI_URL}/api/v1/auth/status" >/dev/null 2>&1
         return $?
     fi
     if command -v python3 >/dev/null 2>&1; then
         python3 -c 'import sys, urllib.request
 with urllib.request.urlopen(sys.argv[1], timeout=1) as r:
     sys.exit(0 if 200 <= r.status < 400 else 1)
-' "${UI_URL}/" >/dev/null 2>&1
+' "${UI_URL}/api/v1/auth/status" >/dev/null 2>&1
         return $?
     fi
     if command -v bash >/dev/null 2>&1; then
         _raw_host=${UI_HOST#\[}
         _raw_host=${_raw_host%\]}
-        bash -c "exec 3<>/dev/tcp/${_raw_host}/${UI_PORT}" >/dev/null 2>&1
+        bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$_raw_host" "$UI_PORT" >/dev/null 2>&1
         return $?
     fi
     return 1
@@ -109,10 +327,21 @@ else
     JUMPUP_BIN="jumpup"
 fi
 
+TIMEOUT_SEC=${JUMPUP_LAUNCH_TIMEOUT_SEC:-15}
+case "$TIMEOUT_SEC" in
+    ''|*[!0-9]*|0)
+        TIMEOUT_SEC=15
+        ;;
+esac
+MAX_POLLS=$((TIMEOUT_SEC * 10))
+
 DAEMON_PID=""
+LOG_FILE=""
 if ! ui_ready; then
     STARTED_BY_SYSTEMD=0
-    if command -v systemctl >/dev/null 2>&1 && systemctl --user cat jumpup.service >/dev/null 2>&1; then
+    if [ "$EXPLICIT_CONFIG" -eq 0 ] && \
+       command -v systemctl >/dev/null 2>&1 && \
+       systemctl --user cat jumpup.service >/dev/null 2>&1; then
         if systemctl --user is-active --quiet jumpup.service >/dev/null 2>&1; then
             STARTED_BY_SYSTEMD=1
         elif systemctl --user start jumpup.service >/dev/null 2>&1; then
@@ -121,16 +350,33 @@ if ! ui_ready; then
     fi
 
     if [ "$STARTED_BY_SYSTEMD" -eq 0 ]; then
+        if ! command -v "$JUMPUP_BIN" >/dev/null 2>&1 && [ ! -x "$JUMPUP_BIN" ]; then
+            fail_msg "Could not locate jumpup daemon binary ($JUMPUP_BIN)."
+        fi
         STATE_DIR="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/jumpup"
         mkdir -p "$STATE_DIR"
         LOG_FILE="$STATE_DIR/launcher.log"
-        nohup "$JUMPUP_BIN" --non-interactive "$@" >"$LOG_FILE" 2>&1 </dev/null &
+        if [ -n "$CONFIG_FILE" ] && [ -f "$CONFIG_FILE" ]; then
+            if command -v nohup >/dev/null 2>&1; then
+                nohup "$JUMPUP_BIN" --non-interactive --config "$CONFIG_FILE" >"$LOG_FILE" 2>&1 </dev/null &
+            else
+                "$JUMPUP_BIN" --non-interactive --config "$CONFIG_FILE" >"$LOG_FILE" 2>&1 </dev/null &
+            fi
+        else
+            if command -v nohup >/dev/null 2>&1; then
+                nohup "$JUMPUP_BIN" --non-interactive >"$LOG_FILE" 2>&1 </dev/null &
+            else
+                "$JUMPUP_BIN" --non-interactive >"$LOG_FILE" 2>&1 </dev/null &
+            fi
+        fi
         DAEMON_PID=$!
     fi
 
+    READY=0
     i=0
-    while [ "$i" -lt 50 ]; do
+    while [ "$i" -lt "$MAX_POLLS" ]; do
         if ui_ready; then
+            READY=1
             break
         fi
         if [ -n "$DAEMON_PID" ] && ! kill -0 "$DAEMON_PID" 2>/dev/null; then
@@ -139,10 +385,194 @@ if ! ui_ready; then
         sleep 0.1 2>/dev/null || { sleep 1; i=$((i + 9)); }
         i=$((i + 1))
     done
+
+    if [ "$READY" -ne 1 ]; then
+        if [ -n "$LOG_FILE" ]; then
+            fail_msg "JumpUp daemon failed to start at ${UI_URL} within ${TIMEOUT_SEC}s (log: ${LOG_FILE})."
+        fi
+        fail_msg "JumpUp daemon failed to become ready at ${UI_URL} within ${TIMEOUT_SEC}s."
+    fi
 fi
 
-if command -v xdg-open >/dev/null 2>&1; then
-    exec xdg-open "$UI_URL"
+read_token_file() {
+    _tf=$1
+    if [ -n "$_tf" ] && [ -f "$_tf" ] && [ -r "$_tf" ]; then
+        tr -d '\r\n' < "$_tf" 2>/dev/null || true
+    fi
+}
+
+CONFIG_DIR=""
+if [ -n "$CONFIG_FILE" ]; then
+    CONFIG_DIR=$(dirname -- "$CONFIG_FILE")
+elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    CONFIG_DIR="$XDG_CONFIG_HOME/jumpup"
+elif [ -n "${HOME:-}" ]; then
+    CONFIG_DIR="$HOME/.config/jumpup"
 fi
 
-printf '%s\n' "$UI_URL"
+LOCAL_TOKEN=""
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    LOCAL_TOKEN=$(read_token_file "$XDG_RUNTIME_DIR/jumpup/local.token")
+fi
+if [ -z "$LOCAL_TOKEN" ] && [ -n "$CONFIG_DIR" ]; then
+    LOCAL_TOKEN=$(read_token_file "$CONFIG_DIR/local.token")
+fi
+
+BEARER_TOKEN=$CFG_AUTH_TOKEN
+if [ -z "$BEARER_TOKEN" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    BEARER_TOKEN=$(read_token_file "$XDG_RUNTIME_DIR/jumpup/ui.token")
+fi
+if [ -z "$BEARER_TOKEN" ] && [ -n "$CONFIG_DIR" ]; then
+    BEARER_TOKEN=$(read_token_file "$CONFIG_DIR/ui.token")
+fi
+
+submit_json_stdin() {
+    if command -v curl >/dev/null 2>&1; then
+        if [ -n "$LOCAL_TOKEN" ] && [ -n "$BEARER_TOKEN" ]; then
+            curl -gfsS --data-binary @- \
+                -H "Content-Type: application/json" \
+                -H "X-JumpUp-Local-Token: $LOCAL_TOKEN" \
+                -H "Authorization: Bearer $BEARER_TOKEN" \
+                "${UI_URL}/api/v1/torrents" >/dev/null
+            return $?
+        elif [ -n "$LOCAL_TOKEN" ]; then
+            curl -gfsS --data-binary @- \
+                -H "Content-Type: application/json" \
+                -H "X-JumpUp-Local-Token: $LOCAL_TOKEN" \
+                "${UI_URL}/api/v1/torrents" >/dev/null
+            return $?
+        elif [ -n "$BEARER_TOKEN" ]; then
+            curl -gfsS --data-binary @- \
+                -H "Content-Type: application/json" \
+                -H "Authorization: Bearer $BEARER_TOKEN" \
+                "${UI_URL}/api/v1/torrents" >/dev/null
+            return $?
+        else
+            curl -gfsS --data-binary @- \
+                -H "Content-Type: application/json" \
+                "${UI_URL}/api/v1/torrents" >/dev/null
+            return $?
+        fi
+    fi
+
+    if command -v python3 >/dev/null 2>&1; then
+        JUMPUP_PY_LOCAL_TOKEN="$LOCAL_TOKEN" \
+        JUMPUP_PY_BEARER_TOKEN="$BEARER_TOKEN" \
+        python3 -c '
+import os, sys, urllib.request
+body = sys.stdin.buffer.read()
+headers = {"Content-Type": "application/json"}
+lt = os.environ.get("JUMPUP_PY_LOCAL_TOKEN", "")
+bt = os.environ.get("JUMPUP_PY_BEARER_TOKEN", "")
+if lt:
+    headers["X-JumpUp-Local-Token"] = lt
+if bt:
+    headers["Authorization"] = "Bearer " + bt
+req = urllib.request.Request(sys.argv[1], data=body, headers=headers, method="POST")
+with urllib.request.urlopen(req, timeout=15) as r:
+    if not (200 <= r.status < 300):
+        sys.exit(1)
+' "${UI_URL}/api/v1/torrents" >/dev/null
+        return $?
+    fi
+
+    printf 'Neither curl nor python3 is available.\n' >&2
+    return 1
+}
+
+encode_base64_stream() {
+    _file=$1
+    if command -v base64 >/dev/null 2>&1; then
+        if base64 -w 0 /dev/null >/dev/null 2>&1; then
+            base64 -w 0 < "$_file"
+        else
+            base64 < "$_file" | tr -d '\n\r'
+        fi
+        return $?
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import base64, sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))' < "$_file"
+        return $?
+    fi
+    return 1
+}
+
+submit_magnet() {
+    _uri=$1
+    _rc=0
+    if command -v python3 >/dev/null 2>&1; then
+        _err=$(printf '%s' "$_uri" | \
+            python3 -c 'import json, sys; sys.stdout.write(json.dumps({"magnet_uri": sys.stdin.read()}))' | \
+            submit_json_stdin 2>&1) || _rc=$?
+    elif command -v awk >/dev/null 2>&1; then
+        _err=$(printf '%s' "$_uri" | LC_ALL=C awk '
+            BEGIN { printf "{\"magnet_uri\":\"" }
+            {
+                if (NR > 1) printf "\\n"
+                s = $0
+                n = length(s)
+                for (i = 1; i <= n; i++) {
+                    c = substr(s, i, 1)
+                    if (c == "\\") printf "\\\\"
+                    else if (c == "\"") printf "\\\""
+                    else if (c == "\b") printf "\\b"
+                    else if (c == "\f") printf "\\f"
+                    else if (c == "\r") printf "\\r"
+                    else if (c == "\t") printf "\\t"
+                    else printf "%s", c
+                }
+            }
+            END { printf "\"}\n" }
+        ' | submit_json_stdin 2>&1) || _rc=$?
+    else
+        fail_msg "Cannot encode magnet JSON: neither python3 nor awk is available."
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        fail_msg "Failed to submit magnet URI to ${UI_URL}: ${_err:-unknown error}"
+    fi
+}
+
+submit_torrent_file() {
+    _file=$1
+    if ! command -v base64 >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+        fail_msg "Cannot encode torrent file: neither base64 nor python3 is available."
+    fi
+    _rc=0
+    if command -v python3 >/dev/null 2>&1; then
+        _err=$(encode_base64_stream "$_file" | \
+            python3 -c '
+import json, sys
+b64 = sys.stdin.read().strip()
+if not b64:
+    sys.exit(1)
+sys.stdout.write(json.dumps({"torrent_base64": b64}))
+' | submit_json_stdin 2>&1) || _rc=$?
+    else
+        _err=$({
+            printf '{"torrent_base64":"'
+            encode_base64_stream "$_file"
+            printf '"}\n'
+        } | submit_json_stdin 2>&1) || _rc=$?
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        fail_msg "Failed to submit torrent file '$_file' to ${UI_URL}: ${_err:-unknown error}"
+    fi
+}
+
+for _item in "$@"; do
+    case "$_item" in
+        M:*)
+            submit_magnet "${_item#M:}"
+            ;;
+        F:*)
+            submit_torrent_file "${_item#F:}"
+            ;;
+    esac
+done
+
+if [ "$NO_BROWSER" -eq 0 ]; then
+    if command -v xdg-open >/dev/null 2>&1; then
+        exec xdg-open "$UI_URL"
+    fi
+    printf '%s\n' "$UI_URL"
+fi

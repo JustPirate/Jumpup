@@ -12,8 +12,8 @@ namespace jumpup::ui {
 
 namespace detail {
 
-inline constexpr std::array<std::string_view, 14> kDashboardHtmlChunks = {
-    // Chunk 0 (13485 bytes)
+inline constexpr std::array<std::string_view, 16> kDashboardHtmlChunks = {
+    // Chunk 0 (13487 bytes)
     R"JUMPUP_HTML(<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -523,9 +523,20 @@ body {
   color: var(--text-primary);
 }
 
+.banner-warn {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--text-primary);
+}
+
 .banner-danger .pill-err {
   background: var(--bg-canvas);
   border-color: var(--err);
+}
+
+.banner-warn .pill-warn {
+  background: var(--bg-canvas);
+  border-color: var(--warn);
 }
 
 .banner-offline {
@@ -741,7 +752,9 @@ body {
   width: 9px;
   height: 9px;
   border-radius: 2px;
-  display: inline-block;
+)JUMPUP_HTML",
+    // Chunk 1 (13485 bytes)
+    R"JUMPUP_HTML(  display: inline-block;
   flex-shrink: 0;
 }
 
@@ -756,9 +769,7 @@ body {
 }
 
 .flow-stream-anim {
-)JUMPUP_HTML",
-    // Chunk 1 (13482 bytes)
-    R"JUMPUP_HTML(  stroke-dasharray: 7 5;
+  stroke-dasharray: 7 5;
   animation: flowDash 1.2s linear infinite;
 }
 
@@ -1473,6 +1484,7 @@ tbody tr.torrent-row.selected-row {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 select {
   background: var(--bg-well);
@@ -1491,6 +1503,7 @@ input::placeholder {
 }
 
 input[type="text"]:focus,
+input[type="password"]:focus,
 input[type="number"]:focus,
 select:focus {
   border-color: var(--accent);
@@ -1513,7 +1526,9 @@ select:focus {
 .modal-card {
   width: 100%;
   max-width: 560px;
-  background: var(--bg-surface);
+)JUMPUP_HTML",
+    // Chunk 2 (13473 bytes)
+    R"JUMPUP_HTML(  background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 18px;
@@ -1522,12 +1537,119 @@ select:focus {
   overflow-y: auto;
 }
 
+.modal-card-wide {
+  max-width: 680px;
+}
+
+.onb-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.onb-wan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.onb-wan-item {
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onb-wan-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.onb-wan-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.onb-cap-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.onb-cap-wrap input[type="number"] {
+  width: 105px;
+}
+
+.onb-summary {
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onb-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.82rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+}
+
+.onb-summary-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.auth-or-sep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.auth-or-sep::before,
+.auth-or-sep::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.auth-error {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--err-soft);
+  border: 1px solid var(--err);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
 .modal-hdr {
   display: flex;
   align-items: center;
-)JUMPUP_HTML",
-    // Chunk 2 (13473 bytes)
-    R"JUMPUP_HTML(  justify-content: space-between;
+  justify-content: space-between;
   margin-bottom: 14px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
@@ -1714,6 +1836,7 @@ select:focus {
       <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
       <button id="btn-refresh-now" type="button" class="btn btn-sm" aria-label="Refresh telemetry">Refresh</button>
       <button id="btn-theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Light Theme</button>
+      <button id="btn-auth-logout" type="button" class="btn btn-sm hidden">Sign Out</button>
     </div>
   </div>
 
@@ -1773,8 +1896,16 @@ select:focus {
   <div id="all-down-banner" class="banner banner-danger hidden" role="alert">
     <div class="banner-body">
       <span class="pill pill-err">PAUSED</span>
-      <span><strong>ANTI-LEAK PAUSE ACTIVE</strong> — All WAN interfaces are unavailable or disabled; traffic is paused to prevent default-route leaks.</span>
+      <span id="all-down-msg">All WAN interfaces are disabled or offline</span>
     </div>
+  </div>
+
+  <div id="disk-banner" class="banner banner-warn hidden" role="alert">
+    <div class="banner-body">
+      <span id="disk-banner-pill" class="pill pill-warn">LOW DISK</span>
+      <span id="disk-banner-msg">Low disk space on download directory.</span>
+    </div>
+    <button id="btn-disk-banner-settings" type="button" class="btn btn-sm">Settings</button>
   </div>
 
   <div id="offline-banner" class="banner banner-offline hidden" role="status">
@@ -1833,7 +1964,9 @@ select:focus {
               </div>
             </div>
             <div class="flow-well">
-              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
+)JUMPUP_HTML",
+    // Chunk 3 (13340 bytes)
+    R"JUMPUP_HTML(              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
             </div>
           </div>
         </section>
@@ -1856,9 +1989,7 @@ select:focus {
             <div class="deck-subbar">
               <div id="wan-filter-chips" class="wan-filter-chips" aria-label="Filter transfers by WAN interface"></div>
               <div class="bulk-actions">
-)JUMPUP_HTML",
-    // Chunk 3 (13412 bytes)
-    R"JUMPUP_HTML(                <span id="selection-count" class="hud-meta hidden">0 selected</span>
+                <span id="selection-count" class="hud-meta hidden">0 selected</span>
                 <button id="btn-bulk-resume" type="button" class="btn btn-sm">Resume Selected</button>
                 <button id="btn-bulk-pause" type="button" class="btn btn-sm">Pause Selected</button>
                 <button id="btn-bulk-remove" type="button" class="btn btn-sm btn-danger">Remove Selected</button>
@@ -2033,9 +2164,17 @@ select:focus {
   <section id="panel-settings" class="hidden">
     <div class="surface-block">
       <div class="section-hdr" style="margin-top:0;">
-        <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+        <div class="pane-title-group">
+          <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+          <span id="mptcp-optional-badge" class="pill pill-info">Optional Advanced Feature</span>
+        </div>
         <span id="mptcp-status-pill" class="pill">Checking...</span>
       </div>
+      <p id="mptcp-optional-note" class="pane-sub" style="margin:0 0 12px;">
+)JUMPUP_HTML",
+    // Chunk 4 (13474 bytes)
+    R"JUMPUP_HTML(        Standard Multi-WAN torrenting works out of the box using direct Policy-Based Routing without MPTCP or a remote VPS. MPTCP tunnel mode is disabled by default and is only needed for advanced single-seeder bonding or strict CGNAT port-forwarding.
+      </p>
       <form id="mptcp-form" class="mptcp-grid">
         <label class="field-row">
           <input id="mptcp-enabled" type="checkbox"> Enable MPTCP Tunnel
@@ -2090,17 +2229,37 @@ select:focus {
           <label for="tab-save-dir">Default Save Directory</label>
           <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
         </div>
+        <div class="field">
+          <label for="tab-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
+          <input id="tab-disk-warn-mib" type="number" min="0" value="1024">
+        </div>
         <label class="field-row"><input id="tab-enable-tcp" type="checkbox" checked> Enable TCP</label>
         <label class="field-row"><input id="tab-enable-utp" type="checkbox" checked> Enable uTP</label>
         <label class="field-row"><input id="tab-enable-dht" type="checkbox" checked> Enable DHT</label>
-)JUMPUP_HTML",
-    // Chunk 4 (13499 bytes)
-    R"JUMPUP_HTML(        <label class="field-row"><input id="tab-enable-pex" type="checkbox" checked> Enable PEX</label>
+        <label class="field-row"><input id="tab-enable-pex" type="checkbox" checked> Enable PEX</label>
         <label class="field-row"><input id="tab-enable-lsd" type="checkbox"> Enable LSD</label>
+        <label class="field-row"><input id="tab-enable-upnp" type="checkbox"> Enable UPnP</label>
+        <label class="field-row"><input id="tab-enable-natpmp" type="checkbox"> Enable NAT-PMP</label>
+        <label class="field-row"><input id="tab-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
+        <label class="field-row"><input id="tab-pause-on-disk-full" type="checkbox" checked> Pause on Disk Full</label>
+        <label class="field-row"><input id="tab-enable-tray" type="checkbox" checked> System Tray Icon</label>
         <div style="display:flex;align-items:end;">
           <button id="btn-save-tab-settings" type="button" class="btn btn-primary">Save Settings</button>
         </div>
       </form>
+    </div>
+
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <div>
+          <h2>Setup &amp; Daemon Control</h2>
+          <p class="pane-sub" style="margin:4px 0 0;">Re-run first-time configuration or stop the JumpUp daemon safely.</p>
+        </div>
+        <div class="toolbar-group">
+          <button id="btn-run-setup-wizard" type="button" class="btn">Run Setup Wizard</button>
+          <button id="btn-quit-daemon" type="button" class="btn btn-danger">Quit JumpUp Daemon</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -2253,15 +2412,122 @@ select:focus {
         <label for="mod-save-dir">Save Directory</label>
         <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
       </div>
+      <div class="field">
+        <label for="mod-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
+        <input id="mod-disk-warn-mib" type="number" min="0" value="1024">
+      </div>
       <label class="field-row"><input id="mod-enable-tcp" type="checkbox" checked> Enable TCP</label>
       <label class="field-row"><input id="mod-enable-utp" type="checkbox" checked> Enable uTP</label>
       <label class="field-row"><input id="mod-enable-dht" type="checkbox" checked> Enable DHT</label>
       <label class="field-row"><input id="mod-enable-pex" type="checkbox" checked> Enable PEX</label>
       <label class="field-row"><input id="mod-enable-lsd" type="checkbox"> Enable LSD</label>
+      <label class="field-row"><input id="mod-enable-upnp" type="checkbox"> Enable UPnP</label>
+      <label class="field-row"><input id="mod-enable-natpmp" type="checkbox"> Enable NAT-PMP</label>
+      <label class="field-row"><input id="mod-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
+      <label class="field-row"><input id="mod-pause-on-disk-full" type="checkbox" checked> Pause on Disk Full</label>
+      <label class="field-row"><input id="mod-enable-tray" type="checkbox" checked> System Tray Icon</label>
     </form>
     <div class="modal-actions">
       <button id="btn-cancel-settings-modal" type="button" class="btn">Cancel</button>
       <button id="btn-save-modal-settings" type="button" class="btn btn-primary">Save Settings</button>
+    </div>
+  </div>
+</div>
+
+<div id="onboarding-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="onb-modal-title">
+  <div class="modal-card modal-card-wide">
+    <div class="modal-hdr">
+      <div>
+        <h3 id="onb-modal-title">Welcome to JumpUp</h3>
+        <div class="pane-sub">Quick 3-step setup for storage, port forwarding, and WAN policies.</div>
+      </div>
+      <div class="onb-steps" aria-label="Setup steps">
+)JUMPUP_HTML",
+    // Chunk 5 (13465 bytes)
+    R"JUMPUP_HTML(        <span id="onb-step-ind-1" class="pill pill-info">1. Storage</span>
+        <span id="onb-step-ind-2" class="pill">2. WANs</span>
+        <span id="onb-step-ind-3" class="pill">3. Finish</span>
+      </div>
+    </div>
+
+    <div id="onb-step-1" class="onb-step-pane">
+      <div class="field" style="margin-bottom:12px;">
+        <label for="onb-save-dir">Download Save Directory</label>
+        <input id="onb-save-dir" type="text" placeholder="/home/user/Downloads">
+      </div>
+      <div class="form-grid" style="margin-bottom:8px;">
+        <label class="field-row"><input id="onb-enable-upnp" type="checkbox"> Enable UPnP Port Forwarding</label>
+        <label class="field-row"><input id="onb-enable-natpmp" type="checkbox"> Enable NAT-PMP / PCP</label>
+        <label class="field-row"><input id="onb-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
+      </div>
+      <p class="pane-sub" style="margin:6px 0 0;">Standard Multi-WAN torrenting works directly without MPTCP or a remote VPS.</p>
+    </div>
+
+    <div id="onb-step-2" class="onb-step-pane hidden">
+      <p class="pane-sub" style="margin:0 0 10px;">Enable or disable detected WAN links and mark cellular/capped connections as metered.</p>
+      <div id="onb-wan-list" class="onb-wan-list"></div>
+    </div>
+
+    <div id="onb-step-3" class="onb-step-pane hidden">
+      <div id="onb-summary" class="onb-summary"></div>
+    </div>
+
+    <div class="modal-actions" style="justify-content:space-between;">
+      <button id="btn-onboarding-skip" type="button" class="btn">Skip Setup</button>
+      <div class="toolbar-group">
+        <button id="btn-onboarding-prev" type="button" class="btn hidden">Back</button>
+        <button id="btn-onboarding-next" type="button" class="btn btn-primary">Next</button>
+        <button id="btn-onboarding-finish" type="button" class="btn btn-primary hidden">Finish Setup</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="auth-login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+  <div class="modal-card" style="max-width:460px;">
+    <div class="modal-hdr">
+      <h3 id="auth-modal-title">Sign In to JumpUp</h3>
+      <span class="pill pill-warn">AUTH REQUIRED</span>
+    </div>
+    <p class="pane-sub" style="margin:0 0 12px;">
+      Authenticate with your UI token or username and password. For LAN binds with an auto-generated token, read <span class="mono">$XDG_RUNTIME_DIR/jumpup/ui.token</span> on the host.
+    </p>
+    <form id="auth-login-form">
+      <div class="field" style="margin-bottom:10px;">
+        <label for="auth-token-input">API / UI Token</label>
+        <input id="auth-token-input" name="token" type="password" placeholder="Paste bearer token (optional if using password)" autocomplete="current-password">
+      </div>
+      <div class="auth-or-sep"><span>OR username &amp; password</span></div>
+      <div class="form-grid" style="margin-bottom:10px;">
+        <div class="field">
+          <label for="auth-username-input">Username</label>
+          <input id="auth-username-input" name="username" type="text" value="jumpup" autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="auth-password-input">Password</label>
+          <input id="auth-password-input" name="password" type="password" placeholder="Password" autocomplete="current-password">
+        </div>
+      </div>
+      <div id="auth-login-error" class="auth-error hidden" role="alert"></div>
+      <div class="modal-actions">
+        <button id="btn-auth-login" type="submit" class="btn btn-primary">Sign In</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="confirm-quit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="quit-modal-title">
+  <div class="modal-card" style="max-width:420px;">
+    <div class="modal-hdr">
+      <h3 id="quit-modal-title">Quit JumpUp Daemon</h3>
+      <button id="btn-close-quit-modal" type="button" class="btn btn-sm">Close</button>
+    </div>
+    <p style="margin:0 0 12px;font-size:0.86rem;">
+      Stop active transfers, clean up routing rules, and shut down the JumpUp daemon?
+    </p>
+    <div class="modal-actions">
+      <button id="btn-cancel-quit" type="button" class="btn">Cancel</button>
+      <button id="btn-confirm-quit" type="button" class="btn btn-danger">Quit Daemon</button>
     </div>
   </div>
 </div>
@@ -2320,7 +2586,18 @@ select:focus {
     wsBackoff: 1000,
     wsTimer: null,
     pollTimer: null,
-    hadLiveSuccess: false
+    hadLiveSuccess: false,
+    csrfToken: "",
+    authRequired: false,
+    authenticated: true,
+    authUsername: "jumpup",
+    hasPassword: false,
+    hasToken: false,
+    uiSettings: null,
+    interfacesLoaded: false,
+    onboardingStep: 1,
+    onboardingAutoShown: false,
+    daemonStopped: false
   };
 
   function $(id) {
@@ -2441,6 +2718,37 @@ select:focus {
     return "pill";
   }
 
+  function humanizeError(payloadOrErr) {
+    if (!payloadOrErr) return "An unexpected error occurred.";
+    var obj = null;
+    if (typeof payloadOrErr === "string") {
+      var trimmed = payloadOrErr.trim();
+      if (trimmed.charAt(0) === "{") {
+        try {
+          obj = JSON.parse(trimmed);
+        } catch (_e) {
+          obj = null;
+        }
+      }
+      if (!obj) return trimmed || "An unexpected error occurred.";
+    } else if (payloadOrErr && payloadOrErr.payload && typeof payloadOrErr.payload === "object") {
+      obj = payloadOrErr.payload;
+    } else if (payloadOrErr instanceof Error) {
+      return payloadOrErr.message || "Request failed";
+    } else if (typeof payloadOrErr === "object") {
+      obj = payloadOrErr;
+    }
+    if (obj) {
+      var msg = obj.error || obj.message || obj.error_code || "Request failed";
+      var hint = obj.error_hint || obj.hint || "";
+      if (hint && String(msg).indexOf(hint) === -1) {
+        return String(msg) + " — " + String(hint);
+      }
+      return String(msg);
+    }
+    return String(payloadOrErr);
+  }
+
   function toast(msg, kind) {
     var box = $("toast-box");
     if (!box) return;
@@ -2455,9 +2763,7 @@ select:focus {
     var t = theme === "light" ? "light" : "dark";
     state.theme = t;
     document.documentElement.setAttribute("data-theme", t);
-)JUMPUP_HTML",
-    // Chunk 5 (13475 bytes)
-    R"JUMPUP_HTML(    var btn = $("btn-theme-toggle");
+    var btn = $("btn-theme-toggle");
     if (btn) btn.textContent = t === "dark" ? "Light Theme" : "Dark Theme";
     if (typeof localStorage !== "undefined") {
       try {
@@ -2520,13 +2826,22 @@ select:focus {
     if (tab === "settings") refreshSettings();
   }
 
-  async function apiJson(relPath, method, body) {
+)JUMPUP_HTML",
+    // Chunk 6 (13482 bytes)
+    R"JUMPUP_HTML(  async function apiJson(relPath, method, body, opts) {
     var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
     var url = cleanPath;
-    var init = { method: method || "GET", headers: {} };
-    if (body !== undefined) {
+    var upperMethod = (method || "GET").toUpperCase();
+    var isMutating = upperMethod === "POST" || upperMethod === "PUT" || upperMethod === "PATCH" || upperMethod === "DELETE";
+    var init = { method: upperMethod, headers: {} };
+    if (isMutating) {
       init.headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
+      if (state.csrfToken) {
+        init.headers["X-CSRF-Token"] = state.csrfToken;
+      }
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
     }
     var resp = await fetch(url, init);
     var txt = await resp.text();
@@ -2536,13 +2851,28 @@ select:focus {
     } catch (_e) {
       data = null;
     }
-    if (!resp.ok) {
-      var errMsg = (data && data.error) ? data.error : ("HTTP " + resp.status);
-      throw new Error(errMsg);
+    if (resp.status === 401) {
+      var authMsg = humanizeError(data || { error: "Authentication required" });
+      if (!opts || !opts.skipAuthRedirect) {
+        handleAuthRequired(authMsg);
+      }
+      var authErr = new Error(authMsg);
+      authErr.status = 401;
+      authErr.payload = data;
+      throw authErr;
     }
-    state.hadLiveSuccess = true;
-    var offBanner = $("offline-banner");
-    if (offBanner) offBanner.classList.add("hidden");
+    if (!resp.ok) {
+      var errMsg = humanizeError(data || ("HTTP " + resp.status));
+      var err = new Error(errMsg);
+      err.status = resp.status;
+      err.payload = data;
+      throw err;
+    }
+    if (!state.daemonStopped) {
+      state.hadLiveSuccess = true;
+      var offBanner = $("offline-banner");
+      if (offBanner) offBanner.classList.add("hidden");
+    }
     return data;
   }
 
@@ -2821,9 +3151,7 @@ select:focus {
         peakId: null,
         crosshairId: "wans-crosshair",
         tooltipId: "wans-chart-tooltip",
-)JUMPUP_HTML",
-    // Chunk 6 (13440 bytes)
-    R"JUMPUP_HTML(        hoverIdx: state.wansHoverIdx,
+        hoverIdx: state.wansHoverIdx,
         mode: state.wansChartMode,
         windowSamples: 120,
         x0: 68,
@@ -2867,7 +3195,9 @@ select:focus {
 
   function renderTrafficFlow() {
     var svg = $("flow-svg");
-    if (!svg) return;
+)JUMPUP_HTML",
+    // Chunk 7 (13430 bytes)
+    R"JUMPUP_HTML(    if (!svg) return;
     svg.innerHTML = "";
 
     var ifaces = getActiveInterfaces(state.interfaces).slice(0, 6);
@@ -3069,6 +3399,9 @@ select:focus {
   function renderGeneralSettings(g) {
     if (!g) return;
     state.general = g;
+    if (g.ui && typeof g.ui === "object") {
+      state.uiSettings = g.ui;
+    }
     var dlBps = Number(g.max_download_rate_bps) || 0;
     var ulBps = Number(g.max_upload_rate_bps) || 0;
     var dlPill = $("btn-dl-cap-pill");
@@ -3089,36 +3422,114 @@ select:focus {
       var elMct = $(prefix + "-max-conn-item");
       var elLp = $(prefix + "-listen-port");
       var elSd = $(prefix + "-save-dir");
+      var elDw = $(prefix + "-disk-warn-mib");
       if (elDl && activeEl !== elDl) elDl.value = String(Math.round(dlBps / 1024));
       if (elUl && activeEl !== elUl) elUl.value = String(Math.round(ulBps / 1024));
       if (elMc && activeEl !== elMc) elMc.value = String(g.max_connections != null ? g.max_connections : 200);
       if (elMct && activeEl !== elMct) elMct.value = String(g.max_connections_per_torrent != null ? g.max_connections_per_torrent : 50);
       if (elLp && activeEl !== elLp) elLp.value = String(g.listen_port != null ? g.listen_port : 6881);
       if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "";
+      if (elDw && activeEl !== elDw) {
+        var dwBytes = g.disk_warn_free_bytes != null ? Number(g.disk_warn_free_bytes) : 1073741824;
+        elDw.value = String(Math.round(dwBytes / 1048576));
+      }
       if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
       if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
       if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
       if ($(prefix + "-enable-pex")) $(prefix + "-enable-pex").checked = g.enable_pex !== false;
       if ($(prefix + "-enable-lsd")) $(prefix + "-enable-lsd").checked = Boolean(g.enable_lsd);
+      if ($(prefix + "-enable-upnp")) $(prefix + "-enable-upnp").checked = Boolean(g.enable_upnp);
+      if ($(prefix + "-enable-natpmp")) $(prefix + "-enable-natpmp").checked = Boolean(g.enable_natpmp);
+      if ($(prefix + "-enable-notifications")) $(prefix + "-enable-notifications").checked = g.enable_notifications !== false;
+      if ($(prefix + "-pause-on-disk-full")) $(prefix + "-pause-on-disk-full").checked = g.pause_on_disk_full !== false;
+      if ($(prefix + "-enable-tray")) {
+        var trayOn = state.uiSettings ? (state.uiSettings.enable_tray !== false) : (g.enable_tray !== false);
+        $(prefix + "-enable-tray").checked = trayOn;
+      }
     };
     if (!state.tabSettingsDirty) fillForm("tab");
     if (!state.modSettingsDirty) fillForm("mod");
   }
 
+  function updateAllDownBanner() {
+    var banner = $("all-down-banner");
+    var msgEl = $("all-down-msg");
+    if (!banner) return;
+    var st = state.status || {};
+    var ifaces = state.interfaces || [];
+    var usableWans = 0;
+    for (var i = 0; i < ifaces.length; i++) {
+      var inf = ifaces[i];
+      if (!inf) continue;
+      var wanSt = String(inf.state || "DOWN").toUpperCase();
+      if (inf.enabled !== false && wanSt !== "DISABLED_BY_USER" && wanSt !== "DOWN") {
+        usableWans++;
+      }
+    }
+    if (state.interfacesLoaded && ifaces.length === 0) {
+      if (msgEl) msgEl.textContent = "No WAN interfaces detected — downloads paused to prevent leaks";
+      banner.classList.remove("hidden");
+)JUMPUP_HTML",
+    // Chunk 8 (13468 bytes)
+    R"JUMPUP_HTML(    } else if ((state.interfacesLoaded && usableWans === 0) || Boolean(st.all_wans_down_paused)) {
+      if (msgEl) msgEl.textContent = "All WAN interfaces are disabled or offline";
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function updateDiskBanner(disk) {
+    var banner = $("disk-banner");
+    var pill = $("disk-banner-pill");
+    var msg = $("disk-banner-msg");
+    if (!banner) return;
+    var dStatus = disk && disk.status ? String(disk.status).toLowerCase() : "ok";
+    if (dStatus === "low") {
+      banner.className = "banner banner-warn";
+      if (pill) {
+        pill.className = "pill pill-warn";
+        pill.textContent = "LOW DISK";
+      }
+      if (msg) {
+        msg.textContent = "Low disk space: " + fmtBytes(disk.available_bytes || 0) + " free" + (disk.path ? (" on " + disk.path) : "") + ".";
+      }
+    } else if (dStatus === "full") {
+      banner.className = "banner banner-danger";
+      if (pill) {
+        pill.className = "pill pill-err";
+        pill.textContent = "DISK FULL";
+      }
+      if (msg) {
+        msg.textContent = "Disk full (" + fmtBytes(disk.available_bytes || 0) + " free" + (disk.path ? (" on " + disk.path) : "") + ") — active downloads paused.";
+      }
+    } else {
+      banner.className = "banner banner-warn hidden";
+    }
+  }
+
   function renderStatus(st) {
     if (!st) return;
     state.status = st;
-    if ($("all-down-banner")) $("all-down-banner").classList.toggle("hidden", !st.all_wans_down_paused);
+    updateAllDownBanner();
+    updateDiskBanner(st.disk);
     if ($("kpi-dl-rate")) $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
-)JUMPUP_HTML",
-    // Chunk 7 (13478 bytes)
-    R"JUMPUP_HTML(    if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
+    if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
     if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
     if ($("kpi-tx-total")) $("kpi-tx-total").textContent = "Tx: " + fmtBytes(st.total_tx_bytes || 0);
     if ($("kpi-torrents")) $("kpi-torrents").textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0);
     if ($("kpi-peers")) $("kpi-peers").textContent = String(st.active_peers || 0);
     if ($("kpi-verified")) $("kpi-verified").textContent = fmtBytes(st.verified_bytes || 0);
     if (st.general) renderGeneralSettings(st.general);
+
+    var uiInfo = st.ui || {};
+    var onbDone = uiInfo.onboarding_completed !== undefined
+      ? uiInfo.onboarding_completed
+      : (st.general ? st.general.onboarding_completed : true);
+    if (onbDone === false && !state.onboardingAutoShown && (!state.authRequired || state.authenticated)) {
+      state.onboardingAutoShown = true;
+      openOnboardingModal();
+    }
 
     var m = st.mptcp || state.mptcp;
     if (m) {
@@ -3394,7 +3805,9 @@ select:focus {
       return val;
     };
     var kvIpv4 = mkKv(addrTable, "IPv4");
-    var kvIpv6 = mkKv(addrTable, "IPv6");
+)JUMPUP_HTML",
+    // Chunk 9 (13484 bytes)
+    R"JUMPUP_HTML(    var kvIpv6 = mkKv(addrTable, "IPv6");
     var kvGw = mkKv(addrTable, "Gateway");
     var kvMark = mkKv(addrTable, "fwmark / table");
     var kvMacMtu = mkKv(addrTable, "MAC / MTU");
@@ -3439,9 +3852,7 @@ select:focus {
       if (type === "checkbox") inp.checked = Boolean(val);
       else inp.value = String(val);
       if (step) inp.setAttribute("step", step);
-)JUMPUP_HTML",
-    // Chunk 8 (13479 bytes)
-    R"JUMPUP_HTML(      wrapF.appendChild(inp);
+      wrapF.appendChild(inp);
       pForm.appendChild(wrapF);
       return inp;
     };
@@ -3710,7 +4121,9 @@ select:focus {
         if (!railRef) {
           railRef = createWanRailNode(iface, i);
           state.railNodes[name] = railRef;
-          railList.appendChild(railRef.root);
+)JUMPUP_HTML",
+    // Chunk 10 (13433 bytes)
+    R"JUMPUP_HTML(          railList.appendChild(railRef.root);
         }
         updateWanRailNode(railRef, iface, i);
       }
@@ -3764,9 +4177,7 @@ select:focus {
           : ("Show inactive (" + inactiveCount + ")");
         toggleInactiveBtn.classList.toggle("btn-active-toggle", state.showInactiveWans);
       } else {
-)JUMPUP_HTML",
-    // Chunk 9 (13463 bytes)
-    R"JUMPUP_HTML(        toggleInactiveBtn.classList.add("hidden");
+        toggleInactiveBtn.classList.add("hidden");
       }
     }
 
@@ -3778,9 +4189,14 @@ select:focus {
 
   function renderInterfaces(list) {
     state.interfaces = Array.isArray(list) ? list : [];
+    state.interfacesLoaded = true;
     assignWanSlots(state.interfaces);
     pushWanHistorySample(state.interfaces);
     syncActiveInterfaceViews();
+    updateAllDownBanner();
+    if ($("onboarding-modal") && !$("onboarding-modal").classList.contains("hidden") && state.onboardingStep === 2) {
+      renderOnboardingWans();
+    }
   }
 
   async function handleToggleIface(name, btn) {
@@ -3800,7 +4216,7 @@ select:focus {
       }
       toast("Interface " + name + " " + action + "d", "success");
     } catch (err) {
-      toast("Failed to " + action + " " + name + ": " + err.message, "error");
+      toast("Failed to " + action + " " + name + ": " + humanizeError(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -3842,7 +4258,7 @@ select:focus {
       }
       toast("Saved policy for " + name, "success");
     } catch (err) {
-      toast("Policy error on " + name + ": " + err.message, "error");
+      toast("Policy error on " + name + ": " + humanizeError(err), "error");
     } finally {
       ref.btnSave.disabled = false;
     }
@@ -4081,7 +4497,9 @@ select:focus {
         var tdName = document.createElement("td");
         tdName.appendChild(makeEl("div", "torrent-name", t.name || tid));
         var subRow = makeEl("div", "torrent-sub");
-        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
+)JUMPUP_HTML",
+    // Chunk 11 (13494 bytes)
+    R"JUMPUP_HTML(        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
         if (t.hash_fail_count) {
           subRow.appendChild(makeEl("span", "pill pill-err", "hash fails: " + t.hash_fail_count));
         }
@@ -4124,9 +4542,7 @@ select:focus {
             if (cnt <= 0) continue;
             var col = wanColor(wk, j);
             var seg = document.createElement("div");
-)JUMPUP_HTML",
-    // Chunk 10 (13469 bytes)
-    R"JUMPUP_HTML(            seg.style.width = ((cnt / totalWanPeers) * 100).toFixed(1) + "%";
+            seg.style.width = ((cnt / totalWanPeers) * 100).toFixed(1) + "%";
             seg.style.background = col;
             stack.appendChild(seg);
             var chip = makeEl("span", "wan-chip");
@@ -4184,7 +4600,7 @@ select:focus {
       refreshTorrents();
       if (state.inspectorId === id) refreshInspector();
     } catch (err) {
-      toast("Action " + action + " failed: " + err.message, "error");
+      toast("Action " + action + " failed: " + humanizeError(err), "error");
     }
   }
 
@@ -4205,7 +4621,7 @@ select:focus {
       toast("Bulk " + action + ": " + ((res && res.affected) || 0) + " updated", "success");
       refreshTorrents();
     } catch (err) {
-      toast("Bulk " + action + " failed: " + err.message, "error");
+      toast("Bulk " + action + " failed: " + humanizeError(err), "error");
     }
   }
 
@@ -4245,7 +4661,7 @@ select:focus {
       toast("Removed " + ids.length + " item(s)" + (delFiles ? " (files deleted)" : ""), "success");
       refreshTorrents();
     } catch (err) {
-      toast("Remove failed: " + err.message, "error");
+      toast("Remove failed: " + humanizeError(err), "error");
     }
   }
 
@@ -4428,7 +4844,9 @@ select:focus {
       ulPts = [xLeft.toFixed(1) + "," + yUl0.toFixed(1), xRight.toFixed(1) + "," + yUl0.toFixed(1)];
     }
     dlLine.setAttribute("points", dlPts.join(" "));
-    ulLine.setAttribute("points", ulPts.join(" "));
+)JUMPUP_HTML",
+    // Chunk 12 (13485 bytes)
+    R"JUMPUP_HTML(    ulLine.setAttribute("points", ulPts.join(" "));
     dlArea.setAttribute("points", firstX.toFixed(1) + "," + yBot + " " + dlPts.join(" ") + " " + (x0 + w).toFixed(1) + "," + yBot);
   }
 
@@ -4479,9 +4897,7 @@ select:focus {
         tr.appendChild(makeEl("td", "mono", String(t.tier || 0)));
         tr.appendChild(makeEl("td", "", t.status || ""));
         tr.appendChild(makeEl("td", "mono", String(t.peers || 0)));
-)JUMPUP_HTML",
-    // Chunk 11 (13470 bytes)
-    R"JUMPUP_HTML(        tr.appendChild(makeEl("td", "mono", fmtEta(t.next_announce_sec)));
+        tr.appendChild(makeEl("td", "mono", fmtEta(t.next_announce_sec)));
         tr.appendChild(makeEl("td", "", t.message || ""));
         trTb.appendChild(tr);
       }
@@ -4602,7 +5018,7 @@ select:focus {
       await apiJson("/api/v1/torrents/" + encodeURIComponent(tid) + "/files", "POST", { index: fileIndex, priority: priority });
       toast("Updated file #" + fileIndex + " priority", "success");
     } catch (err) {
-      toast("File priority update failed: " + err.message, "error");
+      toast("File priority update failed: " + humanizeError(err), "error");
     }
   }
 
@@ -4681,7 +5097,7 @@ select:focus {
       toast("Added: " + ((res && (res.name || res.infohash)) || "OK"), "success");
       refreshTorrents();
     } catch (err) {
-      toast("Add failed: " + err.message, "error");
+      toast("Add failed: " + humanizeError(err), "error");
     } finally {
       state.addingTorrent = false;
       if (btn) btn.disabled = false;
@@ -4695,12 +5111,18 @@ select:focus {
     var maxConnItem = Number($(prefix + "-max-conn-item").value);
     var listenPort = Number($(prefix + "-listen-port").value);
     var saveDir = $(prefix + "-save-dir").value.trim();
+    var diskWarnEl = $(prefix + "-disk-warn-mib");
+    var diskWarnMib = diskWarnEl ? Number(diskWarnEl.value) : 1024;
     if (!isFinite(dlKib) || dlKib < 0 || !isFinite(ulKib) || ulKib < 0) {
       toast("Rate limits must be >= 0", "error");
       return;
     }
     if (!isFinite(maxConn) || maxConn < 0 || !isFinite(maxConnItem) || maxConnItem < 0) {
       toast("Connection limits must be >= 0", "error");
+      return;
+    }
+    if (!isFinite(diskWarnMib) || diskWarnMib < 0) {
+      toast("Disk warning threshold must be >= 0", "error");
       return;
     }
     try {
@@ -4714,8 +5136,14 @@ select:focus {
         enable_utp: Boolean($(prefix + "-enable-utp").checked),
         enable_dht: Boolean($(prefix + "-enable-dht").checked),
         enable_pex: Boolean($(prefix + "-enable-pex").checked),
-        enable_lsd: Boolean($(prefix + "-enable-lsd").checked)
+        enable_lsd: Boolean($(prefix + "-enable-lsd").checked),
+        disk_warn_free_bytes: Math.floor(diskWarnMib) * 1048576
       };
+      if ($(prefix + "-enable-upnp")) payload.enable_upnp = Boolean($(prefix + "-enable-upnp").checked);
+      if ($(prefix + "-enable-natpmp")) payload.enable_natpmp = Boolean($(prefix + "-enable-natpmp").checked);
+      if ($(prefix + "-enable-notifications")) payload.enable_notifications = Boolean($(prefix + "-enable-notifications").checked);
+      if ($(prefix + "-pause-on-disk-full")) payload.pause_on_disk_full = Boolean($(prefix + "-pause-on-disk-full").checked);
+      if ($(prefix + "-enable-tray")) payload.enable_tray = Boolean($(prefix + "-enable-tray").checked);
       if (saveDir) payload.save_dir = saveDir;
       var updated = await apiJson("/api/v1/settings", "POST", payload);
       if (prefix === "mod") state.modSettingsDirty = false;
@@ -4724,11 +5152,400 @@ select:focus {
       if (closeModalOnSuccess) closeSettingsModal();
       toast("Settings saved", "success");
     } catch (err) {
-      toast("Settings save failed: " + err.message, "error");
+      toast("Settings save failed: " + humanizeError(err), "error");
     }
   }
 
-  function renderMptcp(m) {
+  // ============================================================================
+  // Auth Modal, First-Run Onboarding Wizard & Graceful Quit
+  // ============================================================================
+
+  function updateAuthControls() {
+    var logoutBtn = $("btn-auth-logout");
+    if (logoutBtn) {
+      logoutBtn.classList.toggle("hidden", !(state.authRequired && state.authenticated));
+    }
+  }
+
+  function showAuthModal(errMsg) {
+    var modal = $("auth-login-modal");
+    if (!modal) return;
+    var userInp = $("auth-username-input");
+    if (userInp && !userInp.value) userInp.value = state.authUsername || "jumpup";
+    var errEl = $("auth-login-error");
+    if (errEl) {
+      if (errMsg) {
+        errEl.textContent = errMsg;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+)JUMPUP_HTML",
+    // Chunk 13 (13474 bytes)
+    R"JUMPUP_HTML(        errEl.classList.add("hidden");
+      }
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function hideAuthModal() {
+    var modal = $("auth-login-modal");
+    if (modal) modal.classList.add("hidden");
+    var errEl = $("auth-login-error");
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+    if ($("auth-token-input")) $("auth-token-input").value = "";
+    if ($("auth-password-input")) $("auth-password-input").value = "";
+  }
+
+  function pauseLiveTelemetry() {
+    if (state.wsTimer) {
+      clearTimeout(state.wsTimer);
+      state.wsTimer = null;
+    }
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (state.ws) {
+      var oldWs = state.ws;
+      state.ws = null;
+      try {
+        oldWs.close();
+      } catch (_e) {}
+    }
+  }
+
+  function startLiveTelemetry() {
+    if (state.daemonStopped) return;
+    if (state.authRequired && !state.authenticated) return;
+    fetchAllCore();
+    connectWs();
+  }
+
+  function handleAuthRequired(errMsg) {
+    state.authenticated = false;
+    state.authRequired = true;
+    pauseLiveTelemetry();
+    updateAuthControls();
+    showAuthModal(errMsg || "");
+  }
+
+  async function checkAuthAndStart() {
+    try {
+      var res = await apiJson("/api/v1/auth/status", "GET", undefined, { skipAuthRedirect: true });
+      if (res && typeof res === "object") {
+        state.csrfToken = res.csrf_token || "";
+        state.authRequired = Boolean(res.auth_required);
+        state.authenticated = res.authenticated !== undefined ? Boolean(res.authenticated) : !state.authRequired;
+        state.authUsername = res.username || "jumpup";
+        state.hasPassword = Boolean(res.has_password);
+        state.hasToken = Boolean(res.has_token);
+        updateAuthControls();
+        if (state.authRequired && !state.authenticated) {
+          pauseLiveTelemetry();
+          showAuthModal("");
+          return;
+        }
+      }
+      hideAuthModal();
+      startLiveTelemetry();
+    } catch (_err) {
+      startLiveTelemetry();
+    }
+  }
+
+  async function submitAuthLogin(ev) {
+    if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    var tokenEl = $("auth-token-input");
+    var userEl = $("auth-username-input");
+    var passEl = $("auth-password-input");
+    var errEl = $("auth-login-error");
+    var btn = $("btn-auth-login");
+    var token = tokenEl ? tokenEl.value.trim() : "";
+    var username = userEl ? userEl.value.trim() : "";
+    var password = passEl ? passEl.value : "";
+    if (!token && (!username || !password)) {
+      if (errEl) {
+        errEl.textContent = "Enter an API token or both username and password.";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    var payload = token ? { token: token } : { username: username, password: password };
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/auth/login", "POST", payload, { skipAuthRedirect: true });
+      if (res && res.csrf_token) state.csrfToken = res.csrf_token;
+      state.authenticated = true;
+      hideAuthModal();
+      updateAuthControls();
+      toast("Signed in", "success");
+      startLiveTelemetry();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = humanizeError(err);
+        errEl.classList.remove("hidden");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function performLogout() {
+    try {
+      await apiJson("/api/v1/auth/logout", "POST", {});
+    } catch (_e) {}
+    state.authenticated = false;
+    pauseLiveTelemetry();
+    updateAuthControls();
+    await checkAuthAndStart();
+  }
+
+  function setOnboardingStep(step) {
+    var s = Math.max(1, Math.min(3, Number(step) || 1));
+    state.onboardingStep = s;
+    for (var i = 1; i <= 3; i++) {
+      var pane = $("onb-step-" + i);
+      var ind = $("onb-step-ind-" + i);
+      if (pane) pane.classList.toggle("hidden", i !== s);
+      if (ind) {
+        if (i === s) ind.className = "pill pill-info";
+        else if (i < s) ind.className = "pill pill-live";
+        else ind.className = "pill";
+      }
+    }
+    if ($("btn-onboarding-prev")) $("btn-onboarding-prev").classList.toggle("hidden", s === 1);
+    if ($("btn-onboarding-next")) $("btn-onboarding-next").classList.toggle("hidden", s === 3);
+    if ($("btn-onboarding-finish")) $("btn-onboarding-finish").classList.toggle("hidden", s !== 3);
+    if (s === 2) renderOnboardingWans();
+    if (s === 3) renderOnboardingSummary();
+  }
+
+  function openOnboardingModal() {
+    var modal = $("onboarding-modal");
+    if (!modal) return;
+    var g = state.general || {};
+    if ($("onb-save-dir")) $("onb-save-dir").value = g.save_dir || "";
+    if ($("onb-enable-upnp")) $("onb-enable-upnp").checked = Boolean(g.enable_upnp);
+    if ($("onb-enable-natpmp")) $("onb-enable-natpmp").checked = Boolean(g.enable_natpmp);
+    if ($("onb-enable-notifications")) $("onb-enable-notifications").checked = g.enable_notifications !== false;
+    setOnboardingStep(1);
+    modal.classList.remove("hidden");
+  }
+
+  function closeOnboardingModal() {
+    var modal = $("onboarding-modal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function renderOnboardingWans() {
+    var listEl = $("onb-wan-list");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    var ifaces = state.interfaces || [];
+    if (!ifaces.length) {
+      listEl.appendChild(makeEl("div", "empty-cell", "No WAN interfaces detected yet. Downloads stay paused until an interface is available."));
+      return;
+    }
+    for (var i = 0; i < ifaces.length; i++) {
+      (function(iface) {
+        var name = iface.ifname || iface.name || "unknown";
+        var wanSt = String(iface.state || "DOWN").toUpperCase();
+        var isDisabled = iface.enabled === false || wanSt === "DISABLED_BY_USER";
+        var isMetered = Boolean(iface.metered || iface.is_metered);
+        var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
+        var capMb = Math.round(limitBytes / 1048576);
+
+        var card = makeEl("div", "onb-wan-item");
+        card.setAttribute("data-onb-iface", name);
+
+        var top = makeEl("div", "onb-wan-top");
+        var left = makeEl("div", "wan-node-id");
+        left.appendChild(makeEl("strong", "mono", name));
+        left.appendChild(makeEl("span", "muted-text", iface.type || "Unknown"));
+        left.appendChild(makeEl("span", statePillClass(wanSt), wanSt));
+        top.appendChild(left);
+
+        var btnEn = makeEl("button", isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger", isDisabled ? "Enable" : "Disable");
+        btnEn.type = "button";
+        btnEn.setAttribute("data-onb-toggle", name);
+        btnEn.addEventListener("click", async function() {
+          var action = isDisabled ? "enable" : "disable";
+          btnEn.disabled = true;
+          try {
+            var upd = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/" + action, "POST", {});
+            if (upd) {
+              for (var k = 0; k < state.interfaces.length; k++) {
+                if ((state.interfaces[k].ifname || state.interfaces[k].name) === name) {
+                  state.interfaces[k] = upd;
+                  break;
+                }
+              }
+              renderInterfaces(state.interfaces);
+            }
+            renderOnboardingWans();
+          } catch (err) {
+            toast("Failed to " + action + " " + name + ": " + humanizeError(err), "error");
+          } finally {
+            btnEn.disabled = false;
+          }
+        });
+        top.appendChild(btnEn);
+        card.appendChild(top);
+
+        var ctrls = makeEl("div", "onb-wan-controls");
+        var metLbl = makeEl("label", "field-row");
+        var metChk = document.createElement("input");
+        metChk.type = "checkbox";
+        metChk.checked = isMetered;
+        metLbl.appendChild(metChk);
+        metLbl.appendChild(document.createTextNode("Metered / Cellular"));
+        ctrls.appendChild(metLbl);
+
+        var capWrap = makeEl("div", "onb-cap-wrap");
+        capWrap.appendChild(makeEl("span", "", "Cap (MiB, 0=none):"));
+        var capInp = document.createElement("input");
+        capInp.type = "number";
+        capInp.min = "0";
+        capInp.value = String(capMb);
+        capWrap.appendChild(capInp);
+        var btnSaveMeter = makeEl("button", "btn btn-sm", "Apply");
+        btnSaveMeter.type = "button";
+        capWrap.appendChild(btnSaveMeter);
+        ctrls.appendChild(capWrap);
+
+        var applyMetered = async function() {
+          btnSaveMeter.disabled = true;
+          try {
+            var mb = Math.max(0, Math.floor(Number(capInp.value) || 0));
+            var upd = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/config", "POST", {
+              is_metered: Boolean(metChk.checked),
+              metered_limit_bytes: mb * 1048576
+            });
+            if (upd) {
+              for (var k = 0; k < state.interfaces.length; k++) {
+                if ((state.interfaces[k].ifname || state.interfaces[k].name) === name) {
+                  state.interfaces[k] = upd;
+                  break;
+                }
+              }
+              renderInterfaces(state.interfaces);
+            }
+            toast("Updated " + name + " metered policy", "success");
+          } catch (err) {
+            toast("Failed updating " + name + ": " + humanizeError(err), "error");
+          } finally {
+            btnSaveMeter.disabled = false;
+          }
+        };
+        metChk.addEventListener("change", applyMetered);
+        btnSaveMeter.addEventListener("click", applyMetered);
+
+        card.appendChild(ctrls);
+        listEl.appendChild(card);
+      })(ifaces[i]);
+    }
+  }
+
+  function renderOnboardingSummary() {
+    var box = $("onb-summary");
+    if (!box) return;
+    box.innerHTML = "";
+    var saveDir = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
+    var upnp = Boolean($("onb-enable-upnp") && $("onb-enable-upnp").checked);
+    var natpmp = Boolean($("onb-enable-natpmp") && $("onb-enable-natpmp").checked);
+    var notif = Boolean($("onb-enable-notifications") && $("onb-enable-notifications").checked);
+    var enabledWans = [];
+    var meteredWans = [];
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var inf = state.interfaces[i];
+      var name = inf.ifname || inf.name || "";
+      if (!name) continue;
+      if (inf.enabled !== false) enabledWans.push(name);
+      if (inf.metered || inf.is_metered) meteredWans.push(name);
+    }
+    var addRow = function(lbl, val) {
+      var r = makeEl("div", "onb-summary-row");
+      r.appendChild(makeEl("span", "muted-text", lbl));
+      r.appendChild(makeEl("strong", "mono", val));
+      box.appendChild(r);
+    };
+    addRow("Save Directory", saveDir || "(default)");
+    addRow("UPnP / NAT-PMP", (upnp ? "UPnP On" : "UPnP Off") + " · " + (natpmp ? "NAT-PMP On" : "NAT-PMP Off"));
+    addRow("Desktop Notifications", notif ? "Enabled" : "Disabled");
+    addRow("Enabled WANs", enabledWans.length ? enabledWans.join(", ") : "None");
+    addRow("Metered WANs", meteredWans.length ? meteredWans.join(", ") : "None");
+  }
+
+  async function submitOnboardingComplete(skipped) {
+    var saveDir = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
+    if (!skipped && !saveDir) {
+      toast("Enter a download save directory", "warn");
+      setOnboardingStep(1);
+      return;
+    }
+    var payload = skipped
+      ? { skipped: true }
+      : {
+          skipped: false,
+          save_dir: saveDir,
+          enable_upnp: Boolean($("onb-enable-upnp") && $("onb-enable-upnp").checked),
+          enable_natpmp: Boolean($("onb-enable-natpmp") && $("onb-enable-natpmp").checked),
+          enable_notifications: Boolean($("onb-enable-notifications") && $("onb-enable-notifications").checked)
+        };
+    var btn = skipped ? $("btn-onboarding-skip") : $("btn-onboarding-finish");
+    if (btn) btn.disabled = true;
+    try {
+      await apiJson("/api/v1/onboarding/complete", "POST", payload);
+      state.onboardingAutoShown = true;
+      closeOnboardingModal();
+      toast(skipped ? "Setup skipped" : "Setup completed", "success");
+      fetchAllCore();
+    } catch (err) {
+      toast("Setup failed: " + humanizeError(err), "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openQuitModal() {
+    if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.remove("hidden");
+  }
+
+  function closeQuitModal() {
+    if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.add("hidden");
+  }
+
+  async function confirmQuitDaemon() {
+    var btn = $("btn-confirm-quit");
+    if (btn) btn.disabled = true;
+    state.daemonStopped = true;
+    pauseLiveTelemetry();
+    try {
+      await apiJson("/api/v1/system/shutdown", "POST", {});
+    } catch (_err) {
+      // Daemon may close connection right after accepting shutdown
+    } finally {
+      if (btn) btn.disabled = false;
+      closeQuitModal();
+    }
+    var badge = $("ws-badge");
+    var txt = $("ws-status-text");
+    if (badge) badge.className = "pill";
+    if (txt) txt.textContent = "STOPPED";
+    var offMsg = $("offline-msg");
+    if (offMsg) offMsg.textContent = "JumpUp daemon stopped safely.";
+    var retryBtn = $("btn-offline-retry");
+    if (retryBtn) retryBtn.classList.add("hidden");
+    var offBanner = $("offline-banner");
+    if (offBanner) offBanner.classList.remove("hidden");
+  }
+
+)JUMPUP_HTML",
+    // Chunk 14 (13460 bytes)
+    R"JUMPUP_HTML(  function renderMptcp(m) {
     if (!m) return;
     state.mptcp = m;
     var pill = $("mptcp-status-pill");
@@ -4824,9 +5641,7 @@ select:focus {
         c.appendChild(makeEl("div", "hud-meta", sub));
         sum.appendChild(c);
       };
-)JUMPUP_HTML",
-    // Chunk 12 (13483 bytes)
-    R"JUMPUP_HTML(      addCell("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
+      addCell("Engine / libtorrent", d.libtorrent_version || "disabled", "Timestamp: " + (d.timestamp || "--"));
       addCell("Anti-Leak Firewall", fw.enforced ? "ENFORCED" : (fw.active ? "ACTIVE" : "INACTIVE"), (fw.backend_name || "none") + (fw.detail ? (" - " + fw.detail) : ""));
       addCell("Active Sockets", String((d.sockets || []).length), "Tracked peer/session sockets");
       addCell("Quarantined IPs", String((d.quarantined_ips || []).length), "Peer strikes: " + String((d.peer_strikes || []).length));
@@ -4932,11 +5747,12 @@ select:focus {
       var d = await apiJson("/api/v1/diagnostics", "GET");
       renderDiagnostics(d);
     } catch (err) {
-      toast("Diagnostics fetch failed: " + err.message, "error");
+      toast("Diagnostics fetch failed: " + humanizeError(err), "error");
     }
   }
 
   async function fetchAllCore() {
+    if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     var tasks = await Promise.allSettled([
       apiJson("/api/v1/status", "GET"),
       apiJson("/api/v1/interfaces", "GET"),
@@ -4945,6 +5761,7 @@ select:focus {
       apiJson("/api/v1/mptcp", "GET"),
       apiJson("/api/v1/settings", "GET")
     ]);
+    if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     var anyOk = false;
     if (tasks[0].status === "fulfilled" && tasks[0].value) { anyOk = true; renderStatus(tasks[0].value); }
     if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
@@ -4954,6 +5771,10 @@ select:focus {
     if (tasks[5].status === "fulfilled" && tasks[5].value) { anyOk = true; renderGeneralSettings(tasks[5].value); }
 
     if (!anyOk && !state.hadLiveSuccess) {
+      var offMsg = $("offline-msg");
+      if (offMsg) offMsg.textContent = "Unable to reach JumpUp daemon telemetry API.";
+      var retryBtn = $("btn-offline-retry");
+      if (retryBtn) retryBtn.classList.remove("hidden");
       var offBanner = $("offline-banner");
       if (offBanner) offBanner.classList.remove("hidden");
     }
@@ -4973,6 +5794,7 @@ select:focus {
   }
 
   function connectWs() {
+    if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     if (state.ws || typeof WebSocket === "undefined") return;
     if (typeof location !== "undefined" && (location.protocol === "file:" || !location.host)) return;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -4999,6 +5821,7 @@ select:focus {
     };
     ws.onclose = function() {
       if (state.ws === ws) state.ws = null;
+      if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
       if (badge) badge.className = "pill pill-warn";
       if (txt) txt.textContent = "RECONNECTING";
       if (!state.pollTimer) state.pollTimer = setInterval(fetchAllCore, 2500);
@@ -5042,7 +5865,9 @@ select:focus {
     $("tab-btn-torrents").addEventListener("click", function() { switchTab("torrents"); });
     $("tab-btn-wans").addEventListener("click", function() { switchTab("wans"); });
     $("tab-btn-settings").addEventListener("click", function() { switchTab("settings"); });
-    $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
+)JUMPUP_HTML",
+    // Chunk 15 (10757 bytes)
+    R"JUMPUP_HTML(    $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
     $("tab-btn-diag").addEventListener("click", function() { switchTab("diagnostics"); });
 
     var toggleInactiveBtn = $("btn-toggle-inactive-wans");
@@ -5134,9 +5959,7 @@ select:focus {
       for (var i = 0; i < view.length; i++) {
         var tid = view[i].id || view[i].infohash || "";
         if (!tid) continue;
-)JUMPUP_HTML",
-    // Chunk 13 (4249 bytes)
-    R"JUMPUP_HTML(        if (chk) state.selectedIds[tid] = true;
+        if (chk) state.selectedIds[tid] = true;
         else delete state.selectedIds[tid];
       }
       updateSelectionSummary();
@@ -5207,11 +6030,63 @@ select:focus {
         renderMptcp(res);
         toast("MPTCP settings saved", "success");
       } catch (err) {
-        toast("MPTCP save failed: " + err.message, "error");
+        toast("MPTCP save failed: " + humanizeError(err), "error");
       } finally {
         btn.disabled = false;
       }
     });
+
+    if ($("btn-disk-banner-settings")) {
+      $("btn-disk-banner-settings").addEventListener("click", function() {
+        switchTab("settings");
+      });
+    }
+    if ($("btn-run-setup-wizard")) {
+      $("btn-run-setup-wizard").addEventListener("click", openOnboardingModal);
+    }
+    if ($("btn-onboarding-prev")) {
+      $("btn-onboarding-prev").addEventListener("click", function() {
+        setOnboardingStep(state.onboardingStep - 1);
+      });
+    }
+    if ($("btn-onboarding-next")) {
+      $("btn-onboarding-next").addEventListener("click", function() {
+        if (state.onboardingStep === 1) {
+          var sd = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
+          if (!sd) {
+            toast("Enter a download save directory", "warn");
+            return;
+          }
+        }
+        setOnboardingStep(state.onboardingStep + 1);
+      });
+    }
+    if ($("btn-onboarding-finish")) {
+      $("btn-onboarding-finish").addEventListener("click", function() { submitOnboardingComplete(false); });
+    }
+    if ($("btn-onboarding-skip")) {
+      $("btn-onboarding-skip").addEventListener("click", function() { submitOnboardingComplete(true); });
+    }
+
+    if ($("auth-login-form")) {
+      $("auth-login-form").addEventListener("submit", submitAuthLogin);
+    }
+    if ($("btn-auth-logout")) {
+      $("btn-auth-logout").addEventListener("click", performLogout);
+    }
+
+    if ($("btn-quit-daemon")) {
+      $("btn-quit-daemon").addEventListener("click", openQuitModal);
+    }
+    if ($("btn-close-quit-modal")) {
+      $("btn-close-quit-modal").addEventListener("click", closeQuitModal);
+    }
+    if ($("btn-cancel-quit")) {
+      $("btn-cancel-quit").addEventListener("click", closeQuitModal);
+    }
+    if ($("btn-confirm-quit")) {
+      $("btn-confirm-quit").addEventListener("click", confirmQuitDaemon);
+    }
 
     $("alert-sev-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
     $("alert-iface-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
@@ -5220,7 +6095,8 @@ select:focus {
 
     document.addEventListener("keydown", function(ev) {
       if (ev.key === "Escape") {
-        if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
+        if ($("confirm-quit-modal") && !$("confirm-quit-modal").classList.contains("hidden")) closeQuitModal();
+        else if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
         else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
         else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();
         else if (state.inspectorId) closeInspector();
@@ -5239,8 +6115,7 @@ select:focus {
   function boot() {
     initTheme();
     bindEvents();
-    fetchAllCore();
-    connectWs();
+    checkAuthAndStart();
   }
 
   if (document.readyState === "loading") {

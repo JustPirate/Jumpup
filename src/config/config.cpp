@@ -1,5 +1,6 @@
 #include "jumpup/config/config.hpp"
 
+#include "jumpup/common/crypto.hpp"
 #include "jumpup/platform/types.hpp"
 
 #include <toml++/toml.hpp>
@@ -457,6 +458,113 @@ bool is_valid_host_port(std::string_view spec) noexcept {
     return port >= 1u && port <= 65535u;
 }
 
+bool is_valid_port_sv(std::string_view port_sv) noexcept {
+    if (port_sv.empty()) {
+        return false;
+    }
+    if (port_sv.size() > 1u && port_sv.front() == '0') {
+        return false;
+    }
+    for (const char ch : port_sv) {
+        if (!is_ascii_digit(ch)) {
+            return false;
+        }
+    }
+    uint32_t port = 0;
+    const char* begin = port_sv.data();
+    const char* end = port_sv.data() + port_sv.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, port, 10);
+    if (ec != std::errc{} || ptr != end) {
+        return false;
+    }
+    return port >= 1u && port <= 65535u;
+}
+
+bool is_valid_origin(std::string_view origin) noexcept {
+    if (origin.empty()) {
+        return false;
+    }
+    for (const char raw_ch : origin) {
+        const unsigned char ch = static_cast<unsigned char>(raw_ch);
+        if (ch < 0x20u || ch >= 0x7Fu || std::isspace(ch) != 0) {
+            return false;
+        }
+    }
+    std::string_view authority;
+    if (origin.rfind("http://", 0) == 0) {
+        authority = origin.substr(7u);
+    } else if (origin.rfind("https://", 0) == 0) {
+        authority = origin.substr(8u);
+    } else {
+        return false;
+    }
+    if (authority.empty()) {
+        return false;
+    }
+    for (const char ch : authority) {
+        if (ch == '/' || ch == '?' || ch == '#' || ch == '@' || ch == '\\') {
+            return false;
+        }
+    }
+    if (authority.front() == '[') {
+        const auto close = authority.find(']');
+        if (close == std::string_view::npos || close <= 1u) {
+            return false;
+        }
+        if (!is_valid_ipv6_literal(authority.substr(1u, close - 1u))) {
+            return false;
+        }
+        if (close + 1u == authority.size()) {
+            return true;
+        }
+        if (authority[close + 1u] != ':') {
+            return false;
+        }
+        return is_valid_port_sv(authority.substr(close + 2u));
+    }
+    if (authority.find('[') != std::string_view::npos ||
+        authority.find(']') != std::string_view::npos) {
+        return false;
+    }
+    const auto colon = authority.find(':');
+    if (colon == std::string_view::npos) {
+        return is_valid_ipv4_literal(authority) ||
+               is_valid_rfc1123_hostname(authority);
+    }
+    if (colon == 0u || authority.find(':', colon + 1u) != std::string_view::npos) {
+        return false;
+    }
+    const std::string_view host_sv = authority.substr(0u, colon);
+    if (!is_valid_ipv4_literal(host_sv) &&
+        !is_valid_rfc1123_hostname(host_sv)) {
+        return false;
+    }
+    return is_valid_port_sv(authority.substr(colon + 1u));
+}
+
+bool has_whitespace_or_control(std::string_view sv) noexcept {
+    for (const char raw_ch : sv) {
+        const unsigned char ch = static_cast<unsigned char>(raw_ch);
+        if (ch < 0x20u || ch == 0x7Fu || std::isspace(ch) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool equals_ascii_ci(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::optional<std::string> get_env_nonempty(const char* name) {
     const char* val = std::getenv(name);
     if (val == nullptr || val[0] == '\0') {
@@ -649,6 +757,30 @@ common::Result<void> parse_general_section(
             const auto r = read_bool(v, "general.enable_lsd");
             if (!r) return common::Result<void>::err(r.error());
             out.enable_lsd = r.value();
+        } else if (key == "enable_upnp") {
+            const auto r = read_bool(v, "general.enable_upnp");
+            if (!r) return common::Result<void>::err(r.error());
+            out.enable_upnp = r.value();
+        } else if (key == "enable_natpmp") {
+            const auto r = read_bool(v, "general.enable_natpmp");
+            if (!r) return common::Result<void>::err(r.error());
+            out.enable_natpmp = r.value();
+        } else if (key == "onboarding_completed") {
+            const auto r = read_bool(v, "general.onboarding_completed");
+            if (!r) return common::Result<void>::err(r.error());
+            out.onboarding_completed = r.value();
+        } else if (key == "enable_notifications") {
+            const auto r = read_bool(v, "general.enable_notifications");
+            if (!r) return common::Result<void>::err(r.error());
+            out.enable_notifications = r.value();
+        } else if (key == "disk_warn_free_bytes") {
+            const auto r = read_u64(v, "general.disk_warn_free_bytes");
+            if (!r) return common::Result<void>::err(r.error());
+            out.disk_warn_free_bytes = r.value();
+        } else if (key == "pause_on_disk_full") {
+            const auto r = read_bool(v, "general.pause_on_disk_full");
+            if (!r) return common::Result<void>::err(r.error());
+            out.pause_on_disk_full = r.value();
         } else {
             add_warning(warnings,
                         "unknown key in [general]: " + std::string(key));
@@ -670,6 +802,44 @@ common::Result<void> parse_ui_section(const toml::table& tbl,
             const auto r = read_u16(v, "ui.port");
             if (!r) return common::Result<void>::err(r.error());
             out.port = r.value();
+        } else if (key == "auth_enabled") {
+            const auto r = read_bool(v, "ui.auth_enabled");
+            if (!r) return common::Result<void>::err(r.error());
+            out.auth_enabled = r.value();
+        } else if (key == "auth_token") {
+            const auto r = read_string(v, "ui.auth_token");
+            if (!r) return common::Result<void>::err(r.error());
+            out.auth_token = r.value();
+        } else if (key == "auth_username") {
+            const auto r = read_string(v, "ui.auth_username");
+            if (!r) return common::Result<void>::err(r.error());
+            out.auth_username = r.value();
+        } else if (key == "auth_password_hash") {
+            const auto r = read_string(v, "ui.auth_password_hash");
+            if (!r) return common::Result<void>::err(r.error());
+            out.auth_password_hash = r.value();
+        } else if (key == "enable_tray") {
+            const auto r = read_bool(v, "ui.enable_tray");
+            if (!r) return common::Result<void>::err(r.error());
+            out.enable_tray = r.value();
+        } else if (key == "allowed_origins") {
+            if (!v.is_array()) {
+                return common::Result<void>::err(
+                    EINVAL,
+                    "expected string array for 'ui.allowed_origins'");
+            }
+            const auto* arr = v.as_array();
+            std::vector<std::string> origins;
+            origins.reserve(arr->size());
+            for (const auto& elem : *arr) {
+                if (!elem.is_string()) {
+                    return common::Result<void>::err(
+                        EINVAL,
+                        "expected string element in 'ui.allowed_origins'");
+                }
+                origins.push_back(elem.as_string()->get());
+            }
+            out.allowed_origins = std::move(origins);
         } else {
             add_warning(warnings, "unknown key in [ui]: " + std::string(key));
         }
@@ -906,6 +1076,41 @@ common::Result<void> validate_mptcp_config(const MptcpConfig& mptcp) {
 }
 
 }  // namespace
+
+bool is_loopback_bind(std::string_view bind_addr) noexcept {
+    std::size_t start = 0;
+    while (start < bind_addr.size() &&
+           std::isspace(static_cast<unsigned char>(bind_addr[start])) != 0) {
+        ++start;
+    }
+    std::size_t end = bind_addr.size();
+    while (end > start &&
+           std::isspace(static_cast<unsigned char>(bind_addr[end - 1])) != 0) {
+        --end;
+    }
+    std::string_view s = bind_addr.substr(start, end - start);
+    if (s.empty()) {
+        return false;
+    }
+    if (s.front() == '[' || s.back() == ']') {
+        if (s.size() < 2u || s.front() != '[' || s.back() != ']') {
+            return false;
+        }
+        s = s.substr(1u, s.size() - 2u);
+    }
+    if (equals_ascii_ci(s, "localhost") || s == "::1") {
+        return true;
+    }
+    if (is_valid_ipv4_literal(s) && s.rfind("127.", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
+bool is_ui_auth_required(const UiConfig& ui) noexcept {
+    return ui.auth_enabled || !is_loopback_bind(ui.bind) ||
+           !ui.auth_token.empty() || !ui.auth_password_hash.empty();
+}
 
 std::filesystem::path resolve_default_download_dir() {
     DownloadPathEnv env{};
@@ -1410,6 +1615,42 @@ common::Result<void> validate_config(const JumpUpConfig& cfg) {
         return common::Result<void>::err(
             EINVAL, "ui.port must be in range [1, 65535]");
     }
+    if (!cfg.ui.auth_token.empty()) {
+        if (cfg.ui.auth_token.size() < 16u) {
+            return common::Result<void>::err(
+                EINVAL,
+                "ui.auth_token must be at least 16 characters when configured");
+        }
+        if (has_whitespace_or_control(cfg.ui.auth_token)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "ui.auth_token must not contain whitespace or control characters");
+        }
+    }
+    if (has_control_chars(cfg.ui.auth_username)) {
+        return common::Result<void>::err(
+            EINVAL, "ui.auth_username must not contain control characters");
+    }
+    if (!cfg.ui.auth_password_hash.empty()) {
+        if (cfg.ui.auth_username.empty() ||
+            is_whitespace_only(cfg.ui.auth_username)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "ui.auth_username must not be empty when ui.auth_password_hash is set");
+        }
+        if (!common::crypto::is_valid_password_hash(cfg.ui.auth_password_hash)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "ui.auth_password_hash must be a valid pbkdf2-sha256 hash with iterations >= 10000");
+        }
+    }
+    for (const auto& origin : cfg.ui.allowed_origins) {
+        if (!is_valid_origin(origin)) {
+            return common::Result<void>::err(
+                EINVAL,
+                "ui.allowed_origins entry is invalid: '" + origin + "'");
+        }
+    }
     if (cfg.health.probe_interval_ms == 0u) {
         return common::Result<void>::err(
             EINVAL, "health.probe_interval_ms must be > 0");
@@ -1636,11 +1877,34 @@ common::Result<std::string> serialize_toml(const JumpUpConfig& cfg) {
                    static_cast<int64_t>(cfg.general.max_connections_per_torrent));
     general.insert("enable_pex", cfg.general.enable_pex);
     general.insert("enable_lsd", cfg.general.enable_lsd);
+    general.insert("enable_upnp", cfg.general.enable_upnp);
+    general.insert("enable_natpmp", cfg.general.enable_natpmp);
+    general.insert("onboarding_completed", cfg.general.onboarding_completed);
+    general.insert("enable_notifications", cfg.general.enable_notifications);
+    if (cfg.general.disk_warn_free_bytes >
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return common::Result<std::string>::err(
+            ERANGE,
+            "disk_warn_free_bytes exceeds TOML signed 64-bit integer max");
+    }
+    general.insert("disk_warn_free_bytes",
+                   static_cast<int64_t>(cfg.general.disk_warn_free_bytes));
+    general.insert("pause_on_disk_full", cfg.general.pause_on_disk_full);
     root.insert("general", std::move(general));
 
     toml::table ui;
     ui.insert("bind", cfg.ui.bind);
     ui.insert("port", static_cast<int64_t>(cfg.ui.port));
+    ui.insert("auth_enabled", cfg.ui.auth_enabled);
+    ui.insert("auth_token", cfg.ui.auth_token);
+    ui.insert("auth_username", cfg.ui.auth_username);
+    ui.insert("auth_password_hash", cfg.ui.auth_password_hash);
+    ui.insert("enable_tray", cfg.ui.enable_tray);
+    toml::array origins;
+    for (const auto& origin : cfg.ui.allowed_origins) {
+        origins.push_back(origin);
+    }
+    ui.insert("allowed_origins", std::move(origins));
     root.insert("ui", std::move(ui));
 
     toml::table health;

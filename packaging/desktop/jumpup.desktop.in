@@ -4,10 +4,11 @@ Type=Application
 Name=JumpUp
 GenericName=Multi-WAN BitTorrent Client
 Comment=Aggregate bandwidth across multiple internet connections
-Exec=@CMAKE_INSTALL_FULL_BINDIR@/jumpup-launch
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/jumpup-launch %U
 Icon=jumpup
 Terminal=false
 Categories=Network;FileTransfer;P2P;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;
 StartupNotify=false
 Actions=OpenWebUI;
 

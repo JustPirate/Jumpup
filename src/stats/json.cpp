@@ -1222,6 +1222,12 @@ JsonValue to_json(const config::GeneralConfig& g) {
                     g.max_connections_per_torrent);
     general.emplace("enable_pex", g.enable_pex);
     general.emplace("enable_lsd", g.enable_lsd);
+    general.emplace("enable_upnp", g.enable_upnp);
+    general.emplace("enable_natpmp", g.enable_natpmp);
+    general.emplace("onboarding_completed", g.onboarding_completed);
+    general.emplace("enable_notifications", g.enable_notifications);
+    general.emplace("disk_warn_free_bytes", g.disk_warn_free_bytes);
+    general.emplace("pause_on_disk_full", g.pause_on_disk_full);
     return JsonValue(std::move(general));
 }
 
@@ -1231,6 +1237,13 @@ JsonValue to_json(const config::JumpUpConfig& c) {
     JsonObject ui;
     ui.emplace("bind", c.ui.bind);
     ui.emplace("port", c.ui.port);
+    ui.emplace("auth_enabled", c.ui.auth_enabled);
+    ui.emplace("auth_required", config::is_ui_auth_required(c.ui));
+    ui.emplace("auth_username", c.ui.auth_username);
+    ui.emplace("has_token", !c.ui.auth_token.empty());
+    ui.emplace("has_password", !c.ui.auth_password_hash.empty());
+    ui.emplace("enable_tray", c.ui.enable_tray);
+    ui.emplace("allowed_origins", to_string_array(c.ui.allowed_origins));
 
     JsonObject health;
     health.emplace("probe_targets", to_string_array(c.health.probe_targets));

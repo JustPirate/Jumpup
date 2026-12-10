@@ -50,7 +50,18 @@
     wsBackoff: 1000,
     wsTimer: null,
     pollTimer: null,
-    hadLiveSuccess: false
+    hadLiveSuccess: false,
+    csrfToken: "",
+    authRequired: false,
+    authenticated: true,
+    authUsername: "jumpup",
+    hasPassword: false,
+    hasToken: false,
+    uiSettings: null,
+    interfacesLoaded: false,
+    onboardingStep: 1,
+    onboardingAutoShown: false,
+    daemonStopped: false
   };
 
   function $(id) {
@@ -171,6 +182,37 @@
     return "pill";
   }
 
+  function humanizeError(payloadOrErr) {
+    if (!payloadOrErr) return "An unexpected error occurred.";
+    var obj = null;
+    if (typeof payloadOrErr === "string") {
+      var trimmed = payloadOrErr.trim();
+      if (trimmed.charAt(0) === "{") {
+        try {
+          obj = JSON.parse(trimmed);
+        } catch (_e) {
+          obj = null;
+        }
+      }
+      if (!obj) return trimmed || "An unexpected error occurred.";
+    } else if (payloadOrErr && payloadOrErr.payload && typeof payloadOrErr.payload === "object") {
+      obj = payloadOrErr.payload;
+    } else if (payloadOrErr instanceof Error) {
+      return payloadOrErr.message || "Request failed";
+    } else if (typeof payloadOrErr === "object") {
+      obj = payloadOrErr;
+    }
+    if (obj) {
+      var msg = obj.error || obj.message || obj.error_code || "Request failed";
+      var hint = obj.error_hint || obj.hint || "";
+      if (hint && String(msg).indexOf(hint) === -1) {
+        return String(msg) + " — " + String(hint);
+      }
+      return String(msg);
+    }
+    return String(payloadOrErr);
+  }
+
   function toast(msg, kind) {
     var box = $("toast-box");
     if (!box) return;
@@ -248,13 +290,20 @@
     if (tab === "settings") refreshSettings();
   }
 
-  async function apiJson(relPath, method, body) {
+  async function apiJson(relPath, method, body, opts) {
     var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
     var url = cleanPath;
-    var init = { method: method || "GET", headers: {} };
-    if (body !== undefined) {
+    var upperMethod = (method || "GET").toUpperCase();
+    var isMutating = upperMethod === "POST" || upperMethod === "PUT" || upperMethod === "PATCH" || upperMethod === "DELETE";
+    var init = { method: upperMethod, headers: {} };
+    if (isMutating) {
       init.headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
+      if (state.csrfToken) {
+        init.headers["X-CSRF-Token"] = state.csrfToken;
+      }
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
     }
     var resp = await fetch(url, init);
     var txt = await resp.text();
@@ -264,13 +313,28 @@
     } catch (_e) {
       data = null;
     }
-    if (!resp.ok) {
-      var errMsg = (data && data.error) ? data.error : ("HTTP " + resp.status);
-      throw new Error(errMsg);
+    if (resp.status === 401) {
+      var authMsg = humanizeError(data || { error: "Authentication required" });
+      if (!opts || !opts.skipAuthRedirect) {
+        handleAuthRequired(authMsg);
+      }
+      var authErr = new Error(authMsg);
+      authErr.status = 401;
+      authErr.payload = data;
+      throw authErr;
     }
-    state.hadLiveSuccess = true;
-    var offBanner = $("offline-banner");
-    if (offBanner) offBanner.classList.add("hidden");
+    if (!resp.ok) {
+      var errMsg = humanizeError(data || ("HTTP " + resp.status));
+      var err = new Error(errMsg);
+      err.status = resp.status;
+      err.payload = data;
+      throw err;
+    }
+    if (!state.daemonStopped) {
+      state.hadLiveSuccess = true;
+      var offBanner = $("offline-banner");
+      if (offBanner) offBanner.classList.add("hidden");
+    }
     return data;
   }
 
@@ -795,6 +859,9 @@
   function renderGeneralSettings(g) {
     if (!g) return;
     state.general = g;
+    if (g.ui && typeof g.ui === "object") {
+      state.uiSettings = g.ui;
+    }
     var dlBps = Number(g.max_download_rate_bps) || 0;
     var ulBps = Number(g.max_upload_rate_bps) || 0;
     var dlPill = $("btn-dl-cap-pill");
@@ -815,26 +882,95 @@
       var elMct = $(prefix + "-max-conn-item");
       var elLp = $(prefix + "-listen-port");
       var elSd = $(prefix + "-save-dir");
+      var elDw = $(prefix + "-disk-warn-mib");
       if (elDl && activeEl !== elDl) elDl.value = String(Math.round(dlBps / 1024));
       if (elUl && activeEl !== elUl) elUl.value = String(Math.round(ulBps / 1024));
       if (elMc && activeEl !== elMc) elMc.value = String(g.max_connections != null ? g.max_connections : 200);
       if (elMct && activeEl !== elMct) elMct.value = String(g.max_connections_per_torrent != null ? g.max_connections_per_torrent : 50);
       if (elLp && activeEl !== elLp) elLp.value = String(g.listen_port != null ? g.listen_port : 6881);
       if (elSd && activeEl !== elSd) elSd.value = g.save_dir || "";
+      if (elDw && activeEl !== elDw) {
+        var dwBytes = g.disk_warn_free_bytes != null ? Number(g.disk_warn_free_bytes) : 1073741824;
+        elDw.value = String(Math.round(dwBytes / 1048576));
+      }
       if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
       if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
       if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
       if ($(prefix + "-enable-pex")) $(prefix + "-enable-pex").checked = g.enable_pex !== false;
       if ($(prefix + "-enable-lsd")) $(prefix + "-enable-lsd").checked = Boolean(g.enable_lsd);
+      if ($(prefix + "-enable-upnp")) $(prefix + "-enable-upnp").checked = Boolean(g.enable_upnp);
+      if ($(prefix + "-enable-natpmp")) $(prefix + "-enable-natpmp").checked = Boolean(g.enable_natpmp);
+      if ($(prefix + "-enable-notifications")) $(prefix + "-enable-notifications").checked = g.enable_notifications !== false;
+      if ($(prefix + "-pause-on-disk-full")) $(prefix + "-pause-on-disk-full").checked = g.pause_on_disk_full !== false;
+      if ($(prefix + "-enable-tray")) {
+        var trayOn = state.uiSettings ? (state.uiSettings.enable_tray !== false) : (g.enable_tray !== false);
+        $(prefix + "-enable-tray").checked = trayOn;
+      }
     };
     if (!state.tabSettingsDirty) fillForm("tab");
     if (!state.modSettingsDirty) fillForm("mod");
   }
 
+  function updateAllDownBanner() {
+    var banner = $("all-down-banner");
+    var msgEl = $("all-down-msg");
+    if (!banner) return;
+    var st = state.status || {};
+    var ifaces = state.interfaces || [];
+    var usableWans = 0;
+    for (var i = 0; i < ifaces.length; i++) {
+      var inf = ifaces[i];
+      if (!inf) continue;
+      var wanSt = String(inf.state || "DOWN").toUpperCase();
+      if (inf.enabled !== false && wanSt !== "DISABLED_BY_USER" && wanSt !== "DOWN") {
+        usableWans++;
+      }
+    }
+    if (state.interfacesLoaded && ifaces.length === 0) {
+      if (msgEl) msgEl.textContent = "No WAN interfaces detected — downloads paused to prevent leaks";
+      banner.classList.remove("hidden");
+    } else if ((state.interfacesLoaded && usableWans === 0) || Boolean(st.all_wans_down_paused)) {
+      if (msgEl) msgEl.textContent = "All WAN interfaces are disabled or offline";
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function updateDiskBanner(disk) {
+    var banner = $("disk-banner");
+    var pill = $("disk-banner-pill");
+    var msg = $("disk-banner-msg");
+    if (!banner) return;
+    var dStatus = disk && disk.status ? String(disk.status).toLowerCase() : "ok";
+    if (dStatus === "low") {
+      banner.className = "banner banner-warn";
+      if (pill) {
+        pill.className = "pill pill-warn";
+        pill.textContent = "LOW DISK";
+      }
+      if (msg) {
+        msg.textContent = "Low disk space: " + fmtBytes(disk.available_bytes || 0) + " free" + (disk.path ? (" on " + disk.path) : "") + ".";
+      }
+    } else if (dStatus === "full") {
+      banner.className = "banner banner-danger";
+      if (pill) {
+        pill.className = "pill pill-err";
+        pill.textContent = "DISK FULL";
+      }
+      if (msg) {
+        msg.textContent = "Disk full (" + fmtBytes(disk.available_bytes || 0) + " free" + (disk.path ? (" on " + disk.path) : "") + ") — active downloads paused.";
+      }
+    } else {
+      banner.className = "banner banner-warn hidden";
+    }
+  }
+
   function renderStatus(st) {
     if (!st) return;
     state.status = st;
-    if ($("all-down-banner")) $("all-down-banner").classList.toggle("hidden", !st.all_wans_down_paused);
+    updateAllDownBanner();
+    updateDiskBanner(st.disk);
     if ($("kpi-dl-rate")) $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
     if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
     if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
@@ -843,6 +979,15 @@
     if ($("kpi-peers")) $("kpi-peers").textContent = String(st.active_peers || 0);
     if ($("kpi-verified")) $("kpi-verified").textContent = fmtBytes(st.verified_bytes || 0);
     if (st.general) renderGeneralSettings(st.general);
+
+    var uiInfo = st.ui || {};
+    var onbDone = uiInfo.onboarding_completed !== undefined
+      ? uiInfo.onboarding_completed
+      : (st.general ? st.general.onboarding_completed : true);
+    if (onbDone === false && !state.onboardingAutoShown && (!state.authRequired || state.authenticated)) {
+      state.onboardingAutoShown = true;
+      openOnboardingModal();
+    }
 
     var m = st.mptcp || state.mptcp;
     if (m) {
@@ -1498,9 +1643,14 @@
 
   function renderInterfaces(list) {
     state.interfaces = Array.isArray(list) ? list : [];
+    state.interfacesLoaded = true;
     assignWanSlots(state.interfaces);
     pushWanHistorySample(state.interfaces);
     syncActiveInterfaceViews();
+    updateAllDownBanner();
+    if ($("onboarding-modal") && !$("onboarding-modal").classList.contains("hidden") && state.onboardingStep === 2) {
+      renderOnboardingWans();
+    }
   }
 
   async function handleToggleIface(name, btn) {
@@ -1520,7 +1670,7 @@
       }
       toast("Interface " + name + " " + action + "d", "success");
     } catch (err) {
-      toast("Failed to " + action + " " + name + ": " + err.message, "error");
+      toast("Failed to " + action + " " + name + ": " + humanizeError(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -1562,7 +1712,7 @@
       }
       toast("Saved policy for " + name, "success");
     } catch (err) {
-      toast("Policy error on " + name + ": " + err.message, "error");
+      toast("Policy error on " + name + ": " + humanizeError(err), "error");
     } finally {
       ref.btnSave.disabled = false;
     }
@@ -1902,7 +2052,7 @@
       refreshTorrents();
       if (state.inspectorId === id) refreshInspector();
     } catch (err) {
-      toast("Action " + action + " failed: " + err.message, "error");
+      toast("Action " + action + " failed: " + humanizeError(err), "error");
     }
   }
 
@@ -1923,7 +2073,7 @@
       toast("Bulk " + action + ": " + ((res && res.affected) || 0) + " updated", "success");
       refreshTorrents();
     } catch (err) {
-      toast("Bulk " + action + " failed: " + err.message, "error");
+      toast("Bulk " + action + " failed: " + humanizeError(err), "error");
     }
   }
 
@@ -1963,7 +2113,7 @@
       toast("Removed " + ids.length + " item(s)" + (delFiles ? " (files deleted)" : ""), "success");
       refreshTorrents();
     } catch (err) {
-      toast("Remove failed: " + err.message, "error");
+      toast("Remove failed: " + humanizeError(err), "error");
     }
   }
 
@@ -2318,7 +2468,7 @@
       await apiJson("/api/v1/torrents/" + encodeURIComponent(tid) + "/files", "POST", { index: fileIndex, priority: priority });
       toast("Updated file #" + fileIndex + " priority", "success");
     } catch (err) {
-      toast("File priority update failed: " + err.message, "error");
+      toast("File priority update failed: " + humanizeError(err), "error");
     }
   }
 
@@ -2397,7 +2547,7 @@
       toast("Added: " + ((res && (res.name || res.infohash)) || "OK"), "success");
       refreshTorrents();
     } catch (err) {
-      toast("Add failed: " + err.message, "error");
+      toast("Add failed: " + humanizeError(err), "error");
     } finally {
       state.addingTorrent = false;
       if (btn) btn.disabled = false;
@@ -2411,12 +2561,18 @@
     var maxConnItem = Number($(prefix + "-max-conn-item").value);
     var listenPort = Number($(prefix + "-listen-port").value);
     var saveDir = $(prefix + "-save-dir").value.trim();
+    var diskWarnEl = $(prefix + "-disk-warn-mib");
+    var diskWarnMib = diskWarnEl ? Number(diskWarnEl.value) : 1024;
     if (!isFinite(dlKib) || dlKib < 0 || !isFinite(ulKib) || ulKib < 0) {
       toast("Rate limits must be >= 0", "error");
       return;
     }
     if (!isFinite(maxConn) || maxConn < 0 || !isFinite(maxConnItem) || maxConnItem < 0) {
       toast("Connection limits must be >= 0", "error");
+      return;
+    }
+    if (!isFinite(diskWarnMib) || diskWarnMib < 0) {
+      toast("Disk warning threshold must be >= 0", "error");
       return;
     }
     try {
@@ -2430,8 +2586,14 @@
         enable_utp: Boolean($(prefix + "-enable-utp").checked),
         enable_dht: Boolean($(prefix + "-enable-dht").checked),
         enable_pex: Boolean($(prefix + "-enable-pex").checked),
-        enable_lsd: Boolean($(prefix + "-enable-lsd").checked)
+        enable_lsd: Boolean($(prefix + "-enable-lsd").checked),
+        disk_warn_free_bytes: Math.floor(diskWarnMib) * 1048576
       };
+      if ($(prefix + "-enable-upnp")) payload.enable_upnp = Boolean($(prefix + "-enable-upnp").checked);
+      if ($(prefix + "-enable-natpmp")) payload.enable_natpmp = Boolean($(prefix + "-enable-natpmp").checked);
+      if ($(prefix + "-enable-notifications")) payload.enable_notifications = Boolean($(prefix + "-enable-notifications").checked);
+      if ($(prefix + "-pause-on-disk-full")) payload.pause_on_disk_full = Boolean($(prefix + "-pause-on-disk-full").checked);
+      if ($(prefix + "-enable-tray")) payload.enable_tray = Boolean($(prefix + "-enable-tray").checked);
       if (saveDir) payload.save_dir = saveDir;
       var updated = await apiJson("/api/v1/settings", "POST", payload);
       if (prefix === "mod") state.modSettingsDirty = false;
@@ -2440,8 +2602,393 @@
       if (closeModalOnSuccess) closeSettingsModal();
       toast("Settings saved", "success");
     } catch (err) {
-      toast("Settings save failed: " + err.message, "error");
+      toast("Settings save failed: " + humanizeError(err), "error");
     }
+  }
+
+  // ============================================================================
+  // Auth Modal, First-Run Onboarding Wizard & Graceful Quit
+  // ============================================================================
+
+  function updateAuthControls() {
+    var logoutBtn = $("btn-auth-logout");
+    if (logoutBtn) {
+      logoutBtn.classList.toggle("hidden", !(state.authRequired && state.authenticated));
+    }
+  }
+
+  function showAuthModal(errMsg) {
+    var modal = $("auth-login-modal");
+    if (!modal) return;
+    var userInp = $("auth-username-input");
+    if (userInp && !userInp.value) userInp.value = state.authUsername || "jumpup";
+    var errEl = $("auth-login-error");
+    if (errEl) {
+      if (errMsg) {
+        errEl.textContent = errMsg;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function hideAuthModal() {
+    var modal = $("auth-login-modal");
+    if (modal) modal.classList.add("hidden");
+    var errEl = $("auth-login-error");
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+    if ($("auth-token-input")) $("auth-token-input").value = "";
+    if ($("auth-password-input")) $("auth-password-input").value = "";
+  }
+
+  function pauseLiveTelemetry() {
+    if (state.wsTimer) {
+      clearTimeout(state.wsTimer);
+      state.wsTimer = null;
+    }
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (state.ws) {
+      var oldWs = state.ws;
+      state.ws = null;
+      try {
+        oldWs.close();
+      } catch (_e) {}
+    }
+  }
+
+  function startLiveTelemetry() {
+    if (state.daemonStopped) return;
+    if (state.authRequired && !state.authenticated) return;
+    fetchAllCore();
+    connectWs();
+  }
+
+  function handleAuthRequired(errMsg) {
+    state.authenticated = false;
+    state.authRequired = true;
+    pauseLiveTelemetry();
+    updateAuthControls();
+    showAuthModal(errMsg || "");
+  }
+
+  async function checkAuthAndStart() {
+    try {
+      var res = await apiJson("/api/v1/auth/status", "GET", undefined, { skipAuthRedirect: true });
+      if (res && typeof res === "object") {
+        state.csrfToken = res.csrf_token || "";
+        state.authRequired = Boolean(res.auth_required);
+        state.authenticated = res.authenticated !== undefined ? Boolean(res.authenticated) : !state.authRequired;
+        state.authUsername = res.username || "jumpup";
+        state.hasPassword = Boolean(res.has_password);
+        state.hasToken = Boolean(res.has_token);
+        updateAuthControls();
+        if (state.authRequired && !state.authenticated) {
+          pauseLiveTelemetry();
+          showAuthModal("");
+          return;
+        }
+      }
+      hideAuthModal();
+      startLiveTelemetry();
+    } catch (_err) {
+      startLiveTelemetry();
+    }
+  }
+
+  async function submitAuthLogin(ev) {
+    if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    var tokenEl = $("auth-token-input");
+    var userEl = $("auth-username-input");
+    var passEl = $("auth-password-input");
+    var errEl = $("auth-login-error");
+    var btn = $("btn-auth-login");
+    var token = tokenEl ? tokenEl.value.trim() : "";
+    var username = userEl ? userEl.value.trim() : "";
+    var password = passEl ? passEl.value : "";
+    if (!token && (!username || !password)) {
+      if (errEl) {
+        errEl.textContent = "Enter an API token or both username and password.";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    var payload = token ? { token: token } : { username: username, password: password };
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/auth/login", "POST", payload, { skipAuthRedirect: true });
+      if (res && res.csrf_token) state.csrfToken = res.csrf_token;
+      state.authenticated = true;
+      hideAuthModal();
+      updateAuthControls();
+      toast("Signed in", "success");
+      startLiveTelemetry();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = humanizeError(err);
+        errEl.classList.remove("hidden");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function performLogout() {
+    try {
+      await apiJson("/api/v1/auth/logout", "POST", {});
+    } catch (_e) {}
+    state.authenticated = false;
+    pauseLiveTelemetry();
+    updateAuthControls();
+    await checkAuthAndStart();
+  }
+
+  function setOnboardingStep(step) {
+    var s = Math.max(1, Math.min(3, Number(step) || 1));
+    state.onboardingStep = s;
+    for (var i = 1; i <= 3; i++) {
+      var pane = $("onb-step-" + i);
+      var ind = $("onb-step-ind-" + i);
+      if (pane) pane.classList.toggle("hidden", i !== s);
+      if (ind) {
+        if (i === s) ind.className = "pill pill-info";
+        else if (i < s) ind.className = "pill pill-live";
+        else ind.className = "pill";
+      }
+    }
+    if ($("btn-onboarding-prev")) $("btn-onboarding-prev").classList.toggle("hidden", s === 1);
+    if ($("btn-onboarding-next")) $("btn-onboarding-next").classList.toggle("hidden", s === 3);
+    if ($("btn-onboarding-finish")) $("btn-onboarding-finish").classList.toggle("hidden", s !== 3);
+    if (s === 2) renderOnboardingWans();
+    if (s === 3) renderOnboardingSummary();
+  }
+
+  function openOnboardingModal() {
+    var modal = $("onboarding-modal");
+    if (!modal) return;
+    var g = state.general || {};
+    if ($("onb-save-dir")) $("onb-save-dir").value = g.save_dir || "";
+    if ($("onb-enable-upnp")) $("onb-enable-upnp").checked = Boolean(g.enable_upnp);
+    if ($("onb-enable-natpmp")) $("onb-enable-natpmp").checked = Boolean(g.enable_natpmp);
+    if ($("onb-enable-notifications")) $("onb-enable-notifications").checked = g.enable_notifications !== false;
+    setOnboardingStep(1);
+    modal.classList.remove("hidden");
+  }
+
+  function closeOnboardingModal() {
+    var modal = $("onboarding-modal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function renderOnboardingWans() {
+    var listEl = $("onb-wan-list");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    var ifaces = state.interfaces || [];
+    if (!ifaces.length) {
+      listEl.appendChild(makeEl("div", "empty-cell", "No WAN interfaces detected yet. Downloads stay paused until an interface is available."));
+      return;
+    }
+    for (var i = 0; i < ifaces.length; i++) {
+      (function(iface) {
+        var name = iface.ifname || iface.name || "unknown";
+        var wanSt = String(iface.state || "DOWN").toUpperCase();
+        var isDisabled = iface.enabled === false || wanSt === "DISABLED_BY_USER";
+        var isMetered = Boolean(iface.metered || iface.is_metered);
+        var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
+        var capMb = Math.round(limitBytes / 1048576);
+
+        var card = makeEl("div", "onb-wan-item");
+        card.setAttribute("data-onb-iface", name);
+
+        var top = makeEl("div", "onb-wan-top");
+        var left = makeEl("div", "wan-node-id");
+        left.appendChild(makeEl("strong", "mono", name));
+        left.appendChild(makeEl("span", "muted-text", iface.type || "Unknown"));
+        left.appendChild(makeEl("span", statePillClass(wanSt), wanSt));
+        top.appendChild(left);
+
+        var btnEn = makeEl("button", isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger", isDisabled ? "Enable" : "Disable");
+        btnEn.type = "button";
+        btnEn.setAttribute("data-onb-toggle", name);
+        btnEn.addEventListener("click", async function() {
+          var action = isDisabled ? "enable" : "disable";
+          btnEn.disabled = true;
+          try {
+            var upd = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/" + action, "POST", {});
+            if (upd) {
+              for (var k = 0; k < state.interfaces.length; k++) {
+                if ((state.interfaces[k].ifname || state.interfaces[k].name) === name) {
+                  state.interfaces[k] = upd;
+                  break;
+                }
+              }
+              renderInterfaces(state.interfaces);
+            }
+            renderOnboardingWans();
+          } catch (err) {
+            toast("Failed to " + action + " " + name + ": " + humanizeError(err), "error");
+          } finally {
+            btnEn.disabled = false;
+          }
+        });
+        top.appendChild(btnEn);
+        card.appendChild(top);
+
+        var ctrls = makeEl("div", "onb-wan-controls");
+        var metLbl = makeEl("label", "field-row");
+        var metChk = document.createElement("input");
+        metChk.type = "checkbox";
+        metChk.checked = isMetered;
+        metLbl.appendChild(metChk);
+        metLbl.appendChild(document.createTextNode("Metered / Cellular"));
+        ctrls.appendChild(metLbl);
+
+        var capWrap = makeEl("div", "onb-cap-wrap");
+        capWrap.appendChild(makeEl("span", "", "Cap (MiB, 0=none):"));
+        var capInp = document.createElement("input");
+        capInp.type = "number";
+        capInp.min = "0";
+        capInp.value = String(capMb);
+        capWrap.appendChild(capInp);
+        var btnSaveMeter = makeEl("button", "btn btn-sm", "Apply");
+        btnSaveMeter.type = "button";
+        capWrap.appendChild(btnSaveMeter);
+        ctrls.appendChild(capWrap);
+
+        var applyMetered = async function() {
+          btnSaveMeter.disabled = true;
+          try {
+            var mb = Math.max(0, Math.floor(Number(capInp.value) || 0));
+            var upd = await apiJson("/api/v1/interfaces/" + encodeURIComponent(name) + "/config", "POST", {
+              is_metered: Boolean(metChk.checked),
+              metered_limit_bytes: mb * 1048576
+            });
+            if (upd) {
+              for (var k = 0; k < state.interfaces.length; k++) {
+                if ((state.interfaces[k].ifname || state.interfaces[k].name) === name) {
+                  state.interfaces[k] = upd;
+                  break;
+                }
+              }
+              renderInterfaces(state.interfaces);
+            }
+            toast("Updated " + name + " metered policy", "success");
+          } catch (err) {
+            toast("Failed updating " + name + ": " + humanizeError(err), "error");
+          } finally {
+            btnSaveMeter.disabled = false;
+          }
+        };
+        metChk.addEventListener("change", applyMetered);
+        btnSaveMeter.addEventListener("click", applyMetered);
+
+        card.appendChild(ctrls);
+        listEl.appendChild(card);
+      })(ifaces[i]);
+    }
+  }
+
+  function renderOnboardingSummary() {
+    var box = $("onb-summary");
+    if (!box) return;
+    box.innerHTML = "";
+    var saveDir = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
+    var upnp = Boolean($("onb-enable-upnp") && $("onb-enable-upnp").checked);
+    var natpmp = Boolean($("onb-enable-natpmp") && $("onb-enable-natpmp").checked);
+    var notif = Boolean($("onb-enable-notifications") && $("onb-enable-notifications").checked);
+    var enabledWans = [];
+    var meteredWans = [];
+    for (var i = 0; i < state.interfaces.length; i++) {
+      var inf = state.interfaces[i];
+      var name = inf.ifname || inf.name || "";
+      if (!name) continue;
+      if (inf.enabled !== false) enabledWans.push(name);
+      if (inf.metered || inf.is_metered) meteredWans.push(name);
+    }
+    var addRow = function(lbl, val) {
+      var r = makeEl("div", "onb-summary-row");
+      r.appendChild(makeEl("span", "muted-text", lbl));
+      r.appendChild(makeEl("strong", "mono", val));
+      box.appendChild(r);
+    };
+    addRow("Save Directory", saveDir || "(default)");
+    addRow("UPnP / NAT-PMP", (upnp ? "UPnP On" : "UPnP Off") + " · " + (natpmp ? "NAT-PMP On" : "NAT-PMP Off"));
+    addRow("Desktop Notifications", notif ? "Enabled" : "Disabled");
+    addRow("Enabled WANs", enabledWans.length ? enabledWans.join(", ") : "None");
+    addRow("Metered WANs", meteredWans.length ? meteredWans.join(", ") : "None");
+  }
+
+  async function submitOnboardingComplete(skipped) {
+    var saveDir = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
+    if (!skipped && !saveDir) {
+      toast("Enter a download save directory", "warn");
+      setOnboardingStep(1);
+      return;
+    }
+    var payload = skipped
+      ? { skipped: true }
+      : {
+          skipped: false,
+          save_dir: saveDir,
+          enable_upnp: Boolean($("onb-enable-upnp") && $("onb-enable-upnp").checked),
+          enable_natpmp: Boolean($("onb-enable-natpmp") && $("onb-enable-natpmp").checked),
+          enable_notifications: Boolean($("onb-enable-notifications") && $("onb-enable-notifications").checked)
+        };
+    var btn = skipped ? $("btn-onboarding-skip") : $("btn-onboarding-finish");
+    if (btn) btn.disabled = true;
+    try {
+      await apiJson("/api/v1/onboarding/complete", "POST", payload);
+      state.onboardingAutoShown = true;
+      closeOnboardingModal();
+      toast(skipped ? "Setup skipped" : "Setup completed", "success");
+      fetchAllCore();
+    } catch (err) {
+      toast("Setup failed: " + humanizeError(err), "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openQuitModal() {
+    if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.remove("hidden");
+  }
+
+  function closeQuitModal() {
+    if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.add("hidden");
+  }
+
+  async function confirmQuitDaemon() {
+    var btn = $("btn-confirm-quit");
+    if (btn) btn.disabled = true;
+    state.daemonStopped = true;
+    pauseLiveTelemetry();
+    try {
+      await apiJson("/api/v1/system/shutdown", "POST", {});
+    } catch (_err) {
+      // Daemon may close connection right after accepting shutdown
+    } finally {
+      if (btn) btn.disabled = false;
+      closeQuitModal();
+    }
+    var badge = $("ws-badge");
+    var txt = $("ws-status-text");
+    if (badge) badge.className = "pill";
+    if (txt) txt.textContent = "STOPPED";
+    var offMsg = $("offline-msg");
+    if (offMsg) offMsg.textContent = "JumpUp daemon stopped safely.";
+    var retryBtn = $("btn-offline-retry");
+    if (retryBtn) retryBtn.classList.add("hidden");
+    var offBanner = $("offline-banner");
+    if (offBanner) offBanner.classList.remove("hidden");
   }
 
   function renderMptcp(m) {
@@ -2646,11 +3193,12 @@
       var d = await apiJson("/api/v1/diagnostics", "GET");
       renderDiagnostics(d);
     } catch (err) {
-      toast("Diagnostics fetch failed: " + err.message, "error");
+      toast("Diagnostics fetch failed: " + humanizeError(err), "error");
     }
   }
 
   async function fetchAllCore() {
+    if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     var tasks = await Promise.allSettled([
       apiJson("/api/v1/status", "GET"),
       apiJson("/api/v1/interfaces", "GET"),
@@ -2659,6 +3207,7 @@
       apiJson("/api/v1/mptcp", "GET"),
       apiJson("/api/v1/settings", "GET")
     ]);
+    if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     var anyOk = false;
     if (tasks[0].status === "fulfilled" && tasks[0].value) { anyOk = true; renderStatus(tasks[0].value); }
     if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
@@ -2668,6 +3217,10 @@
     if (tasks[5].status === "fulfilled" && tasks[5].value) { anyOk = true; renderGeneralSettings(tasks[5].value); }
 
     if (!anyOk && !state.hadLiveSuccess) {
+      var offMsg = $("offline-msg");
+      if (offMsg) offMsg.textContent = "Unable to reach JumpUp daemon telemetry API.";
+      var retryBtn = $("btn-offline-retry");
+      if (retryBtn) retryBtn.classList.remove("hidden");
       var offBanner = $("offline-banner");
       if (offBanner) offBanner.classList.remove("hidden");
     }
@@ -2687,6 +3240,7 @@
   }
 
   function connectWs() {
+    if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     if (state.ws || typeof WebSocket === "undefined") return;
     if (typeof location !== "undefined" && (location.protocol === "file:" || !location.host)) return;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -2713,6 +3267,7 @@
     };
     ws.onclose = function() {
       if (state.ws === ws) state.ws = null;
+      if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
       if (badge) badge.className = "pill pill-warn";
       if (txt) txt.textContent = "RECONNECTING";
       if (!state.pollTimer) state.pollTimer = setInterval(fetchAllCore, 2500);
@@ -2919,11 +3474,63 @@
         renderMptcp(res);
         toast("MPTCP settings saved", "success");
       } catch (err) {
-        toast("MPTCP save failed: " + err.message, "error");
+        toast("MPTCP save failed: " + humanizeError(err), "error");
       } finally {
         btn.disabled = false;
       }
     });
+
+    if ($("btn-disk-banner-settings")) {
+      $("btn-disk-banner-settings").addEventListener("click", function() {
+        switchTab("settings");
+      });
+    }
+    if ($("btn-run-setup-wizard")) {
+      $("btn-run-setup-wizard").addEventListener("click", openOnboardingModal);
+    }
+    if ($("btn-onboarding-prev")) {
+      $("btn-onboarding-prev").addEventListener("click", function() {
+        setOnboardingStep(state.onboardingStep - 1);
+      });
+    }
+    if ($("btn-onboarding-next")) {
+      $("btn-onboarding-next").addEventListener("click", function() {
+        if (state.onboardingStep === 1) {
+          var sd = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
+          if (!sd) {
+            toast("Enter a download save directory", "warn");
+            return;
+          }
+        }
+        setOnboardingStep(state.onboardingStep + 1);
+      });
+    }
+    if ($("btn-onboarding-finish")) {
+      $("btn-onboarding-finish").addEventListener("click", function() { submitOnboardingComplete(false); });
+    }
+    if ($("btn-onboarding-skip")) {
+      $("btn-onboarding-skip").addEventListener("click", function() { submitOnboardingComplete(true); });
+    }
+
+    if ($("auth-login-form")) {
+      $("auth-login-form").addEventListener("submit", submitAuthLogin);
+    }
+    if ($("btn-auth-logout")) {
+      $("btn-auth-logout").addEventListener("click", performLogout);
+    }
+
+    if ($("btn-quit-daemon")) {
+      $("btn-quit-daemon").addEventListener("click", openQuitModal);
+    }
+    if ($("btn-close-quit-modal")) {
+      $("btn-close-quit-modal").addEventListener("click", closeQuitModal);
+    }
+    if ($("btn-cancel-quit")) {
+      $("btn-cancel-quit").addEventListener("click", closeQuitModal);
+    }
+    if ($("btn-confirm-quit")) {
+      $("btn-confirm-quit").addEventListener("click", confirmQuitDaemon);
+    }
 
     $("alert-sev-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
     $("alert-iface-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
@@ -2932,7 +3539,8 @@
 
     document.addEventListener("keydown", function(ev) {
       if (ev.key === "Escape") {
-        if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
+        if ($("confirm-quit-modal") && !$("confirm-quit-modal").classList.contains("hidden")) closeQuitModal();
+        else if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
         else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
         else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();
         else if (state.inspectorId) closeInspector();
@@ -2951,8 +3559,7 @@
   function boot() {
     initTheme();
     bindEvents();
-    fetchAllCore();
-    connectWs();
+    checkAuthAndStart();
   }
 
   if (document.readyState === "loading") {

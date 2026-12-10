@@ -12,6 +12,7 @@
 #include "jumpup/piece_sched/piece_sched.hpp"
 #include "jumpup/piece_sched/piece_sched_lt.hpp"
 #include "jumpup/platform/interfaces.hpp"
+#include "jumpup/platform/notifications.hpp"
 #include "jumpup/platform/types.hpp"
 #include "jumpup/recovery_mgr/recovery_mgr.hpp"
 #include "jumpup/stats/stats.hpp"
@@ -112,10 +113,36 @@ struct StatePathEnv {
 [[nodiscard]] std::optional<std::filesystem::path> resolve_default_state_dir(
     const StatePathEnv& env);
 
+inline constexpr uint64_t kDiskCriticalFreeBytes = 64ULL * 1024ULL * 1024ULL;
+
+enum class DiskSpaceState : uint8_t {
+    Ok = 0,
+    Low = 1,
+    Full = 2,
+    Unknown = 3
+};
+
+struct DiskStatusSnapshot {
+    std::string path{};
+    uint64_t available_bytes = 0;
+    uint64_t total_bytes = 0;
+    uint64_t warn_threshold_bytes = 0;
+    std::string status = "unknown";  // "ok" | "low" | "full" | "unknown"
+    std::string error{};
+    DiskSpaceState state = DiskSpaceState::Unknown;
+
+    bool operator==(const DiskStatusSnapshot&) const = default;
+};
+
+[[nodiscard]] DiskStatusSnapshot query_disk_status(
+    const std::filesystem::path& target_dir,
+    uint64_t warn_threshold_bytes);
+
 struct EngineOptions {
     std::chrono::milliseconds alert_poll_interval{50};
     std::chrono::milliseconds stats_poll_interval{500};
     std::chrono::milliseconds endgame_eval_interval{250};
+    std::chrono::milliseconds disk_check_interval{2000};
     std::chrono::milliseconds io_sync_timeout{250};
     std::optional<std::filesystem::path> state_dir{};
     std::chrono::milliseconds resume_save_interval{30000};
@@ -126,6 +153,8 @@ struct EngineOptions {
     bool allow_multiple_connections_per_ip = true;
     bool resolve_tracker_hostnames = true;
     bool disable_disk_io = false;
+    uint64_t disk_warn_free_bytes = 1073741824ULL;
+    bool pause_on_disk_full = true;
     std::string user_agent = "JumpUp/0.1";
     std::string peer_fingerprint = "-JU0100-";
     std::optional<std::string> listen_interfaces_override{};
@@ -159,6 +188,9 @@ struct EngineDependencies {
                        uint16_t orig_port)>
         on_mptcp_redirect_register{};
     std::function<void(uint64_t sockfd_key)> on_mptcp_redirect_close{};
+    std::function<void(const platform::DesktopNotification&)> on_desktop_notify{};
+    std::function<DiskStatusSnapshot(const std::filesystem::path&, uint64_t)>
+        disk_status_probe{};
 };
 
 struct TorrentAddResult {
@@ -232,6 +264,12 @@ public:
     active_peer_sockets() const override;
 
     // Inspection & steering
+    void apply_general_policy(const config::GeneralConfig& cfg);
+    void check_disk_space();
+    [[nodiscard]] DiskStatusSnapshot disk_status() const;
+    [[nodiscard]] DiskSpaceState disk_space_state() const noexcept;
+    [[nodiscard]] bool upnp_enabled() const;
+    [[nodiscard]] bool natpmp_enabled() const;
     [[nodiscard]] uint16_t listen_port() const;
     [[nodiscard]] bool is_listening() const;
     [[nodiscard]] bool all_wans_down_paused() const noexcept;
@@ -258,8 +296,11 @@ private:
         std::string save_dir{};
         int32_t num_pieces = 0;
         bool user_paused = false;
+        bool disk_paused = false;
         lt::torrent_handle handle{};
         std::string magnet_uri{};
+        std::optional<std::chrono::steady_clock::time_point>
+            last_finished_notify_at{};
     };
 
     struct SteeredConnEntry {
@@ -349,6 +390,11 @@ private:
     void flush_resume_state_on_shutdown();
     void restore_persisted_torrents();
     void pump_loop();
+    void run_disk_check_internal(bool force_enospc = false,
+                                 const std::filesystem::path& enospc_dir = {});
+    void pause_downloading_torrents_for_disk_full();
+    void handle_disk_enospc_alert(const std::string& tid,
+                                  const std::filesystem::path& alert_path);
 
     EngineDependencies deps_;
     EngineOptions options_;
@@ -367,6 +413,7 @@ private:
     mutable std::mutex lifecycle_mutex_{};
     mutable std::shared_mutex api_mutex_{};
     mutable std::mutex sync_mutex_{};
+    mutable std::mutex disk_op_mutex_{};
     mutable std::mutex torrent_op_mutex_{};
     mutable std::mutex state_io_mutex_{};
 
@@ -412,9 +459,22 @@ private:
     int32_t applied_max_conns_per_torrent_ = 50;
     bool applied_enable_pex_ = true;
     bool applied_enable_lsd_ = false;
+    bool applied_enable_upnp_ = false;
+    bool applied_enable_natpmp_ = false;
+    uint64_t effective_disk_warn_bytes_ = 1073741824ULL;
+    bool effective_pause_on_disk_full_ = true;
+    std::string effective_save_dir_{};
+    std::optional<config::GeneralConfig> last_synced_general_{};
     std::map<std::string, std::string> ip_to_wan_{};
     std::map<std::string, uint32_t> wan_to_fwmark_{};
     std::map<std::string, uint32_t> applied_routes_{};
+
+    mutable std::mutex disk_mutex_{};
+    DiskSpaceState disk_state_ = DiskSpaceState::Unknown;
+    DiskStatusSnapshot last_disk_status_{};
+    bool enospc_triggered_ = false;
+    std::filesystem::path enospc_path_{};
+    std::atomic<bool> disk_full_paused_{false};
 
     mutable std::shared_mutex peer_wan_mutex_{};
     std::map<std::string, std::string> peer_wan_cache_{};

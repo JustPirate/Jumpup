@@ -44,6 +44,7 @@
       <button id="btn-open-settings-modal" type="button" class="btn btn-sm">BT Settings</button>
       <button id="btn-refresh-now" type="button" class="btn btn-sm" aria-label="Refresh telemetry">Refresh</button>
       <button id="btn-theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Light Theme</button>
+      <button id="btn-auth-logout" type="button" class="btn btn-sm hidden">Sign Out</button>
     </div>
   </div>
 
@@ -103,8 +104,16 @@
   <div id="all-down-banner" class="banner banner-danger hidden" role="alert">
     <div class="banner-body">
       <span class="pill pill-err">PAUSED</span>
-      <span><strong>ANTI-LEAK PAUSE ACTIVE</strong> — All WAN interfaces are unavailable or disabled; traffic is paused to prevent default-route leaks.</span>
+      <span id="all-down-msg">All WAN interfaces are disabled or offline</span>
     </div>
+  </div>
+
+  <div id="disk-banner" class="banner banner-warn hidden" role="alert">
+    <div class="banner-body">
+      <span id="disk-banner-pill" class="pill pill-warn">LOW DISK</span>
+      <span id="disk-banner-msg">Low disk space on download directory.</span>
+    </div>
+    <button id="btn-disk-banner-settings" type="button" class="btn btn-sm">Settings</button>
   </div>
 
   <div id="offline-banner" class="banner banner-offline hidden" role="status">
@@ -361,9 +370,15 @@
   <section id="panel-settings" class="hidden">
     <div class="surface-block">
       <div class="section-hdr" style="margin-top:0;">
-        <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+        <div class="pane-title-group">
+          <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+          <span id="mptcp-optional-badge" class="pill pill-info">Optional Advanced Feature</span>
+        </div>
         <span id="mptcp-status-pill" class="pill">Checking...</span>
       </div>
+      <p id="mptcp-optional-note" class="pane-sub" style="margin:0 0 12px;">
+        Standard Multi-WAN torrenting works out of the box using direct Policy-Based Routing without MPTCP or a remote VPS. MPTCP tunnel mode is disabled by default and is only needed for advanced single-seeder bonding or strict CGNAT port-forwarding.
+      </p>
       <form id="mptcp-form" class="mptcp-grid">
         <label class="field-row">
           <input id="mptcp-enabled" type="checkbox"> Enable MPTCP Tunnel
@@ -418,15 +433,37 @@
           <label for="tab-save-dir">Default Save Directory</label>
           <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
         </div>
+        <div class="field">
+          <label for="tab-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
+          <input id="tab-disk-warn-mib" type="number" min="0" value="1024">
+        </div>
         <label class="field-row"><input id="tab-enable-tcp" type="checkbox" checked> Enable TCP</label>
         <label class="field-row"><input id="tab-enable-utp" type="checkbox" checked> Enable uTP</label>
         <label class="field-row"><input id="tab-enable-dht" type="checkbox" checked> Enable DHT</label>
         <label class="field-row"><input id="tab-enable-pex" type="checkbox" checked> Enable PEX</label>
         <label class="field-row"><input id="tab-enable-lsd" type="checkbox"> Enable LSD</label>
+        <label class="field-row"><input id="tab-enable-upnp" type="checkbox"> Enable UPnP</label>
+        <label class="field-row"><input id="tab-enable-natpmp" type="checkbox"> Enable NAT-PMP</label>
+        <label class="field-row"><input id="tab-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
+        <label class="field-row"><input id="tab-pause-on-disk-full" type="checkbox" checked> Pause on Disk Full</label>
+        <label class="field-row"><input id="tab-enable-tray" type="checkbox" checked> System Tray Icon</label>
         <div style="display:flex;align-items:end;">
           <button id="btn-save-tab-settings" type="button" class="btn btn-primary">Save Settings</button>
         </div>
       </form>
+    </div>
+
+    <div class="surface-block">
+      <div class="section-hdr" style="margin-top:0;">
+        <div>
+          <h2>Setup &amp; Daemon Control</h2>
+          <p class="pane-sub" style="margin:4px 0 0;">Re-run first-time configuration or stop the JumpUp daemon safely.</p>
+        </div>
+        <div class="toolbar-group">
+          <button id="btn-run-setup-wizard" type="button" class="btn">Run Setup Wizard</button>
+          <button id="btn-quit-daemon" type="button" class="btn btn-danger">Quit JumpUp Daemon</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -579,15 +616,120 @@
         <label for="mod-save-dir">Save Directory</label>
         <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
       </div>
+      <div class="field">
+        <label for="mod-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
+        <input id="mod-disk-warn-mib" type="number" min="0" value="1024">
+      </div>
       <label class="field-row"><input id="mod-enable-tcp" type="checkbox" checked> Enable TCP</label>
       <label class="field-row"><input id="mod-enable-utp" type="checkbox" checked> Enable uTP</label>
       <label class="field-row"><input id="mod-enable-dht" type="checkbox" checked> Enable DHT</label>
       <label class="field-row"><input id="mod-enable-pex" type="checkbox" checked> Enable PEX</label>
       <label class="field-row"><input id="mod-enable-lsd" type="checkbox"> Enable LSD</label>
+      <label class="field-row"><input id="mod-enable-upnp" type="checkbox"> Enable UPnP</label>
+      <label class="field-row"><input id="mod-enable-natpmp" type="checkbox"> Enable NAT-PMP</label>
+      <label class="field-row"><input id="mod-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
+      <label class="field-row"><input id="mod-pause-on-disk-full" type="checkbox" checked> Pause on Disk Full</label>
+      <label class="field-row"><input id="mod-enable-tray" type="checkbox" checked> System Tray Icon</label>
     </form>
     <div class="modal-actions">
       <button id="btn-cancel-settings-modal" type="button" class="btn">Cancel</button>
       <button id="btn-save-modal-settings" type="button" class="btn btn-primary">Save Settings</button>
+    </div>
+  </div>
+</div>
+
+<div id="onboarding-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="onb-modal-title">
+  <div class="modal-card modal-card-wide">
+    <div class="modal-hdr">
+      <div>
+        <h3 id="onb-modal-title">Welcome to JumpUp</h3>
+        <div class="pane-sub">Quick 3-step setup for storage, port forwarding, and WAN policies.</div>
+      </div>
+      <div class="onb-steps" aria-label="Setup steps">
+        <span id="onb-step-ind-1" class="pill pill-info">1. Storage</span>
+        <span id="onb-step-ind-2" class="pill">2. WANs</span>
+        <span id="onb-step-ind-3" class="pill">3. Finish</span>
+      </div>
+    </div>
+
+    <div id="onb-step-1" class="onb-step-pane">
+      <div class="field" style="margin-bottom:12px;">
+        <label for="onb-save-dir">Download Save Directory</label>
+        <input id="onb-save-dir" type="text" placeholder="/home/user/Downloads">
+      </div>
+      <div class="form-grid" style="margin-bottom:8px;">
+        <label class="field-row"><input id="onb-enable-upnp" type="checkbox"> Enable UPnP Port Forwarding</label>
+        <label class="field-row"><input id="onb-enable-natpmp" type="checkbox"> Enable NAT-PMP / PCP</label>
+        <label class="field-row"><input id="onb-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
+      </div>
+      <p class="pane-sub" style="margin:6px 0 0;">Standard Multi-WAN torrenting works directly without MPTCP or a remote VPS.</p>
+    </div>
+
+    <div id="onb-step-2" class="onb-step-pane hidden">
+      <p class="pane-sub" style="margin:0 0 10px;">Enable or disable detected WAN links and mark cellular/capped connections as metered.</p>
+      <div id="onb-wan-list" class="onb-wan-list"></div>
+    </div>
+
+    <div id="onb-step-3" class="onb-step-pane hidden">
+      <div id="onb-summary" class="onb-summary"></div>
+    </div>
+
+    <div class="modal-actions" style="justify-content:space-between;">
+      <button id="btn-onboarding-skip" type="button" class="btn">Skip Setup</button>
+      <div class="toolbar-group">
+        <button id="btn-onboarding-prev" type="button" class="btn hidden">Back</button>
+        <button id="btn-onboarding-next" type="button" class="btn btn-primary">Next</button>
+        <button id="btn-onboarding-finish" type="button" class="btn btn-primary hidden">Finish Setup</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="auth-login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+  <div class="modal-card" style="max-width:460px;">
+    <div class="modal-hdr">
+      <h3 id="auth-modal-title">Sign In to JumpUp</h3>
+      <span class="pill pill-warn">AUTH REQUIRED</span>
+    </div>
+    <p class="pane-sub" style="margin:0 0 12px;">
+      Authenticate with your UI token or username and password. For LAN binds with an auto-generated token, read <span class="mono">$XDG_RUNTIME_DIR/jumpup/ui.token</span> on the host.
+    </p>
+    <form id="auth-login-form">
+      <div class="field" style="margin-bottom:10px;">
+        <label for="auth-token-input">API / UI Token</label>
+        <input id="auth-token-input" name="token" type="password" placeholder="Paste bearer token (optional if using password)" autocomplete="current-password">
+      </div>
+      <div class="auth-or-sep"><span>OR username &amp; password</span></div>
+      <div class="form-grid" style="margin-bottom:10px;">
+        <div class="field">
+          <label for="auth-username-input">Username</label>
+          <input id="auth-username-input" name="username" type="text" value="jumpup" autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="auth-password-input">Password</label>
+          <input id="auth-password-input" name="password" type="password" placeholder="Password" autocomplete="current-password">
+        </div>
+      </div>
+      <div id="auth-login-error" class="auth-error hidden" role="alert"></div>
+      <div class="modal-actions">
+        <button id="btn-auth-login" type="submit" class="btn btn-primary">Sign In</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="confirm-quit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="quit-modal-title">
+  <div class="modal-card" style="max-width:420px;">
+    <div class="modal-hdr">
+      <h3 id="quit-modal-title">Quit JumpUp Daemon</h3>
+      <button id="btn-close-quit-modal" type="button" class="btn btn-sm">Close</button>
+    </div>
+    <p style="margin:0 0 12px;font-size:0.86rem;">
+      Stop active transfers, clean up routing rules, and shut down the JumpUp daemon?
+    </p>
+    <div class="modal-actions">
+      <button id="btn-cancel-quit" type="button" class="btn">Cancel</button>
+      <button id="btn-confirm-quit" type="button" class="btn btn-danger">Quit Daemon</button>
     </div>
   </div>
 </div>

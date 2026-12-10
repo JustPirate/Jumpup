@@ -227,6 +227,24 @@ common::Result<GeneralConfig> ConfigManager::update_general_config(
         if (patch.enable_lsd.has_value()) {
             next.general.enable_lsd = *patch.enable_lsd;
         }
+        if (patch.enable_upnp.has_value()) {
+            next.general.enable_upnp = *patch.enable_upnp;
+        }
+        if (patch.enable_natpmp.has_value()) {
+            next.general.enable_natpmp = *patch.enable_natpmp;
+        }
+        if (patch.onboarding_completed.has_value()) {
+            next.general.onboarding_completed = *patch.onboarding_completed;
+        }
+        if (patch.enable_notifications.has_value()) {
+            next.general.enable_notifications = *patch.enable_notifications;
+        }
+        if (patch.disk_warn_free_bytes.has_value()) {
+            next.general.disk_warn_free_bytes = *patch.disk_warn_free_bytes;
+        }
+        if (patch.pause_on_disk_full.has_value()) {
+            next.general.pause_on_disk_full = *patch.pause_on_disk_full;
+        }
 
         if (const auto valid = validate_config(next); !valid) {
             return common::Result<GeneralConfig>::err(valid.error());
@@ -241,6 +259,48 @@ common::Result<GeneralConfig> ConfigManager::update_general_config(
 
     notify_subscribers(event);
     return common::Result<GeneralConfig>::ok(std::move(updated));
+}
+
+common::Result<UiConfig> ConfigManager::update_ui_config(
+    const UiPolicyPatch& patch) {
+    ConfigChangeEvent event{};
+    UiConfig updated{};
+
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        JumpUpConfig next = config_;
+        if (patch.bind.has_value()) {
+            next.ui.bind = *patch.bind;
+        }
+        if (patch.port.has_value()) {
+            next.ui.port = *patch.port;
+        }
+        if (patch.auth_enabled.has_value()) {
+            next.ui.auth_enabled = *patch.auth_enabled;
+        }
+        if (patch.auth_username.has_value()) {
+            next.ui.auth_username = *patch.auth_username;
+        }
+        if (patch.enable_tray.has_value()) {
+            next.ui.enable_tray = *patch.enable_tray;
+        }
+        if (patch.allowed_origins.has_value()) {
+            next.ui.allowed_origins = *patch.allowed_origins;
+        }
+
+        if (const auto valid = validate_config(next); !valid) {
+            return common::Result<UiConfig>::err(valid.error());
+        }
+
+        config_ = std::move(next);
+        ++generation_;
+        updated = config_.ui;
+        event.generation = generation_;
+        event.config = config_;
+    }
+
+    notify_subscribers(event);
+    return common::Result<UiConfig>::ok(std::move(updated));
 }
 
 common::Result<void> ConfigManager::replace_config(JumpUpConfig next) {

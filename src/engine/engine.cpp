@@ -1,4 +1,5 @@
 #include "jumpup/engine/engine.hpp"
+#include "jumpup/diag/error_formatter.hpp"
 #include "jumpup/stats/json.hpp"
 #include "session_plugin.hpp"
 
@@ -562,8 +563,52 @@ common::Result<std::vector<char>> read_file_bytes(
 struct PersistedMetaInfo {
     std::string save_dir{};
     bool user_paused = false;
+    bool disk_paused = false;
     std::string magnet_uri{};
 };
+
+bool is_enospc_error(const lt::error_code& ec) noexcept {
+    if (!ec) {
+        return false;
+    }
+    if (ec == std::errc::no_space_on_device || ec.value() == ENOSPC) {
+        return true;
+    }
+    return ec.default_error_condition() == std::errc::no_space_on_device;
+}
+
+std::string disk_state_string(DiskSpaceState s) {
+    switch (s) {
+        case DiskSpaceState::Ok:
+            return "ok";
+        case DiskSpaceState::Low:
+            return "low";
+        case DiskSpaceState::Full:
+            return "full";
+        case DiskSpaceState::Unknown:
+            return "unknown";
+    }
+    return "unknown";
+}
+
+std::string format_bytes_human(uint64_t bytes) {
+    constexpr uint64_t kKiB = 1024ULL;
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    std::ostringstream oss;
+    oss.precision(1);
+    oss << std::fixed;
+    if (bytes >= kGiB) {
+        oss << (static_cast<double>(bytes) / static_cast<double>(kGiB)) << " GiB";
+    } else if (bytes >= kMiB) {
+        oss << (static_cast<double>(bytes) / static_cast<double>(kMiB)) << " MiB";
+    } else if (bytes >= kKiB) {
+        oss << (static_cast<double>(bytes) / static_cast<double>(kKiB)) << " KiB";
+    } else {
+        oss << bytes << " B";
+    }
+    return oss.str();
+}
 
 std::optional<PersistedMetaInfo> parse_persisted_meta(
     const std::filesystem::path& path,
@@ -614,6 +659,11 @@ std::optional<PersistedMetaInfo> parse_persisted_meta(
     if (const auto* up = root.find("user_paused")) {
         if (const auto b = up->as_bool()) {
             out.user_paused = *b;
+        }
+    }
+    if (const auto* dp = root.find("disk_paused")) {
+        if (const auto b = dp->as_bool()) {
+            out.disk_paused = *b;
         }
     }
     if (const auto* mu = root.find("magnet_uri")) {
@@ -792,6 +842,78 @@ void sync_routes_and_antileak_impl(
 }
 
 }  // namespace
+
+// -----------------------------------------------------------------------------
+// Disk Space Monitoring
+// -----------------------------------------------------------------------------
+
+DiskStatusSnapshot query_disk_status(const std::filesystem::path& target_dir,
+                                     uint64_t warn_threshold_bytes) {
+    DiskStatusSnapshot out{};
+    out.path = target_dir.string();
+    out.warn_threshold_bytes = warn_threshold_bytes;
+    out.status = "unknown";
+    out.state = DiskSpaceState::Unknown;
+
+    if (target_dir.empty()) {
+        out.error = "save_dir is empty";
+        return out;
+    }
+
+    std::filesystem::path probe = target_dir.lexically_normal();
+    if (probe.is_relative()) {
+        std::error_code abs_ec;
+        const auto abs_p = std::filesystem::absolute(probe, abs_ec);
+        if (!abs_ec && !abs_p.empty()) {
+            probe = abs_p.lexically_normal();
+        }
+    }
+
+    std::filesystem::path existing_dir;
+    for (int depth = 0; depth < 256 && !probe.empty(); ++depth) {
+        std::error_code ex_ec;
+        if (std::filesystem::exists(probe, ex_ec) && !ex_ec) {
+            std::error_code dir_ec;
+            if (std::filesystem::is_directory(probe, dir_ec) && !dir_ec) {
+                existing_dir = probe;
+                break;
+            }
+        }
+        const auto parent = probe.parent_path();
+        if (parent.empty() || parent == probe) {
+            break;
+        }
+        probe = parent;
+    }
+
+    if (existing_dir.empty()) {
+        out.error = "No existing ancestor directory found";
+        return out;
+    }
+
+    std::error_code sp_ec;
+    const auto sp = std::filesystem::space(existing_dir, sp_ec);
+    if (sp_ec || sp.capacity == static_cast<std::uintmax_t>(-1) ||
+        sp.available == static_cast<std::uintmax_t>(-1)) {
+        out.error = sp_ec ? sp_ec.message() : "filesystem space unavailable";
+        return out;
+    }
+
+    out.available_bytes = static_cast<uint64_t>(sp.available);
+    out.total_bytes = static_cast<uint64_t>(sp.capacity);
+    if (out.available_bytes < kDiskCriticalFreeBytes) {
+        out.state = DiskSpaceState::Full;
+        out.status = "full";
+    } else if (warn_threshold_bytes > 0u &&
+               out.available_bytes < warn_threshold_bytes) {
+        out.state = DiskSpaceState::Low;
+        out.status = "low";
+    } else {
+        out.state = DiskSpaceState::Ok;
+        out.status = "ok";
+    }
+    return out;
+}
 
 // -----------------------------------------------------------------------------
 // State Directory Resolution
@@ -1091,6 +1213,26 @@ common::Result<void> TorrentEngine::start() {
         (deps_.config_mgr != nullptr)
             ? init_pol.config.general.enable_lsd
             : (options_.enable_lsd || init_pol.config.general.enable_lsd);
+    const bool eff_upnp =
+        (deps_.config_mgr != nullptr)
+            ? (init_pol.config.general.enable_upnp || options_.enable_upnp)
+            : options_.enable_upnp;
+    const bool eff_natpmp =
+        (deps_.config_mgr != nullptr)
+            ? (init_pol.config.general.enable_natpmp || options_.enable_natpmp)
+            : options_.enable_natpmp;
+    const uint64_t eff_disk_warn =
+        (deps_.config_mgr != nullptr && options_.disk_warn_free_bytes == 1073741824ULL)
+            ? init_pol.config.general.disk_warn_free_bytes
+            : options_.disk_warn_free_bytes;
+    const bool eff_pause_disk_full =
+        (deps_.config_mgr != nullptr && options_.pause_on_disk_full)
+            ? init_pol.config.general.pause_on_disk_full
+            : options_.pause_on_disk_full;
+    const std::string eff_save_dir =
+        !init_pol.config.general.save_dir.empty()
+            ? init_pol.config.general.save_dir
+            : config::default_save_dir();
 
     {
         std::lock_guard<std::mutex> plk(policy_mutex_);
@@ -1111,6 +1253,12 @@ common::Result<void> TorrentEngine::start() {
             init_pol.config.general.max_connections_per_torrent;
         applied_enable_pex_ = init_pol.config.general.enable_pex;
         applied_enable_lsd_ = eff_lsd;
+        applied_enable_upnp_ = eff_upnp;
+        applied_enable_natpmp_ = eff_natpmp;
+        effective_disk_warn_bytes_ = eff_disk_warn;
+        effective_pause_on_disk_full_ = eff_pause_disk_full;
+        effective_save_dir_ = eff_save_dir;
+        last_synced_general_ = init_pol.config.general;
         ip_to_wan_ = init_pol.ip_to_wan;
         wan_to_fwmark_ = init_pol.wan_to_fwmark;
     }
@@ -1118,8 +1266,8 @@ common::Result<void> TorrentEngine::start() {
     lt::settings_pack sp;
     sp.set_str(lt::settings_pack::user_agent, options_.user_agent);
     sp.set_str(lt::settings_pack::peer_fingerprint, options_.peer_fingerprint);
-    sp.set_bool(lt::settings_pack::enable_upnp, options_.enable_upnp);
-    sp.set_bool(lt::settings_pack::enable_natpmp, options_.enable_natpmp);
+    sp.set_bool(lt::settings_pack::enable_upnp, eff_upnp);
+    sp.set_bool(lt::settings_pack::enable_natpmp, eff_natpmp);
     sp.set_bool(lt::settings_pack::enable_lsd, eff_lsd);
     sp.set_int(lt::settings_pack::download_rate_limit,
                clamp_rate_limit(init_pol.config.general.max_download_rate_bps));
@@ -1270,6 +1418,7 @@ common::Result<void> TorrentEngine::start() {
     pump_thread_ = std::thread([this]() { pump_loop(); });
 
     sync_wan_network_policy();
+    run_disk_check_internal();
     return common::Result<void>::ok();
 }
 
@@ -1351,9 +1500,18 @@ void TorrentEngine::stop() {
         applied_routes_.clear();
         current_listen_interfaces_.clear();
         current_outgoing_interfaces_.clear();
+        last_synced_general_.reset();
+    }
+    {
+        std::lock_guard<std::mutex> dlk(disk_mutex_);
+        disk_state_ = DiskSpaceState::Unknown;
+        last_disk_status_ = DiskStatusSnapshot{};
+        enospc_triggered_ = false;
+        enospc_path_.clear();
     }
     tracker_endpoints_.clear();
     all_wans_down_paused_.store(false, std::memory_order_release);
+    disk_full_paused_.store(false, std::memory_order_release);
     warned_strict_unmarked_.store(false, std::memory_order_release);
 
     lifecycle_state_.store(LifecycleState::Stopped, std::memory_order_release);
@@ -1466,7 +1624,10 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
         }
         const bool global_paused =
             all_wans_down_paused_.load(std::memory_order_acquire);
-        if (global_paused) {
+        const bool disk_paused =
+            disk_full_paused_.load(std::memory_order_acquire);
+        const bool effective_paused = global_paused || disk_paused;
+        if (effective_paused) {
             atp.flags |= lt::torrent_flags::paused;
         } else {
             atp.flags &= ~lt::torrent_flags::paused;
@@ -1497,7 +1658,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
         if (deps_.verifier != nullptr) {
             deps_.verifier->register_torrent(
                 verifier::make_verify_spec_from_torrent_info(canonical_id, *ti));
-            if (global_paused) {
+            if (effective_paused) {
                 deps_.verifier->set_torrent_paused(canonical_id, true);
             }
         }
@@ -1512,8 +1673,10 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
                                   effective_save_dir,
                                   num_pieces,
                                   false,
+                                  disk_paused,
                                   th,
                                   {},
+                                  std::nullopt,
                               });
         }
 
@@ -1534,6 +1697,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
                 meta_rec.id = canonical_id;
                 meta_rec.save_dir = effective_save_dir;
                 meta_rec.user_paused = false;
+                meta_rec.disk_paused = disk_paused;
                 write_meta_locked(meta_rec);
             }
             request_save_resume_data(th, lt::torrent_handle::save_info_dict);
@@ -1648,7 +1812,10 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
         }
         const bool global_paused =
             all_wans_down_paused_.load(std::memory_order_acquire);
-        if (global_paused) {
+        const bool disk_paused =
+            disk_full_paused_.load(std::memory_order_acquire);
+        const bool effective_paused = global_paused || disk_paused;
+        if (effective_paused) {
             atp.flags |= lt::torrent_flags::paused;
         } else {
             atp.flags &= ~lt::torrent_flags::paused;
@@ -1686,7 +1853,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
                                        : verifier::TorrentHashProtocol::V2Sha256)
                                 : verifier::TorrentHashProtocol::V1Sha1;
             deps_.verifier->register_torrent(spec);
-            if (global_paused) {
+            if (effective_paused) {
                 deps_.verifier->set_torrent_paused(canonical_id, true);
             }
         }
@@ -1701,8 +1868,10 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
                                   effective_save_dir,
                                   0,
                                   false,
+                                  disk_paused,
                                   th,
                                   std::string(magnet_uri),
+                                  std::nullopt,
                               });
         }
 
@@ -1722,6 +1891,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
             meta_rec.id = canonical_id;
             meta_rec.save_dir = effective_save_dir;
             meta_rec.user_paused = false;
+            meta_rec.disk_paused = disk_paused;
             meta_rec.magnet_uri = std::string(magnet_uri);
             write_meta_locked(meta_rec);
         }
@@ -1807,6 +1977,7 @@ common::Result<void> TorrentEngine::resume_torrent(
         }
         auto& rec = torrents_.at(key);
         rec.user_paused = false;
+        rec.disk_paused = false;
         rec_copy = rec;
         th = rec.handle;
     }
@@ -2085,7 +2256,7 @@ void TorrentEngine::sync_wan_network_policy() {
     if (!is_running() || !ses_) {
         return;
     }
-    std::lock_guard<std::mutex> sync_lock(sync_mutex_);
+    std::unique_lock<std::mutex> sync_lock(sync_mutex_);
 
     const ComputedPolicy pol = compute_network_policy();
 
@@ -2132,6 +2303,7 @@ void TorrentEngine::sync_wan_network_policy() {
     bool need_apply = false;
     bool need_reopen = false;
     bool need_per_torrent_update = false;
+    bool need_disk_check = false;
     std::vector<std::string> added_dht_nodes;
     const bool eff_lsd =
         (deps_.config_mgr != nullptr)
@@ -2145,10 +2317,50 @@ void TorrentEngine::sync_wan_network_policy() {
     const bool next_enable_pex = pol.config.general.enable_pex;
     const std::vector<std::string> eff_dht_nodes =
         pol.enable_dht ? pol.dht_bootstrap_nodes : std::vector<std::string>{};
+    bool eff_upnp = false;
+    bool eff_natpmp = false;
     {
         std::lock_guard<std::mutex> plk(policy_mutex_);
         ip_to_wan_ = pol.ip_to_wan;
         wan_to_fwmark_ = pol.wan_to_fwmark;
+
+        eff_upnp = applied_enable_upnp_;
+        eff_natpmp = applied_enable_natpmp_;
+        if (deps_.config_mgr != nullptr &&
+            (!last_synced_general_.has_value() ||
+             *last_synced_general_ != pol.config.general)) {
+            const auto& g = pol.config.general;
+            if (!last_synced_general_.has_value() ||
+                last_synced_general_->enable_upnp != g.enable_upnp) {
+                eff_upnp = g.enable_upnp;
+                options_.enable_upnp = g.enable_upnp;
+            }
+            if (!last_synced_general_.has_value() ||
+                last_synced_general_->enable_natpmp != g.enable_natpmp) {
+                eff_natpmp = g.enable_natpmp;
+                options_.enable_natpmp = g.enable_natpmp;
+            }
+            if (!last_synced_general_.has_value() ||
+                last_synced_general_->disk_warn_free_bytes != g.disk_warn_free_bytes) {
+                effective_disk_warn_bytes_ = g.disk_warn_free_bytes;
+                options_.disk_warn_free_bytes = g.disk_warn_free_bytes;
+                need_disk_check = true;
+            }
+            if (!last_synced_general_.has_value() ||
+                last_synced_general_->pause_on_disk_full != g.pause_on_disk_full) {
+                effective_pause_on_disk_full_ = g.pause_on_disk_full;
+                options_.pause_on_disk_full = g.pause_on_disk_full;
+                need_disk_check = true;
+            }
+            if (!last_synced_general_.has_value() ||
+                last_synced_general_->save_dir != g.save_dir) {
+                effective_save_dir_ = !g.save_dir.empty()
+                                          ? g.save_dir
+                                          : config::default_save_dir();
+                need_disk_check = true;
+            }
+            last_synced_general_ = g;
+        }
 
         if (pol.listen_interfaces != current_listen_interfaces_ ||
             pol.enable_incoming_tcp != applied_incoming_tcp_ ||
@@ -2164,7 +2376,9 @@ void TorrentEngine::sync_wan_network_policy() {
             next_max_dl != applied_max_dl_bps_ ||
             next_max_ul != applied_max_ul_bps_ ||
             next_max_conns != applied_max_conns_ ||
-            eff_lsd != applied_enable_lsd_) {
+            eff_lsd != applied_enable_lsd_ ||
+            eff_upnp != applied_enable_upnp_ ||
+            eff_natpmp != applied_enable_natpmp_) {
             need_apply = true;
         }
         if (next_max_conns_per_t != applied_max_conns_per_torrent_ ||
@@ -2196,6 +2410,8 @@ void TorrentEngine::sync_wan_network_policy() {
         applied_max_conns_per_torrent_ = next_max_conns_per_t;
         applied_enable_pex_ = next_enable_pex;
         applied_enable_lsd_ = eff_lsd;
+        applied_enable_upnp_ = eff_upnp;
+        applied_enable_natpmp_ = eff_natpmp;
     }
 
     if (need_apply) {
@@ -2213,6 +2429,8 @@ void TorrentEngine::sync_wan_network_policy() {
                     pol.enable_outgoing_utp);
         sp.set_bool(lt::settings_pack::enable_dht, pol.enable_dht);
         sp.set_bool(lt::settings_pack::enable_lsd, eff_lsd);
+        sp.set_bool(lt::settings_pack::enable_upnp, eff_upnp);
+        sp.set_bool(lt::settings_pack::enable_natpmp, eff_natpmp);
         sp.set_int(lt::settings_pack::download_rate_limit,
                    clamp_rate_limit(next_max_dl));
         sp.set_int(lt::settings_pack::upload_rate_limit,
@@ -2290,6 +2508,102 @@ void TorrentEngine::sync_wan_network_policy() {
             }
         }
     }
+
+    sync_lock.unlock();
+    if (need_disk_check) {
+        run_disk_check_internal();
+    }
+}
+
+void TorrentEngine::apply_general_policy(const config::GeneralConfig& cfg) {
+    bool upnp_natpmp_changed = false;
+    {
+        std::lock_guard<std::mutex> plk(policy_mutex_);
+        options_.enable_upnp = cfg.enable_upnp;
+        options_.enable_natpmp = cfg.enable_natpmp;
+        options_.disk_warn_free_bytes = cfg.disk_warn_free_bytes;
+        options_.pause_on_disk_full = cfg.pause_on_disk_full;
+        effective_disk_warn_bytes_ = cfg.disk_warn_free_bytes;
+        effective_pause_on_disk_full_ = cfg.pause_on_disk_full;
+        effective_save_dir_ = !cfg.save_dir.empty()
+                                  ? cfg.save_dir
+                                  : config::default_save_dir();
+        last_synced_general_ = cfg;
+        if (applied_enable_upnp_ != cfg.enable_upnp ||
+            applied_enable_natpmp_ != cfg.enable_natpmp) {
+            applied_enable_upnp_ = cfg.enable_upnp;
+            applied_enable_natpmp_ = cfg.enable_natpmp;
+            upnp_natpmp_changed = true;
+        }
+    }
+
+    std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
+    if (!is_running() || !ses_) {
+        return;
+    }
+    if (upnp_natpmp_changed) {
+        lt::settings_pack sp;
+        sp.set_bool(lt::settings_pack::enable_upnp, cfg.enable_upnp);
+        sp.set_bool(lt::settings_pack::enable_natpmp, cfg.enable_natpmp);
+        ses_->apply_settings(std::move(sp));
+    }
+    run_disk_check_internal();
+}
+
+void TorrentEngine::check_disk_space() {
+    std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
+    if (!is_running()) {
+        return;
+    }
+    run_disk_check_internal();
+}
+
+DiskStatusSnapshot TorrentEngine::disk_status() const {
+    std::string target_dir;
+    uint64_t warn_bytes = 0;
+    {
+        std::lock_guard<std::mutex> plk(policy_mutex_);
+        target_dir = effective_save_dir_;
+        warn_bytes = effective_disk_warn_bytes_;
+    }
+    if (target_dir.empty() && deps_.config_mgr != nullptr) {
+        const auto gcfg = deps_.config_mgr->snapshot().general;
+        target_dir = gcfg.save_dir;
+        warn_bytes = gcfg.disk_warn_free_bytes;
+    }
+    if (target_dir.empty()) {
+        target_dir = config::default_save_dir();
+    }
+
+    std::lock_guard<std::mutex> dlk(disk_mutex_);
+    if (last_disk_status_.state != DiskSpaceState::Unknown ||
+        !last_disk_status_.path.empty()) {
+        return last_disk_status_;
+    }
+    return query_disk_status(std::filesystem::path(target_dir), warn_bytes);
+}
+
+DiskSpaceState TorrentEngine::disk_space_state() const noexcept {
+    std::lock_guard<std::mutex> dlk(disk_mutex_);
+    return disk_state_;
+}
+
+bool TorrentEngine::upnp_enabled() const {
+    std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
+    if (is_running() && ses_) {
+        return ses_->get_settings().get_bool(lt::settings_pack::enable_upnp);
+    }
+    std::lock_guard<std::mutex> plk(policy_mutex_);
+    return applied_enable_upnp_ || options_.enable_upnp;
+}
+
+bool TorrentEngine::natpmp_enabled() const {
+    std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
+    if (is_running() && ses_) {
+        return ses_->get_settings().get_bool(lt::settings_pack::enable_natpmp);
+    }
+    std::lock_guard<std::mutex> plk(policy_mutex_);
+    return applied_enable_natpmp_ || options_.enable_natpmp;
 }
 
 void TorrentEngine::reannounce_healthy_wans() {
@@ -2334,6 +2648,7 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
         std::string id;
         lt::torrent_handle handle;
         bool user_paused;
+        bool disk_paused;
     };
     std::vector<Target> targets;
     {
@@ -2341,7 +2656,8 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
         targets.reserve(torrents_.size());
         for (const auto& [id, rec] : torrents_) {
             (void)id;
-            targets.push_back(Target{rec.id, rec.handle, rec.user_paused});
+            targets.push_back(
+                Target{rec.id, rec.handle, rec.user_paused, rec.disk_paused});
         }
     }
 
@@ -2351,7 +2667,7 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
                 t.handle.unset_flags(lt::torrent_flags::auto_managed);
                 if (paused) {
                     t.handle.pause();
-                } else if (!t.user_paused) {
+                } else if (!t.user_paused && !t.disk_paused) {
                     t.handle.resume();
                     if (was_paused) {
                         t.handle.force_reannounce(
@@ -2363,7 +2679,8 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
             }
         }
         if (deps_.verifier != nullptr) {
-            deps_.verifier->set_torrent_paused(t.id, paused || t.user_paused);
+            deps_.verifier->set_torrent_paused(
+                t.id, paused || t.user_paused || t.disk_paused);
         }
     }
 }
@@ -2417,7 +2734,7 @@ stats::TorrentTelemetrySnapshot TorrentEngine::build_torrent_summary(
         snap.eta_sec = -1;
     }
 
-    snap.paused = rec.user_paused || global_paused ||
+    snap.paused = rec.user_paused || rec.disk_paused || global_paused ||
                   static_cast<bool>(st.flags & lt::torrent_flags::paused);
     snap.state = torrent_state_string(st, snap.paused);
 
@@ -3501,6 +3818,9 @@ void TorrentEngine::write_meta_locked(const TorrentRecord& rec) {
     obj.emplace("id", stats::JsonValue(rec.id));
     obj.emplace("save_dir", stats::JsonValue(rec.save_dir));
     obj.emplace("user_paused", stats::JsonValue(rec.user_paused));
+    if (rec.disk_paused) {
+        obj.emplace("disk_paused", stats::JsonValue(true));
+    }
     if (!rec.magnet_uri.empty()) {
         obj.emplace("magnet_uri", stats::JsonValue(rec.magnet_uri));
     }
@@ -3867,7 +4187,8 @@ void TorrentEngine::restore_persisted_torrents() {
         } else {
             atp.flags &= ~lt::torrent_flags::disable_pex;
         }
-        const bool effective_paused = meta.user_paused || global_paused;
+        const bool effective_paused =
+            meta.user_paused || meta.disk_paused || global_paused;
         if (effective_paused) {
             atp.flags |= lt::torrent_flags::paused;
         } else {
@@ -3967,11 +4288,306 @@ void TorrentEngine::restore_persisted_torrents() {
                                   effective_save_dir,
                                   num_pieces,
                                   meta.user_paused,
+                                  meta.disk_paused,
                                   th,
                                   magnet_text,
+                                  std::nullopt,
                               });
         }
     }
+}
+
+void TorrentEngine::pause_downloading_torrents_for_disk_full() {
+    if (!is_running() || !ses_) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
+    struct Candidate {
+        std::string id;
+        lt::torrent_handle handle;
+    };
+    std::vector<Candidate> candidates;
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        candidates.reserve(torrents_.size());
+        for (const auto& [id, rec] : torrents_) {
+            (void)id;
+            if (!rec.user_paused && !rec.disk_paused && rec.handle.is_valid()) {
+                candidates.push_back(Candidate{rec.id, rec.handle});
+            }
+        }
+    }
+
+    std::vector<std::string> paused_ids;
+    for (const auto& c : candidates) {
+        try {
+            const lt::torrent_status st = c.handle.status({});
+            if (st.is_finished || st.is_seeding) {
+                continue;
+            }
+            c.handle.unset_flags(lt::torrent_flags::auto_managed);
+            c.handle.pause();
+            paused_ids.push_back(c.id);
+        } catch (const lt::system_error&) {
+        }
+    }
+
+    if (paused_ids.empty()) {
+        return;
+    }
+
+    std::vector<TorrentRecord> meta_updates;
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        for (const auto& pid : paused_ids) {
+            if (const auto it = torrents_.find(pid); it != torrents_.end()) {
+                it->second.disk_paused = true;
+                if (deps_.verifier != nullptr) {
+                    deps_.verifier->set_torrent_paused(it->second.id, true);
+                }
+                if (persistence_enabled()) {
+                    meta_updates.push_back(it->second);
+                }
+            }
+        }
+    }
+
+    if (!meta_updates.empty()) {
+        std::lock_guard<std::mutex> io_lock(state_io_mutex_);
+        for (const auto& rec : meta_updates) {
+            write_meta_locked(rec);
+        }
+    }
+}
+
+void TorrentEngine::run_disk_check_internal(
+    bool force_enospc,
+    const std::filesystem::path& enospc_dir) {
+    std::lock_guard<std::mutex> disk_op_lock(disk_op_mutex_);
+
+    std::string target_dir;
+    uint64_t warn_bytes = 0;
+    bool pause_on_full = true;
+    {
+        std::lock_guard<std::mutex> plk(policy_mutex_);
+        target_dir = effective_save_dir_;
+        warn_bytes = effective_disk_warn_bytes_;
+        pause_on_full = effective_pause_on_disk_full_;
+    }
+    if (target_dir.empty() && deps_.config_mgr != nullptr) {
+        const auto gcfg = deps_.config_mgr->snapshot().general;
+        target_dir = gcfg.save_dir;
+        warn_bytes = gcfg.disk_warn_free_bytes;
+        pause_on_full = gcfg.pause_on_disk_full;
+    }
+    if (target_dir.empty()) {
+        target_dir = config::default_save_dir();
+    }
+
+    const std::filesystem::path primary_path(target_dir);
+    auto probe_fn = [&](const std::filesystem::path& p,
+                        uint64_t w) -> DiskStatusSnapshot {
+        if (deps_.disk_status_probe) {
+            return deps_.disk_status_probe(p, w);
+        }
+        return query_disk_status(p, w);
+    };
+
+    DiskStatusSnapshot snap = probe_fn(primary_path, warn_bytes);
+
+    std::filesystem::path prev_enospc_path;
+    bool prev_enospc = false;
+    {
+        std::lock_guard<std::mutex> dlk(disk_mutex_);
+        prev_enospc = enospc_triggered_;
+        prev_enospc_path = enospc_path_;
+    }
+
+    if (prev_enospc && !prev_enospc_path.empty() &&
+        prev_enospc_path != primary_path) {
+        const DiskStatusSnapshot enospc_snap =
+            probe_fn(prev_enospc_path, warn_bytes);
+        if (enospc_snap.state != DiskSpaceState::Unknown &&
+            (snap.state == DiskSpaceState::Unknown ||
+             enospc_snap.available_bytes < snap.available_bytes)) {
+            snap = enospc_snap;
+        }
+    }
+
+    const uint64_t warn_hyst =
+        (warn_bytes <=
+         (std::numeric_limits<uint64_t>::max() - warn_bytes / 10ULL))
+            ? (warn_bytes + warn_bytes / 10ULL)
+            : std::numeric_limits<uint64_t>::max();
+    const uint64_t recovery_ok_threshold =
+        std::max<uint64_t>(kDiskCriticalFreeBytes * 2ULL, warn_hyst);
+
+    DiskSpaceState prev_state = DiskSpaceState::Unknown;
+    DiskSpaceState next_state = DiskSpaceState::Unknown;
+    bool should_pause = false;
+
+    {
+        std::lock_guard<std::mutex> dlk(disk_mutex_);
+        prev_state = disk_state_;
+
+        if (force_enospc) {
+            next_state = DiskSpaceState::Full;
+            enospc_triggered_ = true;
+            enospc_path_ = !enospc_dir.empty() ? enospc_dir : primary_path;
+            if (snap.state == DiskSpaceState::Unknown) {
+                snap.path = enospc_path_.string();
+                snap.warn_threshold_bytes = warn_bytes;
+            }
+        } else if (snap.state == DiskSpaceState::Unknown) {
+            if (enospc_triggered_) {
+                next_state = DiskSpaceState::Full;
+            } else {
+                next_state = prev_state;
+            }
+        } else if (snap.available_bytes < kDiskCriticalFreeBytes) {
+            next_state = DiskSpaceState::Full;
+        } else if (enospc_triggered_) {
+            if (snap.available_bytes >= recovery_ok_threshold) {
+                enospc_triggered_ = false;
+                enospc_path_.clear();
+                next_state = DiskSpaceState::Ok;
+            } else {
+                next_state = DiskSpaceState::Full;
+            }
+        } else if (prev_state == DiskSpaceState::Full) {
+            if (snap.available_bytes >= recovery_ok_threshold) {
+                next_state = DiskSpaceState::Ok;
+            } else if (snap.available_bytes >= kDiskCriticalFreeBytes * 2ULL &&
+                       warn_bytes > 0u &&
+                       snap.available_bytes < recovery_ok_threshold) {
+                next_state = DiskSpaceState::Low;
+            } else {
+                next_state = DiskSpaceState::Full;
+            }
+        } else if (prev_state == DiskSpaceState::Low) {
+            if (warn_bytes == 0u ||
+                snap.available_bytes >= recovery_ok_threshold) {
+                next_state = DiskSpaceState::Ok;
+            } else {
+                next_state = DiskSpaceState::Low;
+            }
+        } else {
+            if (warn_bytes > 0u && snap.available_bytes < warn_bytes) {
+                next_state = DiskSpaceState::Low;
+            } else {
+                next_state = DiskSpaceState::Ok;
+            }
+        }
+
+        disk_state_ = next_state;
+        snap.state = next_state;
+        snap.status = disk_state_string(next_state);
+        last_disk_status_ = snap;
+        disk_full_paused_.store(
+            next_state == DiskSpaceState::Full && pause_on_full,
+            std::memory_order_release);
+        should_pause =
+            (next_state == DiskSpaceState::Full && pause_on_full &&
+             (prev_state != DiskSpaceState::Full || force_enospc));
+    }
+
+    if (should_pause) {
+        pause_downloading_torrents_for_disk_full();
+    }
+
+    if (next_state != prev_state) {
+        if (next_state == DiskSpaceState::Full) {
+            const auto fe = diag::translate_error(
+                ENOSPC, "disk_full", "disk_full");
+            const std::string msg =
+                fe.summary + " (" + format_bytes_human(snap.available_bytes) +
+                " free at '" + snap.path + "'). " + fe.hint;
+            if (deps_.logger != nullptr) {
+                deps_.logger->error("engine", msg);
+            }
+            if (deps_.alerts != nullptr) {
+                deps_.alerts->push_alert(
+                    diag::AlertSeverity::Error, "engine",
+                    "disk_space_full", msg);
+            }
+            if (deps_.on_desktop_notify) {
+                platform::DesktopNotification n{};
+                n.dedup_key = "disk_space_full";
+                n.title = "JumpUp: Disk Space Full";
+                n.body = msg;
+                n.urgency = platform::NotificationUrgency::Critical;
+                n.category = "device.error";
+                deps_.on_desktop_notify(n);
+            }
+        } else if (next_state == DiskSpaceState::Low &&
+                   prev_state != DiskSpaceState::Full) {
+            const std::string msg =
+                "Low free disk space at '" + snap.path + "': " +
+                format_bytes_human(snap.available_bytes) + " free (warning threshold " +
+                format_bytes_human(warn_bytes) + ").";
+            if (deps_.logger != nullptr) {
+                deps_.logger->warn("engine", msg);
+            }
+            if (deps_.alerts != nullptr) {
+                deps_.alerts->push_alert(
+                    diag::AlertSeverity::Warning, "engine",
+                    "disk_space_low", msg);
+            }
+            if (deps_.on_desktop_notify) {
+                platform::DesktopNotification n{};
+                n.dedup_key = "disk_space_low";
+                n.title = "JumpUp: Low Disk Space";
+                n.body = msg;
+                n.urgency = platform::NotificationUrgency::Normal;
+                n.category = "device";
+                deps_.on_desktop_notify(n);
+            }
+        } else if (next_state == DiskSpaceState::Ok &&
+                   (prev_state == DiskSpaceState::Full ||
+                    prev_state == DiskSpaceState::Low)) {
+            const std::string msg =
+                "Free disk space recovered at '" + snap.path + "' (" +
+                format_bytes_human(snap.available_bytes) +
+                " free). Any disk-paused torrents remain paused until resumed manually.";
+            if (deps_.logger != nullptr) {
+                deps_.logger->info("engine", msg);
+            }
+            if (deps_.alerts != nullptr) {
+                deps_.alerts->push_alert(
+                    diag::AlertSeverity::Info, "engine",
+                    "disk_space_ok", msg);
+            }
+            if (deps_.on_desktop_notify) {
+                platform::DesktopNotification n{};
+                n.dedup_key = "disk_space_ok";
+                n.title = "JumpUp: Disk Space Recovered";
+                n.body = msg;
+                n.urgency = platform::NotificationUrgency::Normal;
+                n.category = "device";
+                deps_.on_desktop_notify(n);
+            }
+        }
+    }
+}
+
+void TorrentEngine::handle_disk_enospc_alert(
+    const std::string& tid,
+    const std::filesystem::path& alert_path) {
+    std::filesystem::path enospc_dir;
+    if (!tid.empty()) {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        if (const auto it = torrents_.find(tid); it != torrents_.end()) {
+            if (!it->second.save_dir.empty()) {
+                enospc_dir = std::filesystem::path(it->second.save_dir);
+            }
+        }
+    }
+    if (enospc_dir.empty() && !alert_path.empty()) {
+        enospc_dir = alert_path.has_parent_path() ? alert_path.parent_path()
+                                                  : alert_path;
+    }
+    run_disk_check_internal(/*force_enospc=*/true, enospc_dir);
 }
 
 void TorrentEngine::pump_loop() {
@@ -3983,6 +4599,7 @@ void TorrentEngine::pump_loop() {
     auto last_stats_flush = std::chrono::steady_clock::now();
     auto last_endgame_eval = std::chrono::steady_clock::now();
     auto last_resume_save = std::chrono::steady_clock::now();
+    auto last_disk_check = std::chrono::steady_clock::now();
 
     for (;;) {
         {
@@ -4162,12 +4779,74 @@ void TorrentEngine::pump_loop() {
                 }
             } else if (const auto* tfa =
                            lt::alert_cast<lt::torrent_finished_alert>(al)) {
+                if (torrent_tracked && tfa->handle.is_valid()) {
+                    std::string tname;
+                    std::string tsave_dir;
+                    bool should_notify = false;
+                    const auto steady_now = std::chrono::steady_clock::now();
+                    {
+                        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+                        if (const auto it = torrents_.find(tid);
+                            it != torrents_.end()) {
+                            tname = it->second.name;
+                            tsave_dir = it->second.save_dir;
+                            if (!it->second.last_finished_notify_at.has_value() ||
+                                (steady_now -
+                                 *it->second.last_finished_notify_at) >=
+                                    std::chrono::hours(1)) {
+                                it->second.last_finished_notify_at = steady_now;
+                                should_notify = true;
+                            }
+                        }
+                    }
+                    if (tname.empty()) {
+                        try {
+                            const auto st = tfa->handle.status(
+                                lt::torrent_handle::query_name);
+                            tname = st.name;
+                        } catch (const lt::system_error&) {
+                        }
+                    }
+                    if (should_notify && deps_.on_desktop_notify) {
+                        platform::DesktopNotification notif{};
+                        notif.dedup_key = "done:" + tid;
+                        notif.title = tname.empty()
+                                          ? std::string("Torrent Completed")
+                                          : ("Torrent Completed: " + tname);
+                        notif.body = tsave_dir.empty()
+                                         ? std::string("Download finished and verified.")
+                                         : ("Saved to " + tsave_dir);
+                        notif.urgency = platform::NotificationUrgency::Normal;
+                        notif.category = "transfer.complete";
+                        deps_.on_desktop_notify(notif);
+                    }
+                }
                 if (persistence_enabled() && torrent_tracked &&
                     tfa->handle.is_valid()) {
                     request_save_resume_data(
                         tfa->handle,
                         lt::torrent_handle::save_info_dict |
                             lt::torrent_handle::flush_disk_cache);
+                }
+            } else if (const auto* fea =
+                           lt::alert_cast<lt::file_error_alert>(al)) {
+                if (is_enospc_error(fea->error)) {
+                    const char* fp = fea->filename();
+                    handle_disk_enospc_alert(
+                        tid,
+                        (fp != nullptr && fp[0] != '\0')
+                            ? std::filesystem::path(fp)
+                            : std::filesystem::path{});
+                }
+            } else if (const auto* smfa =
+                           lt::alert_cast<lt::storage_moved_failed_alert>(al)) {
+                if (is_enospc_error(smfa->error)) {
+                    const char* fp = smfa->file_path();
+                    handle_disk_enospc_alert(
+                        tid,
+                        (fp != nullptr && fp[0] != '\0')
+                            ? std::filesystem::path(fp)
+                            : std::filesystem::path{});
                 }
             } else if (const auto* tca =
                            lt::alert_cast<lt::torrent_checked_alert>(al)) {
@@ -4205,18 +4884,20 @@ void TorrentEngine::pump_loop() {
                     std::lock_guard<std::mutex> io_lock(state_io_mutex_);
                     bool still_tracked = false;
                     bool user_paused = false;
+                    bool disk_paused = false;
                     {
                         std::lock_guard<std::mutex> tlk(torrents_mutex_);
                         if (const auto it = torrents_.find(sra_tid);
                             it != torrents_.end()) {
                             still_tracked = true;
                             user_paused = it->second.user_paused;
+                            disk_paused = it->second.disk_paused;
                         }
                     }
                     if (still_tracked) {
                         lt::add_torrent_params params = std::move(sra->params);
                         params.flags &= ~lt::torrent_flags::auto_managed;
-                        if (user_paused) {
+                        if (user_paused || disk_paused) {
                             params.flags |= lt::torrent_flags::paused;
                         } else {
                             params.flags &= ~lt::torrent_flags::paused;
@@ -4376,6 +5057,12 @@ void TorrentEngine::pump_loop() {
                 } catch (const lt::system_error&) {
                 }
             }
+        }
+
+        if (options_.disk_check_interval.count() > 0 &&
+            (now - last_disk_check) >= options_.disk_check_interval) {
+            last_disk_check = now;
+            run_disk_check_internal();
         }
 
         if ((now - last_stats_flush) >= options_.stats_poll_interval) {

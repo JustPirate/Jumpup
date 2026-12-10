@@ -68,12 +68,16 @@ endif()
 
 add_library(jumpup_common STATIC
     src/common/types.cpp
+    src/common/crypto.cpp
 )
 target_include_directories(jumpup_common
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 target_compile_features(jumpup_common PUBLIC cxx_std_20)
+if(WIN32)
+    target_link_libraries(jumpup_common PRIVATE bcrypt)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/route.cmake" OPTIONAL)
@@ -85,6 +89,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/config.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/diag.cmake" OPTIONAL)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/desktop.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/net_discover.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/health_mon.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/bw_meter.cmake" OPTIONAL)

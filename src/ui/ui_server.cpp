@@ -1,8 +1,10 @@
 #include "jumpup/ui/ui_server.hpp"
 
 #include "dashboard_assets.hpp"
+#include "jumpup/common/crypto.hpp"
 #include "jumpup/common/types.hpp"
 #include "jumpup/config/config.hpp"
+#include "jumpup/diag/error_formatter.hpp"
 #include "jumpup/stats/json.hpp"
 #include "jumpup/stats/websocket.hpp"
 
@@ -17,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <memory>
@@ -25,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -490,6 +494,7 @@ struct HttpResponse {
     std::vector<std::pair<std::string, std::string>> extra_headers{};
     std::string body{};
     bool omit_content_type = false;
+    bool trigger_shutdown = false;
 
     static HttpResponse json(int code,
                              std::string text,
@@ -507,9 +512,67 @@ struct HttpResponse {
     static HttpResponse json_error(int code,
                                    std::string text,
                                    std::string_view err_msg,
-                                   std::vector<std::pair<std::string, std::string>> extra = {}) {
+                                   std::vector<std::pair<std::string, std::string>> extra = {},
+                                   std::string_view error_code = {}) {
+        const std::string fallback_code = [&]() -> std::string {
+            if (!error_code.empty()) {
+                return std::string(error_code);
+            }
+            switch (code) {
+                case 400:
+                    return "bad_request";
+                case 401:
+                    return "auth_required";
+                case 403:
+                    return "forbidden";
+                case 404:
+                    return "not_found";
+                case 405:
+                    return "method_not_allowed";
+                case 408:
+                    return "request_timeout";
+                case 413:
+                    return "payload_too_large";
+                case 415:
+                    return "unsupported_media_type";
+                case 426:
+                    return "upgrade_required";
+                case 429:
+                    return "rate_limited";
+                case 431:
+                    return "header_too_large";
+                case 501:
+                    return "not_implemented";
+                case 503:
+                    return "service_unavailable";
+                default:
+                    return "internal_error";
+            }
+        }();
+        const diag::FriendlyError fe =
+            diag::translate_ui_error(fallback_code, err_msg);
         stats::JsonObject obj;
-        obj.emplace("error", std::string(err_msg));
+        obj.emplace("error", fe.summary);
+        obj.emplace("error_code", fe.code);
+        obj.emplace("error_hint", fe.hint);
+        return json(code, std::move(text),
+                    stats::dump_json(stats::JsonValue(std::move(obj))),
+                    std::move(extra));
+    }
+
+    static HttpResponse friendly_errno_error(
+        int code,
+        std::string text,
+        int err_no,
+        std::string_view raw_msg,
+        std::string_view context = {},
+        std::vector<std::pair<std::string, std::string>> extra = {}) {
+        const diag::FriendlyError fe =
+            diag::translate_error(err_no, raw_msg, context);
+        stats::JsonObject obj;
+        obj.emplace("error", fe.summary);
+        obj.emplace("error_code", fe.code);
+        obj.emplace("error_hint", fe.hint);
         return json(code, std::move(text),
                     stats::dump_json(stats::JsonValue(std::move(obj))),
                     std::move(extra));
@@ -517,18 +580,29 @@ struct HttpResponse {
 
     static HttpResponse method_not_allowed(std::string allow_methods) {
         return json_error(405, "Method Not Allowed", "Method not allowed",
-                          {{"Allow", std::move(allow_methods)}});
+                          {{"Allow", std::move(allow_methods)}},
+                          "method_not_allowed");
     }
 };
 
 std::string serialize_http_response(const HttpResponse& r) {
     std::string out;
-    out.reserve(256u + r.body.size());
+    out.reserve(512u + r.body.size());
     out.append("HTTP/1.1 ");
     out.append(std::to_string(r.status_code));
     out.push_back(' ');
     out.append(r.status_text);
-    out.append("\r\nConnection: close\r\nCache-Control: no-store\r\n");
+    out.append(
+        "\r\nConnection: close\r\n"
+        "Cache-Control: no-store\r\n"
+        "X-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: DENY\r\n"
+        "Referrer-Policy: no-referrer\r\n"
+        "Content-Security-Policy: default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "connect-src 'self' ws: wss:; "
+        "img-src 'self' data:\r\n");
     if (!r.omit_content_type && !r.content_type.empty()) {
         out.append("Content-Type: ");
         out.append(r.content_type);
@@ -734,6 +808,491 @@ stats::InterfaceTelemetrySnapshot synthesize_interface_from_policy(
     return s;
 }
 
+bool is_loopback_peer(const sockaddr_storage& addr) noexcept {
+    if (addr.ss_family == AF_INET) {
+        const auto* sin = reinterpret_cast<const sockaddr_in*>(&addr);
+        const uint32_t ip_host = ntohl(sin->sin_addr.s_addr);
+        return (ip_host & 0xFF000000u) == 0x7F000000u;
+    }
+    if (addr.ss_family == AF_INET6) {
+        const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(&addr);
+        const uint8_t* b = sin6->sin6_addr.s6_addr;
+        bool is_v6_loopback = true;
+        for (int i = 0; i < 15; ++i) {
+            if (b[i] != 0u) {
+                is_v6_loopback = false;
+                break;
+            }
+        }
+        if (is_v6_loopback && b[15] == 1u) {
+            return true;
+        }
+        bool is_v4_mapped = true;
+        for (int i = 0; i < 10; ++i) {
+            if (b[i] != 0u) {
+                is_v4_mapped = false;
+                break;
+            }
+        }
+        if (is_v4_mapped && b[10] == 0xFFu && b[11] == 0xFFu) {
+            return b[12] == 127u;
+        }
+        return false;
+    }
+    return false;
+}
+
+std::string remote_ip_string(const sockaddr_storage& addr) {
+    char buf[INET6_ADDRSTRLEN]{};
+    if (addr.ss_family == AF_INET) {
+        const auto* sin = reinterpret_cast<const sockaddr_in*>(&addr);
+        if (::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != nullptr) {
+            return std::string(buf);
+        }
+    } else if (addr.ss_family == AF_INET6) {
+        const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(&addr);
+        const uint8_t* b = sin6->sin6_addr.s6_addr;
+        bool is_v4_mapped = true;
+        for (int i = 0; i < 10; ++i) {
+            if (b[i] != 0u) {
+                is_v4_mapped = false;
+                break;
+            }
+        }
+        if (is_v4_mapped && b[10] == 0xFFu && b[11] == 0xFFu) {
+            in_addr v4{};
+            std::memcpy(&v4, b + 12, sizeof(v4));
+            if (::inet_ntop(AF_INET, &v4, buf, sizeof(buf)) != nullptr) {
+                return std::string(buf);
+            }
+        }
+        if (::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)) != nullptr) {
+            return std::string(buf);
+        }
+    }
+    return "unknown";
+}
+
+bool has_bad_uri_or_ctl_chars(std::string_view sv) noexcept {
+    for (const char raw_ch : sv) {
+        const unsigned char ch = static_cast<unsigned char>(raw_ch);
+        if (ch < 0x20u || ch >= 0x7Fu || std::isspace(ch) != 0 ||
+            raw_ch == '@' || raw_ch == '/' || raw_ch == '\\' ||
+            raw_ch == '?' || raw_ch == '#' || raw_ch == ',') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool parse_port_1_65535(std::string_view port_sv, uint16_t& out) noexcept {
+    if (port_sv.empty() || (port_sv.size() > 1u && port_sv.front() == '0')) {
+        return false;
+    }
+    for (const char ch : port_sv) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+    }
+    uint32_t v = 0;
+    const auto [ptr, ec] =
+        std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), v, 10);
+    if (ec != std::errc{} || ptr != port_sv.data() + port_sv.size() ||
+        v < 1u || v > 65535u) {
+        return false;
+    }
+    out = static_cast<uint16_t>(v);
+    return true;
+}
+
+bool is_valid_ipv4_literal_sv(std::string_view ip) noexcept {
+    if (ip.empty()) {
+        return false;
+    }
+    uint32_t octets = 0;
+    std::size_t pos = 0;
+    while (pos <= ip.size()) {
+        const std::size_t dot = ip.find('.', pos);
+        const std::string_view part =
+            (dot == std::string_view::npos) ? ip.substr(pos)
+                                            : ip.substr(pos, dot - pos);
+        if (part.empty() || part.size() > 3u ||
+            (part.size() > 1u && part.front() == '0')) {
+            return false;
+        }
+        uint32_t val = 0;
+        for (const char ch : part) {
+            if (ch < '0' || ch > '9') {
+                return false;
+            }
+            val = val * 10u + static_cast<uint32_t>(ch - '0');
+        }
+        if (val > 255u) {
+            return false;
+        }
+        ++octets;
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        pos = dot + 1u;
+        if (pos == ip.size()) {
+            return false;
+        }
+    }
+    return octets == 4u;
+}
+
+bool is_valid_hostname_sv(std::string_view host) noexcept {
+    if (host.empty() || host.size() > 253u) {
+        return false;
+    }
+    std::size_t pos = 0;
+    std::string_view last_label{};
+    while (pos <= host.size()) {
+        const std::size_t dot = host.find('.', pos);
+        const bool is_last = (dot == std::string_view::npos);
+        const std::string_view label =
+            is_last ? host.substr(pos) : host.substr(pos, dot - pos);
+        if (label.empty() || label.size() > 63u || label.front() == '-' ||
+            label.back() == '-') {
+            return false;
+        }
+        for (const char ch : label) {
+            const bool is_alpha =
+                (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+            const bool is_digit = (ch >= '0' && ch <= '9');
+            if (!is_alpha && !is_digit && ch != '-') {
+                return false;
+            }
+        }
+        last_label = label;
+        if (is_last) {
+            break;
+        }
+        pos = dot + 1u;
+        if (pos == host.size()) {
+            return false;
+        }
+    }
+    for (const char ch : last_label) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct ParsedAuthority {
+    std::string host_lower{};
+    bool is_ipv6 = false;
+    std::optional<uint16_t> port{};
+};
+
+std::optional<ParsedAuthority> parse_authority(std::string_view raw) {
+    const std::string_view s = trim_ascii(raw);
+    if (s.empty() || has_bad_uri_or_ctl_chars(s)) {
+        return std::nullopt;
+    }
+    ParsedAuthority out{};
+    if (s.front() == '[') {
+        const std::size_t close = s.find(']');
+        if (close == std::string_view::npos || close <= 1u) {
+            return std::nullopt;
+        }
+        const std::string inner(s.substr(1u, close - 1u));
+        in6_addr in6{};
+        if (::inet_pton(AF_INET6, inner.c_str(), &in6) != 1) {
+            return std::nullopt;
+        }
+        char norm_buf[INET6_ADDRSTRLEN]{};
+        if (::inet_ntop(AF_INET6, &in6, norm_buf, sizeof(norm_buf)) == nullptr) {
+            return std::nullopt;
+        }
+        out.host_lower = ascii_lower(norm_buf);
+        out.is_ipv6 = true;
+        if (close + 1u < s.size()) {
+            if (s[close + 1u] != ':') {
+                return std::nullopt;
+            }
+            uint16_t p = 0;
+            if (!parse_port_1_65535(s.substr(close + 2u), p)) {
+                return std::nullopt;
+            }
+            out.port = p;
+        }
+        return out;
+    }
+    if (s.find('[') != std::string_view::npos ||
+        s.find(']') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::size_t colon = s.find(':');
+    std::string_view host_sv = s;
+    if (colon != std::string_view::npos) {
+        if (colon == 0u || s.find(':', colon + 1u) != std::string_view::npos) {
+            return std::nullopt;
+        }
+        host_sv = s.substr(0u, colon);
+        uint16_t p = 0;
+        if (!parse_port_1_65535(s.substr(colon + 1u), p)) {
+            return std::nullopt;
+        }
+        out.port = p;
+    }
+    if (!is_valid_ipv4_literal_sv(host_sv) && !is_valid_hostname_sv(host_sv)) {
+        return std::nullopt;
+    }
+    out.host_lower = ascii_lower(host_sv);
+    return out;
+}
+
+struct ParsedOrigin {
+    std::string scheme_lower{};
+    std::string host_lower{};
+    bool is_ipv6 = false;
+    std::optional<uint16_t> port{};
+
+    [[nodiscard]] uint16_t effective_port() const noexcept {
+        if (port.has_value()) {
+            return *port;
+        }
+        return scheme_lower == "https" ? 443u : 80u;
+    }
+};
+
+std::optional<ParsedOrigin> parse_origin(std::string_view raw) {
+    const std::string_view s = trim_ascii(raw);
+    if (s.empty()) {
+        return std::nullopt;
+    }
+    const std::string lower_prefix = ascii_lower(s.substr(0u, 8u));
+    std::string_view rest;
+    std::string scheme;
+    if (lower_prefix.rfind("http://", 0) == 0) {
+        scheme = "http";
+        rest = s.substr(7u);
+    } else if (lower_prefix == "https://") {
+        scheme = "https";
+        rest = s.substr(8u);
+    } else {
+        return std::nullopt;
+    }
+    const auto auth = parse_authority(rest);
+    if (!auth.has_value()) {
+        return std::nullopt;
+    }
+    return ParsedOrigin{std::move(scheme), auth->host_lower, auth->is_ipv6,
+                        auth->port};
+}
+
+bool is_loopback_host_lower(std::string_view host_lower) noexcept {
+    if (host_lower == "localhost" || host_lower == "::1") {
+        return true;
+    }
+    return is_valid_ipv4_literal_sv(host_lower) &&
+           host_lower.rfind("127.", 0) == 0;
+}
+
+bool is_wildcard_ip(std::string_view ip_lower) noexcept {
+    return ip_lower == "0.0.0.0" || ip_lower == "::" ||
+           ip_lower == "0:0:0:0:0:0:0:0";
+}
+
+std::optional<std::string> extract_bearer_token(std::string_view auth_hdr) {
+    const std::string_view s = trim_ascii(auth_hdr);
+    if (s.size() < 7u) {
+        return std::nullopt;
+    }
+    if (ascii_lower(s.substr(0u, 6u)) != "bearer") {
+        return std::nullopt;
+    }
+    if (s[6] != ' ' && s[6] != '\t') {
+        return std::nullopt;
+    }
+    const std::string_view tok = trim_ascii(s.substr(7u));
+    if (tok.empty()) {
+        return std::nullopt;
+    }
+    return std::string(tok);
+}
+
+std::optional<std::string> extract_cookie_value(std::string_view cookie_hdr,
+                                                std::string_view target_name) {
+    std::size_t pos = 0;
+    while (pos <= cookie_hdr.size()) {
+        const std::size_t semi = cookie_hdr.find(';', pos);
+        const std::string_view part =
+            (semi == std::string_view::npos)
+                ? cookie_hdr.substr(pos)
+                : cookie_hdr.substr(pos, semi - pos);
+        const std::size_t eq = part.find('=');
+        if (eq != std::string_view::npos) {
+            const std::string_view k = trim_ascii(part.substr(0u, eq));
+            if (k == target_name) {
+                std::string_view v = trim_ascii(part.substr(eq + 1u));
+                if (v.size() >= 2u && v.front() == '"' && v.back() == '"') {
+                    v = v.substr(1u, v.size() - 2u);
+                }
+                return std::string(v);
+            }
+        }
+        if (semi == std::string_view::npos) {
+            break;
+        }
+        pos = semi + 1u;
+    }
+    return std::nullopt;
+}
+
+std::string extract_media_type(std::string_view content_type) {
+    const std::size_t semi = content_type.find(';');
+    const std::string_view base =
+        (semi == std::string_view::npos) ? content_type
+                                         : content_type.substr(0u, semi);
+    return ascii_lower(trim_ascii(base));
+}
+
+struct PendingHttpConn {
+    SocketHandle sock = kInvalidSocket;
+    sockaddr_storage peer{};
+};
+
+struct ParsedHttpHeaders {
+    bool has_content_length = false;
+    uint64_t content_length = 0;
+    std::size_t host_count = 0;
+    std::string host{};
+    std::string origin{};
+    std::string referer{};
+    std::string authorization{};
+    std::string cookie{};
+    std::string content_type{};
+    std::string x_jumpup_token{};
+    std::string x_jumpup_local_token{};
+    std::string x_csrf_token{};
+    std::string sec_fetch_site{};
+    std::string sec_fetch_mode{};
+    bool has_sec_fetch = false;
+    std::string upgrade{};
+    std::string connection{};
+    std::string ws_key{};
+    std::string ws_ver{};
+};
+
+struct AuthContext {
+    bool authenticated = false;
+    bool has_explicit_token = false;
+    bool has_cookie_auth = false;
+    bool is_loopback = false;
+    std::string peer_ip{};
+    std::string session_payload{};
+};
+
+class LoginRateLimiter {
+public:
+    static constexpr std::size_t kMaxEntries = 1024u;
+    static constexpr uint32_t kMaxFailures = 5u;
+    static constexpr std::chrono::seconds kCooldown{30};
+    static constexpr std::chrono::minutes kStaleTtl{10};
+
+    bool is_blocked(const std::string& ip,
+                    std::chrono::steady_clock::time_point now,
+                    uint64_t* retry_after_sec = nullptr) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(ip);
+        if (it == entries_.end()) {
+            return false;
+        }
+        if (it->second.failures >= kMaxFailures) {
+            if (now < it->second.blocked_until) {
+                if (retry_after_sec != nullptr) {
+                    const auto rem =
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            it->second.blocked_until - now)
+                            .count();
+                    *retry_after_sec =
+                        static_cast<uint64_t>(std::max<long long>(1, rem));
+                }
+                return true;
+            }
+            entries_.erase(it);
+        }
+        return false;
+    }
+
+    void record_failure(const std::string& ip,
+                        std::chrono::steady_clock::time_point now) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = entries_.find(ip);
+        if (it == entries_.end()) {
+            if (entries_.size() >= kMaxEntries) {
+                prune_expired_locked(now);
+            }
+            if (entries_.size() >= kMaxEntries) {
+                evict_oldest_locked();
+            }
+            Entry e{};
+            e.failures = 1u;
+            e.last_attempt = now;
+            entries_.emplace(ip, e);
+            return;
+        }
+        if (it->second.failures >= kMaxFailures &&
+            now >= it->second.blocked_until) {
+            it->second.failures = 0u;
+        }
+        ++it->second.failures;
+        it->second.last_attempt = now;
+        if (it->second.failures >= kMaxFailures) {
+            it->second.blocked_until = now + kCooldown;
+        }
+    }
+
+    void reset(const std::string& ip) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        entries_.erase(ip);
+    }
+
+private:
+    struct Entry {
+        uint32_t failures = 0;
+        std::chrono::steady_clock::time_point last_attempt{};
+        std::chrono::steady_clock::time_point blocked_until{};
+    };
+
+    void prune_expired_locked(std::chrono::steady_clock::time_point now) {
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            const bool cooldown_expired =
+                it->second.failures >= kMaxFailures &&
+                now >= it->second.blocked_until;
+            const bool stale =
+                it->second.failures < kMaxFailures &&
+                (now - it->second.last_attempt) >= kStaleTtl;
+            if (cooldown_expired || stale) {
+                it = entries_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void evict_oldest_locked() {
+        if (entries_.empty()) {
+            return;
+        }
+        auto oldest = entries_.begin();
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->second.last_attempt < oldest->second.last_attempt) {
+                oldest = it;
+            }
+        }
+        entries_.erase(oldest);
+    }
+
+    std::mutex mutex_{};
+    std::unordered_map<std::string, Entry> entries_{};
+};
+
 }  // namespace
 
 struct UiServer::Impl {
@@ -757,6 +1316,40 @@ struct UiServer::Impl {
         if (options.worker_threads == 0u) {
             options.worker_threads = 4u;
         }
+
+        auth_required = options.auth_enabled ||
+                        !config::is_loopback_bind(options.bind) ||
+                        !options.auth_token.empty() ||
+                        !options.auth_password_hash.empty();
+        effective_auth_token = options.auth_token;
+
+        if (auto r = common::crypto::generate_random_hex_token(32u); r) {
+            csrf_secret = std::move(r.value());
+        } else {
+            crypto_init_error = r.error();
+        }
+
+        if (auto r = common::crypto::generate_random_hex_token(32u); r) {
+            session_hmac_key = std::move(r.value());
+        } else if (!crypto_init_error.has_value()) {
+            crypto_init_error = r.error();
+        }
+
+        if (auth_required && effective_auth_token.empty() &&
+            options.auth_password_hash.empty()) {
+            if (auto r = common::crypto::generate_random_hex_token(32u); r) {
+                effective_auth_token = std::move(r.value());
+            } else if (!crypto_init_error.has_value()) {
+                crypto_init_error = r.error();
+            }
+        }
+
+        for (const auto& orig_str : options.allowed_origins) {
+            if (auto parsed = parse_origin(orig_str); parsed.has_value()) {
+                allowed_origin_hosts.push_back(parsed->host_lower);
+                parsed_allowed_origins.push_back(std::move(*parsed));
+            }
+        }
     }
 
     ~Impl() { stop(); }
@@ -768,6 +1361,9 @@ struct UiServer::Impl {
         }
         if (running.load(std::memory_order_acquire)) {
             return common::Result<void>::ok();
+        }
+        if (crypto_init_error.has_value()) {
+            return common::Result<void>::err(*crypto_init_error);
         }
         if (deps.stats == nullptr) {
             return common::Result<void>::err(
@@ -810,6 +1406,7 @@ struct UiServer::Impl {
 
         const auto& addr = parsed_bind.value();
         bound_ip = addr.normalized_ip;
+        bound_ip_lower = ascii_lower(bound_ip);
         bound_is_ipv6 = addr.is_ipv6;
 
         listen_sock = ::socket(addr.family, SOCK_STREAM, IPPROTO_TCP);
@@ -821,6 +1418,17 @@ struct UiServer::Impl {
         }
 
         (void)set_listen_socket_options(listen_sock);
+        if (addr.is_ipv6 && is_wildcard_ip(bound_ip_lower)) {
+            int v6only = 0;
+#if defined(_WIN32)
+            (void)::setsockopt(listen_sock, IPPROTO_IPV6, IPV6_V6ONLY,
+                               reinterpret_cast<const char*>(&v6only),
+                               sizeof(v6only));
+#else
+            (void)::setsockopt(listen_sock, IPPROTO_IPV6, IPV6_V6ONLY,
+                               &v6only, sizeof(v6only));
+#endif
+        }
         (void)set_nonblocking(listen_sock);
 #if !defined(_WIN32)
         (void)set_cloexec(listen_sock);
@@ -981,7 +1589,7 @@ struct UiServer::Impl {
         {
             std::lock_guard<std::mutex> qlock(http_mutex);
             while (!http_queue.empty()) {
-                close_socket(http_queue.front());
+                close_socket(http_queue.front().sock);
                 http_queue.pop_front();
             }
         }
@@ -1037,7 +1645,17 @@ struct UiServer::Impl {
     std::atomic<uint16_t> bound_port{0};
     std::atomic<std::size_t> ws_client_count{0};
     std::string bound_ip{};
+    std::string bound_ip_lower{};
     bool bound_is_ipv6 = false;
+    bool auth_required = false;
+    std::string effective_auth_token{};
+    std::string csrf_secret{};
+    std::string session_hmac_key{};
+    std::atomic<uint64_t> session_epoch{1};
+    std::optional<common::Error> crypto_init_error{};
+    std::vector<ParsedOrigin> parsed_allowed_origins{};
+    std::vector<std::string> allowed_origin_hosts{};
+    LoginRateLimiter rate_limiter{};
 
     std::unique_ptr<stats::TelemetryStream> internal_stream{};
     stats::TelemetryStream* active_stream = nullptr;
@@ -1057,7 +1675,7 @@ struct UiServer::Impl {
 
     std::mutex http_mutex{};
     std::condition_variable http_cv{};
-    std::deque<SocketHandle> http_queue{};
+    std::deque<PendingHttpConn> http_queue{};
 
     std::mutex ws_pending_mutex{};
     std::vector<PendingWsUpgrade> pending_ws_upgrades{};
@@ -1248,10 +1866,249 @@ private:
             synthesize_interface_from_policy(key, fallback_policy));
     }
 
+    stats::JsonValue build_settings_json(const config::JumpUpConfig& cfg) const {
+        auto j = stats::to_json(cfg.general);
+        if (auto* obj = j.as_object()) {
+            stats::JsonObject ui_obj;
+            ui_obj.emplace("enable_tray", cfg.ui.enable_tray);
+            ui_obj.emplace("auth_enabled", cfg.ui.auth_enabled);
+            ui_obj.emplace("auth_required", auth_required);
+            obj->emplace("ui", std::move(ui_obj));
+        }
+        return j;
+    }
+
+    std::string make_csrf_token(std::string_view scope) const {
+        const auto mac = common::crypto::hmac_sha256(csrf_secret, scope);
+        return common::crypto::to_hex_lower(mac.data(), mac.size());
+    }
+
+    std::string current_anon_csrf_token() const {
+        return make_csrf_token(
+            "anon:" +
+            std::to_string(session_epoch.load(std::memory_order_acquire)));
+    }
+
+    std::string current_csrf_token_for_auth(const AuthContext& auth) const {
+        if (auth.has_cookie_auth && !auth.session_payload.empty()) {
+            return make_csrf_token("session:" + auth.session_payload);
+        }
+        return current_anon_csrf_token();
+    }
+
+    std::optional<std::string> create_session_cookie_value(
+        std::string& out_session_payload) const {
+        auto nonce_res = common::crypto::generate_random_hex_token(16u);
+        if (!nonce_res) {
+            return std::nullopt;
+        }
+        const int64_t now_sec =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        const int64_t exp_sec = now_sec + 86400;
+        const uint64_t epoch = session_epoch.load(std::memory_order_acquire);
+        out_session_payload = std::to_string(epoch) + "_" +
+                              std::to_string(exp_sec) + "_" +
+                              nonce_res.value();
+        const auto mac =
+            common::crypto::hmac_sha256(session_hmac_key, out_session_payload);
+        return out_session_payload + "." +
+               common::crypto::to_hex_lower(mac.data(), mac.size());
+    }
+
+    bool verify_session_cookie(std::string_view cookie_val,
+                               std::string& out_session_payload) const {
+        const std::size_t dot = cookie_val.find('.');
+        if (dot == std::string_view::npos || dot == 0u ||
+            cookie_val.find('.', dot + 1u) != std::string_view::npos) {
+            return false;
+        }
+        const std::string_view payload = cookie_val.substr(0u, dot);
+        const std::string_view sig_hex = cookie_val.substr(dot + 1u);
+        if (sig_hex.size() != 64u) {
+            return false;
+        }
+        const auto mac = common::crypto::hmac_sha256(session_hmac_key, payload);
+        const std::string expected_hex =
+            common::crypto::to_hex_lower(mac.data(), mac.size());
+        if (!common::crypto::constant_time_equals(sig_hex, expected_hex)) {
+            return false;
+        }
+
+        const std::size_t u1 = payload.find('_');
+        if (u1 == std::string_view::npos) {
+            return false;
+        }
+        const std::size_t u2 = payload.find('_', u1 + 1u);
+        if (u2 == std::string_view::npos ||
+            payload.find('_', u2 + 1u) != std::string_view::npos) {
+            return false;
+        }
+        const auto epoch_opt = parse_strict_u64(payload.substr(0u, u1));
+        const auto exp_opt =
+            parse_strict_u64(payload.substr(u1 + 1u, u2 - u1 - 1u));
+        const std::string_view nonce = payload.substr(u2 + 1u);
+        if (!epoch_opt.has_value() || !exp_opt.has_value() ||
+            nonce.size() != 32u) {
+            return false;
+        }
+        if (*epoch_opt != session_epoch.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const int64_t now_sec =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        if (now_sec < 0 || static_cast<uint64_t>(now_sec) > *exp_opt) {
+            return false;
+        }
+        if (*exp_opt - static_cast<uint64_t>(now_sec) > 86460ULL) {
+            return false;
+        }
+        out_session_payload = std::string(payload);
+        return true;
+    }
+
+    bool validate_host_header(const ParsedHttpHeaders& hdrs,
+                              std::optional<ParsedAuthority>& parsed_out) const {
+        if (hdrs.host_count != 1u || hdrs.host.empty()) {
+            return false;
+        }
+        parsed_out = parse_authority(hdrs.host);
+        if (!parsed_out.has_value()) {
+            return false;
+        }
+        const std::string& h = parsed_out->host_lower;
+        for (const auto& ah : allowed_origin_hosts) {
+            if (h == ah) {
+                return true;
+            }
+        }
+        if (config::is_loopback_bind(options.bind)) {
+            return is_loopback_host_lower(h) || h == bound_ip_lower;
+        }
+        if (is_wildcard_ip(bound_ip_lower)) {
+            if (!parsed_allowed_origins.empty()) {
+                return is_loopback_host_lower(h);
+            }
+            return true;
+        }
+        return h == bound_ip_lower || is_loopback_host_lower(h);
+    }
+
+    bool validate_origin_and_fetch_site(
+        const ParsedHttpHeaders& hdrs,
+        const std::optional<ParsedAuthority>& req_host) const {
+        if (!hdrs.sec_fetch_site.empty()) {
+            if (ascii_lower(trim_ascii(hdrs.sec_fetch_site)) == "cross-site") {
+                return false;
+            }
+        }
+        if (hdrs.origin.empty()) {
+            return true;
+        }
+        const auto orig = parse_origin(hdrs.origin);
+        if (!orig.has_value()) {
+            return false;
+        }
+        for (const auto& ao : parsed_allowed_origins) {
+            if (ao.scheme_lower == orig->scheme_lower &&
+                ao.host_lower == orig->host_lower &&
+                ao.effective_port() == orig->effective_port()) {
+                return true;
+            }
+        }
+        if (orig->scheme_lower != "http" ||
+            !req_host.has_value() ||
+            orig->host_lower != req_host->host_lower) {
+            return false;
+        }
+        const uint16_t req_eff_port = req_host->port.value_or(80u);
+        return orig->effective_port() == req_eff_port;
+    }
+
+    AuthContext evaluate_auth(const ParsedHttpHeaders& hdrs,
+                              const sockaddr_storage& peer) const {
+        AuthContext ctx{};
+        ctx.is_loopback = is_loopback_peer(peer);
+        ctx.peer_ip = remote_ip_string(peer);
+
+        if (!effective_auth_token.empty()) {
+            if (!hdrs.authorization.empty()) {
+                if (const auto bearer = extract_bearer_token(hdrs.authorization);
+                    bearer.has_value() &&
+                    common::crypto::constant_time_equals(
+                        *bearer, effective_auth_token)) {
+                    ctx.has_explicit_token = true;
+                    ctx.authenticated = true;
+                }
+            }
+            if (!ctx.has_explicit_token && !hdrs.x_jumpup_token.empty() &&
+                common::crypto::constant_time_equals(
+                    hdrs.x_jumpup_token, effective_auth_token)) {
+                ctx.has_explicit_token = true;
+                ctx.authenticated = true;
+            }
+        }
+
+        if (!ctx.has_explicit_token && ctx.is_loopback &&
+            !options.local_ipc_token.empty() &&
+            !hdrs.x_jumpup_local_token.empty() &&
+            common::crypto::constant_time_equals(
+                hdrs.x_jumpup_local_token, options.local_ipc_token)) {
+            ctx.has_explicit_token = true;
+            ctx.authenticated = true;
+        }
+
+        if (!hdrs.cookie.empty()) {
+            if (const auto sess_val =
+                    extract_cookie_value(hdrs.cookie, "jumpup_session");
+                sess_val.has_value()) {
+                if (verify_session_cookie(*sess_val, ctx.session_payload)) {
+                    ctx.has_cookie_auth = true;
+                    ctx.authenticated = true;
+                }
+            }
+        }
+
+        if (!auth_required) {
+            ctx.authenticated = true;
+        }
+        return ctx;
+    }
+
+    static bool has_browser_ambient_headers(
+        const ParsedHttpHeaders& hdrs) noexcept {
+        return !hdrs.origin.empty() || !hdrs.referer.empty() ||
+               !hdrs.cookie.empty() || hdrs.has_sec_fetch;
+    }
+
+    static bool is_mutating_method(std::string_view method) noexcept {
+        return method == "POST" || method == "PUT" || method == "PATCH" ||
+               method == "DELETE";
+    }
+
+    static bool is_disallowed_content_type(std::string_view media_type,
+                                           std::string_view body) noexcept {
+        if (media_type == "application/x-www-form-urlencoded" ||
+            media_type == "multipart/form-data" ||
+            media_type == "text/plain") {
+            return true;
+        }
+        if (media_type.empty()) {
+            return !trim_ascii(body).empty();
+        }
+        return media_type != "application/json";
+    }
+
     HttpResponse handle_rest_request(
         std::string_view method,
         std::string_view raw_target,
-        std::string_view body) {
+        std::string_view body,
+        const ParsedHttpHeaders& hdrs,
+        const std::optional<ParsedAuthority>& req_host,
+        const AuthContext& auth_ctx) {
         std::string_view raw_path = raw_target;
         std::string_view raw_query{};
         const std::size_t qpos = raw_target.find('?');
@@ -1295,6 +2152,180 @@ private:
         }
 
         const std::string& resource = segs[2];
+        const bool is_mutating = is_mutating_method(method);
+
+        if (is_mutating) {
+            if (!validate_origin_and_fetch_site(hdrs, req_host)) {
+                return HttpResponse::json_error(
+                    403, "Forbidden", "Origin check failed", {},
+                    "invalid_origin");
+            }
+            const std::string media_type =
+                extract_media_type(hdrs.content_type);
+            if (is_disallowed_content_type(media_type, body)) {
+                return HttpResponse::json_error(
+                    415, "Unsupported Media Type",
+                    "Unsupported Content-Type; use application/json", {},
+                    "unsupported_media_type");
+            }
+        }
+
+        const bool is_login_route =
+            (segs.size() == 4u && resource == "auth" && segs[3] == "login" &&
+             method == "POST");
+        const bool is_public_api =
+            (segs.size() == 4u && resource == "auth" &&
+             ((segs[3] == "status" && method == "GET") || is_login_route ||
+              (segs[3] == "logout" && method == "POST")));
+
+        if (auth_required && !is_public_api && !auth_ctx.authenticated) {
+            return HttpResponse::json_error(401, "Unauthorized",
+                                            "Authentication required", {},
+                                            "auth_required");
+        }
+
+        if (is_mutating && !is_login_route) {
+            const bool csrf_required =
+                auth_ctx.has_cookie_auth ||
+                (has_browser_ambient_headers(hdrs) &&
+                 !auth_ctx.has_explicit_token);
+            if (csrf_required) {
+                const std::string expected_csrf =
+                    current_csrf_token_for_auth(auth_ctx);
+                if (hdrs.x_csrf_token.empty() ||
+                    !common::crypto::constant_time_equals(hdrs.x_csrf_token,
+                                                          expected_csrf)) {
+                    return HttpResponse::json_error(
+                        403, "Forbidden", "CSRF verification failed", {},
+                        "csrf_invalid");
+                }
+            }
+        }
+
+        // /api/v1/auth/...
+        if (resource == "auth" && segs.size() == 4u) {
+            const std::string& action = segs[3];
+            if (action == "status") {
+                if (method != "GET") {
+                    return HttpResponse::method_not_allowed("GET");
+                }
+                stats::JsonObject obj;
+                obj.emplace("auth_required", auth_required);
+                obj.emplace("authenticated", auth_ctx.authenticated);
+                obj.emplace("username", options.auth_username);
+                obj.emplace("has_password", !options.auth_password_hash.empty());
+                obj.emplace("has_token", !effective_auth_token.empty());
+                obj.emplace("csrf_token", current_csrf_token_for_auth(auth_ctx));
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::JsonValue(std::move(obj))));
+            }
+            if (action == "login") {
+                if (method != "POST") {
+                    return HttpResponse::method_not_allowed("POST");
+                }
+                const auto now = std::chrono::steady_clock::now();
+                uint64_t retry_after = 0;
+                if (rate_limiter.is_blocked(auth_ctx.peer_ip, now,
+                                            &retry_after)) {
+                    return HttpResponse::json_error(
+                        429, "Too Many Requests", "Rate limited",
+                        {{"Retry-After", std::to_string(retry_after)}},
+                        "rate_limited");
+                }
+                if (trim_ascii(body).empty()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Request body must be a JSON object");
+                }
+                auto parsed = stats::parse_json(body);
+                if (!parsed || !parsed.value().is_object()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request", "Invalid JSON object for login");
+                }
+                const auto& obj = *parsed.value().as_object();
+
+                bool credentials_ok = false;
+                if (const auto it_tok = obj.find("token");
+                    it_tok != obj.end()) {
+                    const auto* tok_s = it_tok->second.as_string();
+                    if (tok_s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'token' must be a string");
+                    }
+                    if (!effective_auth_token.empty() && !tok_s->empty() &&
+                        common::crypto::constant_time_equals(
+                            *tok_s, effective_auth_token)) {
+                        credentials_ok = true;
+                    }
+                } else {
+                    const auto it_user = obj.find("username");
+                    const auto it_pass = obj.find("password");
+                    if (it_user != obj.end() || it_pass != obj.end()) {
+                        if (it_user == obj.end() || it_pass == obj.end() ||
+                            it_user->second.as_string() == nullptr ||
+                            it_pass->second.as_string() == nullptr) {
+                            return HttpResponse::json_error(
+                                400, "Bad Request",
+                                "'username' and 'password' must be strings");
+                        }
+                        const auto& u = *it_user->second.as_string();
+                        const auto& p = *it_pass->second.as_string();
+                        if (!options.auth_password_hash.empty() &&
+                            common::crypto::constant_time_equals(
+                                u, options.auth_username) &&
+                            common::crypto::verify_password(
+                                p, options.auth_password_hash)) {
+                            credentials_ok = true;
+                        }
+                    }
+                }
+
+                if (!credentials_ok) {
+                    rate_limiter.record_failure(auth_ctx.peer_ip, now);
+                    return HttpResponse::json_error(
+                        401, "Unauthorized", "Invalid credentials", {},
+                        "invalid_credentials");
+                }
+
+                rate_limiter.reset(auth_ctx.peer_ip);
+                std::string sess_payload;
+                const auto cookie_val =
+                    create_session_cookie_value(sess_payload);
+                if (!cookie_val.has_value()) {
+                    return HttpResponse::json_error(
+                        500, "Internal Server Error",
+                        "Failed to issue session token");
+                }
+                const std::string session_csrf =
+                    make_csrf_token("session:" + sess_payload);
+                stats::JsonObject res_obj;
+                res_obj.emplace("authenticated", true);
+                res_obj.emplace("csrf_token", session_csrf);
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::JsonValue(std::move(res_obj))),
+                    {{"Set-Cookie", "jumpup_session=" + *cookie_val +
+                                        "; HttpOnly; SameSite=Strict; Path=/; "
+                                        "Max-Age=86400"}});
+            }
+            if (action == "logout") {
+                if (method != "POST") {
+                    return HttpResponse::method_not_allowed("POST");
+                }
+                session_epoch.fetch_add(1u, std::memory_order_acq_rel);
+                stats::JsonObject res_obj;
+                res_obj.emplace("ok", true);
+                res_obj.emplace("authenticated", false);
+                return HttpResponse::json(
+                    200, "OK",
+                    stats::dump_json(stats::JsonValue(std::move(res_obj))),
+                    {{"Set-Cookie",
+                      "jumpup_session=; HttpOnly; SameSite=Strict; Path=/; "
+                      "Max-Age=0"}});
+            }
+            return HttpResponse::json_error(404, "Not Found", "Not found");
+        }
 
         // /api/v1/ws (non-upgrade requests land here)
         if (resource == "ws" && segs.size() == 3u) {
@@ -1312,11 +2343,34 @@ private:
                 return HttpResponse::method_not_allowed("GET");
             }
             const auto snap = deps.stats->snapshot();
+            const auto cfg_snap = deps.config_mgr->snapshot();
             auto st_json = stats::to_json(snap.status, snap.sequence);
             if (auto* st_obj = st_json.as_object()) {
-                st_obj->emplace(
-                    "general",
-                    stats::to_json(deps.config_mgr->snapshot().general));
+                st_obj->emplace("general", stats::to_json(cfg_snap.general));
+
+                DiskStatusSnapshot disk{};
+                if (deps.get_disk_status) {
+                    disk = deps.get_disk_status();
+                } else {
+                    disk.status = "unknown";
+                }
+                stats::JsonObject disk_obj;
+                disk_obj.emplace("path", disk.path);
+                disk_obj.emplace("available_bytes", disk.available_bytes);
+                disk_obj.emplace("total_bytes", disk.total_bytes);
+                disk_obj.emplace("warn_threshold_bytes",
+                                 disk.warn_threshold_bytes);
+                disk_obj.emplace("status", disk.status.empty()
+                                               ? std::string("unknown")
+                                               : disk.status);
+                disk_obj.emplace("error", disk.error);
+                st_obj->emplace("disk", std::move(disk_obj));
+
+                stats::JsonObject ui_obj;
+                ui_obj.emplace("auth_required", auth_required);
+                ui_obj.emplace("onboarding_completed",
+                               cfg_snap.general.onboarding_completed);
+                st_obj->emplace("ui", std::move(ui_obj));
             }
             return HttpResponse::json(200, "OK", stats::dump_json(st_json));
         }
@@ -1678,16 +2732,32 @@ private:
                             : deps.torrent_ctrl->add_magnet(magnet, save_dir);
                     if (!add_res) {
                         const int eno = add_res.error().err_no;
+                        if (eno == ENOSPC
+#ifdef EDQUOT
+                            || eno == EDQUOT
+#endif
+                        ) {
+                            return HttpResponse::friendly_errno_error(
+                                507, "Insufficient Storage", eno,
+                                add_res.error().message, "disk_full");
+                        }
+                        if (eno == EACCES || eno == EPERM || eno == EROFS) {
+                            return HttpResponse::friendly_errno_error(
+                                403, "Forbidden", eno,
+                                add_res.error().message);
+                        }
                         if (eno == EINVAL) {
                             return HttpResponse::json_error(
-                                400, "Bad Request", add_res.error().message);
+                                400, "Bad Request", add_res.error().message, {},
+                                "invalid_torrent");
                         }
                         if (eno == ENOENT) {
-                            return HttpResponse::json_error(
-                                404, "Not Found", add_res.error().message);
+                            return HttpResponse::friendly_errno_error(
+                                404, "Not Found", ENOENT,
+                                add_res.error().message);
                         }
-                        return HttpResponse::json_error(
-                            500, "Internal Server Error",
+                        return HttpResponse::friendly_errno_error(
+                            500, "Internal Server Error", eno,
                             add_res.error().message);
                     }
 
@@ -1824,9 +2894,14 @@ private:
                     if (op_res) {
                         ++affected;
                     } else {
+                        const diag::FriendlyError fe = diag::translate_error(
+                            op_res.error().err_no, op_res.error().message,
+                            "torrent");
                         stats::JsonObject err_obj;
                         err_obj.emplace("id", tid);
-                        err_obj.emplace("error", op_res.error().message);
+                        err_obj.emplace("error", fe.summary);
+                        err_obj.emplace("error_code", fe.code);
+                        err_obj.emplace("error_hint", fe.hint);
                         errors.emplace_back(std::move(err_obj));
                     }
                 }
@@ -1956,21 +3031,23 @@ private:
                         if (!op_res) {
                             const int eno = op_res.error().err_no;
                             if (eno == ENOENT) {
-                                return HttpResponse::json_error(
-                                    404, "Not Found", op_res.error().message);
+                                return HttpResponse::friendly_errno_error(
+                                    404, "Not Found", eno,
+                                    op_res.error().message, "torrent");
                             }
                             if (eno == EINVAL) {
-                                return HttpResponse::json_error(
-                                    400, "Bad Request", op_res.error().message);
+                                return HttpResponse::friendly_errno_error(
+                                    400, "Bad Request", eno,
+                                    op_res.error().message, "torrent");
                             }
                             if (eno == ENOTSUP) {
-                                return HttpResponse::json_error(
-                                    501, "Not Implemented",
-                                    op_res.error().message);
+                                return HttpResponse::friendly_errno_error(
+                                    501, "Not Implemented", eno,
+                                    op_res.error().message, "torrent");
                             }
-                            return HttpResponse::json_error(
-                                500, "Internal Server Error",
-                                op_res.error().message);
+                            return HttpResponse::friendly_errno_error(
+                                500, "Internal Server Error", eno,
+                                op_res.error().message, "torrent");
                         }
                     }
 
@@ -2035,15 +3112,23 @@ private:
                 if (!op_res) {
                     const int eno = op_res.error().err_no;
                     if (eno == ENOENT) {
-                        return HttpResponse::json_error(404, "Not Found",
-                                                        op_res.error().message);
+                        return HttpResponse::friendly_errno_error(
+                            404, "Not Found", eno, op_res.error().message,
+                            "torrent");
                     }
                     if (eno == EINVAL) {
-                        return HttpResponse::json_error(400, "Bad Request",
-                                                        op_res.error().message);
+                        return HttpResponse::friendly_errno_error(
+                            400, "Bad Request", eno, op_res.error().message,
+                            "torrent");
                     }
-                    return HttpResponse::json_error(
-                        500, "Internal Server Error", op_res.error().message);
+                    if (eno == ENOTSUP) {
+                        return HttpResponse::friendly_errno_error(
+                            501, "Not Implemented", eno, op_res.error().message,
+                            "torrent");
+                    }
+                    return HttpResponse::friendly_errno_error(
+                        500, "Internal Server Error", eno,
+                        op_res.error().message, "torrent");
                 }
 
                 deps.stats->tick();
@@ -2222,10 +3307,10 @@ private:
             if (method == "GET") {
                 return HttpResponse::json(
                     200, "OK",
-                    stats::dump_json(stats::to_json(
-                        deps.config_mgr->snapshot().general)));
+                    stats::dump_json(
+                        build_settings_json(deps.config_mgr->snapshot())));
             }
-            if (method == "POST") {
+            if (method == "POST" || method == "PATCH") {
                 if (trim_ascii(body).empty()) {
                     return HttpResponse::json_error(
                         400, "Bad Request",
@@ -2239,6 +3324,9 @@ private:
                 }
                 const auto& obj = *parsed.value().as_object();
                 config::GeneralPolicyPatch patch{};
+                config::UiPolicyPatch ui_patch{};
+                bool has_general_patch = false;
+                bool has_ui_patch = false;
 
                 if (const auto it = obj.find("save_dir"); it != obj.end()) {
                     const auto* s = it->second.as_string();
@@ -2247,6 +3335,7 @@ private:
                             400, "Bad Request", "'save_dir' must be a string");
                     }
                     patch.save_dir = *s;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("log_level"); it != obj.end()) {
                     const auto* s = it->second.as_string();
@@ -2256,6 +3345,7 @@ private:
                             "'log_level' must be a string");
                     }
                     patch.log_level = *s;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("log_dir"); it != obj.end()) {
                     const auto* s = it->second.as_string();
@@ -2264,6 +3354,7 @@ private:
                             400, "Bad Request", "'log_dir' must be a string");
                     }
                     patch.log_dir = *s;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("listen_port");
                     it != obj.end()) {
@@ -2274,6 +3365,7 @@ private:
                             "'listen_port' must be an integer in [0, 65535]");
                     }
                     patch.listen_port = *p;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("enable_tcp"); it != obj.end()) {
                     const auto b = it->second.as_bool();
@@ -2283,6 +3375,7 @@ private:
                             "'enable_tcp' must be a boolean");
                     }
                     patch.enable_tcp = *b;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("enable_utp"); it != obj.end()) {
                     const auto b = it->second.as_bool();
@@ -2292,6 +3385,7 @@ private:
                             "'enable_utp' must be a boolean");
                     }
                     patch.enable_utp = *b;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("enable_dht"); it != obj.end()) {
                     const auto b = it->second.as_bool();
@@ -2301,6 +3395,7 @@ private:
                             "'enable_dht' must be a boolean");
                     }
                     patch.enable_dht = *b;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("strict_unmarked");
                     it != obj.end()) {
@@ -2311,6 +3406,7 @@ private:
                             "'strict_unmarked' must be a boolean");
                     }
                     patch.strict_unmarked = *b;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("block_dns_leaks");
                     it != obj.end()) {
@@ -2321,6 +3417,7 @@ private:
                             "'block_dns_leaks' must be a boolean");
                     }
                     patch.block_dns_leaks = *b;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("max_download_rate_bps");
                     it != obj.end()) {
@@ -2331,6 +3428,7 @@ private:
                             "'max_download_rate_bps' must be a non-negative integer");
                     }
                     patch.max_download_rate_bps = *v;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("max_upload_rate_bps");
                     it != obj.end()) {
@@ -2341,6 +3439,7 @@ private:
                             "'max_upload_rate_bps' must be a non-negative integer");
                     }
                     patch.max_upload_rate_bps = *v;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("max_connections");
                     it != obj.end()) {
@@ -2351,6 +3450,7 @@ private:
                             "'max_connections' must be a non-negative int32 integer");
                     }
                     patch.max_connections = *v;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("max_connections_per_torrent");
                     it != obj.end()) {
@@ -2361,6 +3461,7 @@ private:
                             "'max_connections_per_torrent' must be a non-negative int32 integer");
                     }
                     patch.max_connections_per_torrent = *v;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("enable_pex"); it != obj.end()) {
                     const auto b = it->second.as_bool();
@@ -2370,6 +3471,7 @@ private:
                             "'enable_pex' must be a boolean");
                     }
                     patch.enable_pex = *b;
+                    has_general_patch = true;
                 }
                 if (const auto it = obj.find("enable_lsd"); it != obj.end()) {
                     const auto b = it->second.as_bool();
@@ -2379,12 +3481,101 @@ private:
                             "'enable_lsd' must be a boolean");
                     }
                     patch.enable_lsd = *b;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("enable_upnp"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_upnp' must be a boolean");
+                    }
+                    patch.enable_upnp = *b;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("enable_natpmp");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_natpmp' must be a boolean");
+                    }
+                    patch.enable_natpmp = *b;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("onboarding_completed");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'onboarding_completed' must be a boolean");
+                    }
+                    patch.onboarding_completed = *b;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("enable_notifications");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_notifications' must be a boolean");
+                    }
+                    patch.enable_notifications = *b;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("disk_warn_free_bytes");
+                    it != obj.end()) {
+                    const auto u = extract_json_u64(it->second);
+                    if (!u.has_value() ||
+                        *u > static_cast<uint64_t>(
+                                 std::numeric_limits<int64_t>::max())) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'disk_warn_free_bytes' must be a non-negative integer within int64 range");
+                    }
+                    patch.disk_warn_free_bytes = *u;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("pause_on_disk_full");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'pause_on_disk_full' must be a boolean");
+                    }
+                    patch.pause_on_disk_full = *b;
+                    has_general_patch = true;
+                }
+                if (const auto it = obj.find("enable_tray"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_tray' must be a boolean");
+                    }
+                    ui_patch.enable_tray = *b;
+                    has_ui_patch = true;
                 }
 
-                const auto upd = deps.config_mgr->update_general_config(patch);
-                if (!upd) {
-                    return HttpResponse::json_error(400, "Bad Request",
-                                                    upd.error().message);
+                if (has_general_patch || !has_ui_patch) {
+                    const auto upd =
+                        deps.config_mgr->update_general_config(patch);
+                    if (!upd) {
+                        return HttpResponse::json_error(400, "Bad Request",
+                                                        upd.error().message);
+                    }
+                }
+                if (has_ui_patch) {
+                    const auto uupd =
+                        deps.config_mgr->update_ui_config(ui_patch);
+                    if (!uupd) {
+                        return HttpResponse::json_error(400, "Bad Request",
+                                                        uupd.error().message);
+                    }
                 }
                 if (deps.on_policy_changed) {
                     deps.on_policy_changed();
@@ -2392,9 +3583,127 @@ private:
                 deps.stats->tick();
                 notify_telemetry_now();
                 return HttpResponse::json(
-                    200, "OK", stats::dump_json(stats::to_json(upd.value())));
+                    200, "OK",
+                    stats::dump_json(
+                        build_settings_json(deps.config_mgr->snapshot())));
             }
-            return HttpResponse::method_not_allowed("GET, POST");
+            return HttpResponse::method_not_allowed("GET, POST, PATCH");
+        }
+
+        // /api/v1/onboarding/complete
+        if (resource == "onboarding" && segs.size() == 4u &&
+            segs[3] == "complete") {
+            if (method != "POST") {
+                return HttpResponse::method_not_allowed("POST");
+            }
+            config::GeneralPolicyPatch patch{};
+            patch.onboarding_completed = true;
+
+            if (!trim_ascii(body).empty()) {
+                auto parsed = stats::parse_json(body);
+                if (!parsed || !parsed.value().is_object()) {
+                    return HttpResponse::json_error(
+                        400, "Bad Request",
+                        "Invalid JSON object for onboarding completion");
+                }
+                const auto& obj = *parsed.value().as_object();
+                if (const auto it = obj.find("save_dir"); it != obj.end()) {
+                    const auto* s = it->second.as_string();
+                    if (s == nullptr) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'save_dir' must be a string");
+                    }
+                    const auto check_res =
+                        config::validate_download_dir_path(*s, false);
+                    if (!check_res) {
+                        return HttpResponse::friendly_errno_error(
+                            400, "Bad Request", check_res.error().err_no,
+                            check_res.error().message);
+                    }
+                    if (!check_res.value().is_absolute()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "Download directory must be an absolute path");
+                    }
+                    const auto dir_res =
+                        config::validate_download_dir_path(*s, true);
+                    if (!dir_res) {
+                        return HttpResponse::friendly_errno_error(
+                            400, "Bad Request", dir_res.error().err_no,
+                            dir_res.error().message);
+                    }
+                    patch.save_dir = dir_res.value().string();
+                }
+                if (const auto it = obj.find("enable_upnp"); it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_upnp' must be a boolean");
+                    }
+                    patch.enable_upnp = *b;
+                }
+                if (const auto it = obj.find("enable_natpmp");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_natpmp' must be a boolean");
+                    }
+                    patch.enable_natpmp = *b;
+                }
+                if (const auto it = obj.find("enable_notifications");
+                    it != obj.end()) {
+                    const auto b = it->second.as_bool();
+                    if (!b.has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request",
+                            "'enable_notifications' must be a boolean");
+                    }
+                    patch.enable_notifications = *b;
+                }
+                if (const auto it = obj.find("skipped"); it != obj.end()) {
+                    if (!it->second.as_bool().has_value()) {
+                        return HttpResponse::json_error(
+                            400, "Bad Request", "'skipped' must be a boolean");
+                    }
+                }
+            }
+
+            const auto upd = deps.config_mgr->update_general_config(patch);
+            if (!upd) {
+                return HttpResponse::json_error(400, "Bad Request",
+                                                upd.error().message);
+            }
+            if (deps.on_policy_changed) {
+                deps.on_policy_changed();
+            }
+            deps.stats->tick();
+            notify_telemetry_now();
+
+            stats::JsonObject res_obj;
+            res_obj.emplace("ok", true);
+            res_obj.emplace("onboarding_completed",
+                            upd.value().onboarding_completed);
+            return HttpResponse::json(
+                200, "OK", stats::dump_json(stats::JsonValue(std::move(res_obj))));
+        }
+
+        // /api/v1/system/shutdown
+        if (resource == "system" && segs.size() == 4u &&
+            segs[3] == "shutdown") {
+            if (method != "POST") {
+                return HttpResponse::method_not_allowed("POST");
+            }
+            stats::JsonObject res_obj;
+            res_obj.emplace("ok", true);
+            res_obj.emplace("shutting_down", true);
+            HttpResponse resp = HttpResponse::json(
+                202, "Accepted",
+                stats::dump_json(stats::JsonValue(std::move(res_obj))));
+            resp.trigger_shutdown = true;
+            return resp;
         }
 
         // /api/v1/config
@@ -2410,7 +3719,8 @@ private:
         return HttpResponse::json_error(404, "Not Found", "Not found");
     }
 
-    void handle_http_connection(SocketHandle sock) {
+    void handle_http_connection(PendingHttpConn conn) {
+        const SocketHandle sock = conn.sock;
         const auto deadline =
             std::chrono::steady_clock::now() + options.request_timeout;
 
@@ -2527,12 +3837,7 @@ private:
             return;
         }
 
-        bool has_content_length = false;
-        uint64_t content_length = 0;
-        std::string upgrade_val;
-        std::string conn_val;
-        std::string ws_key;
-        std::string ws_ver;
+        ParsedHttpHeaders hdrs{};
 
         if (first_crlf != std::string_view::npos) {
             std::size_t line_pos = first_crlf + 2u;
@@ -2583,7 +3888,8 @@ private:
                         close_socket(sock);
                         return;
                     }
-                    if (has_content_length && *parsed_cl != content_length) {
+                    if (hdrs.has_content_length &&
+                        *parsed_cl != hdrs.content_length) {
                         const auto resp = serialize_http_response(
                             HttpResponse::json_error(
                                 400, "Bad Request",
@@ -2594,19 +3900,49 @@ private:
                         close_socket(sock);
                         return;
                     }
-                    has_content_length = true;
-                    content_length = *parsed_cl;
-                } else if (name == "upgrade") {
-                    upgrade_val = ascii_lower(val);
-                } else if (name == "connection") {
-                    if (!conn_val.empty()) {
-                        conn_val.push_back(',');
+                    hdrs.has_content_length = true;
+                    hdrs.content_length = *parsed_cl;
+                } else if (name == "host") {
+                    ++hdrs.host_count;
+                    hdrs.host = std::string(val);
+                } else if (name == "origin") {
+                    hdrs.origin = std::string(val);
+                } else if (name == "referer") {
+                    hdrs.referer = std::string(val);
+                } else if (name == "authorization") {
+                    hdrs.authorization = std::string(val);
+                } else if (name == "cookie") {
+                    if (!hdrs.cookie.empty()) {
+                        hdrs.cookie.append("; ");
                     }
-                    conn_val.append(val);
+                    hdrs.cookie.append(val);
+                } else if (name == "content-type") {
+                    hdrs.content_type = std::string(val);
+                } else if (name == "x-jumpup-token") {
+                    hdrs.x_jumpup_token = std::string(val);
+                } else if (name == "x-jumpup-local-token") {
+                    hdrs.x_jumpup_local_token = std::string(val);
+                } else if (name == "x-csrf-token") {
+                    hdrs.x_csrf_token = std::string(val);
+                } else if (name == "sec-fetch-site") {
+                    hdrs.sec_fetch_site = std::string(val);
+                    hdrs.has_sec_fetch = true;
+                } else if (name == "sec-fetch-mode") {
+                    hdrs.sec_fetch_mode = std::string(val);
+                    hdrs.has_sec_fetch = true;
+                } else if (name.rfind("sec-fetch-", 0) == 0) {
+                    hdrs.has_sec_fetch = true;
+                } else if (name == "upgrade") {
+                    hdrs.upgrade = ascii_lower(val);
+                } else if (name == "connection") {
+                    if (!hdrs.connection.empty()) {
+                        hdrs.connection.push_back(',');
+                    }
+                    hdrs.connection.append(val);
                 } else if (name == "sec-websocket-key") {
-                    ws_key = std::string(val);
+                    hdrs.ws_key = std::string(val);
                 } else if (name == "sec-websocket-version") {
-                    ws_ver = std::string(val);
+                    hdrs.ws_ver = std::string(val);
                 }
 
                 if (next_crlf == std::string_view::npos) {
@@ -2616,9 +3952,23 @@ private:
             }
         }
 
+        // Strict Host header validation (DNS-rebinding defense across ALL HTTP & WS requests)
+        std::optional<ParsedAuthority> req_host;
+        if (!validate_host_header(hdrs, req_host)) {
+            const auto resp = serialize_http_response(
+                HttpResponse::json_error(403, "Forbidden",
+                                         "Invalid Host header", {},
+                                         "invalid_host"));
+            (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                        stop_requested);
+            close_socket(sock);
+            return;
+        }
+
         // Validate Content-Length against max_body_bytes BEFORE allocating body buffer.
-        if (has_content_length &&
-            content_length > static_cast<uint64_t>(options.max_body_bytes)) {
+        if (hdrs.has_content_length &&
+            hdrs.content_length >
+                static_cast<uint64_t>(options.max_body_bytes)) {
             const auto resp = serialize_http_response(
                 HttpResponse::json_error(413, "Payload Too Large",
                                          "Request body exceeds max_body_bytes"));
@@ -2628,6 +3978,8 @@ private:
             return;
         }
 
+        const AuthContext auth_ctx = evaluate_auth(hdrs, conn.peer);
+
         // Check WebSocket upgrade on /api/v1/ws
         std::string_view path_only = target;
         const std::size_t qpos = target.find('?');
@@ -2635,10 +3987,30 @@ private:
             path_only = target.substr(0, qpos);
         }
         if (path_only == "/api/v1/ws" && method == "GET" &&
-            upgrade_val == "websocket" &&
-            header_has_token(conn_val, "upgrade") && !ws_key.empty() &&
-            ws_ver == "13") {
-            if (has_content_length && content_length > 0u) {
+            hdrs.upgrade == "websocket" &&
+            header_has_token(hdrs.connection, "upgrade") &&
+            !hdrs.ws_key.empty() && hdrs.ws_ver == "13") {
+            if (!validate_origin_and_fetch_site(hdrs, req_host)) {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(
+                        403, "Forbidden", "WebSocket origin check failed", {},
+                        "invalid_origin"));
+                (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                            stop_requested);
+                close_socket(sock);
+                return;
+            }
+            if (auth_required && !auth_ctx.authenticated) {
+                const auto resp = serialize_http_response(
+                    HttpResponse::json_error(
+                        401, "Unauthorized", "Authentication required", {},
+                        "auth_required"));
+                (void)send_all_with_timeout(sock, resp, options.request_timeout,
+                                            stop_requested);
+                close_socket(sock);
+                return;
+            }
+            if (hdrs.has_content_length && hdrs.content_length > 0u) {
                 const auto resp = serialize_http_response(
                     HttpResponse::json_error(
                         400, "Bad Request",
@@ -2662,7 +4034,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(ws_pending_mutex);
                 pending_ws_upgrades.push_back(PendingWsUpgrade{
-                    sock, std::move(ws_key), std::move(leftover)});
+                    sock, std::move(hdrs.ws_key), std::move(leftover)});
             }
             signal_wakeup();
             return;
@@ -2670,8 +4042,9 @@ private:
 
         // Read exact Content-Length body if present.
         std::string body;
-        if (has_content_length && content_length > 0u) {
-            const std::size_t cl_sz = static_cast<std::size_t>(content_length);
+        if (hdrs.has_content_length && hdrs.content_length > 0u) {
+            const std::size_t cl_sz =
+                static_cast<std::size_t>(hdrs.content_length);
             body.reserve(cl_sz);
             if (!leftover.empty()) {
                 const std::size_t take = std::min(leftover.size(), cl_sz);
@@ -2733,16 +4106,20 @@ private:
             }
         }
 
-        const HttpResponse resp_obj = handle_rest_request(method, target, body);
+        const HttpResponse resp_obj = handle_rest_request(
+            method, target, body, hdrs, req_host, auth_ctx);
         const std::string wire = serialize_http_response(resp_obj);
         (void)send_all_with_timeout(sock, wire, options.request_timeout,
                                     stop_requested);
         close_socket(sock);
+        if (resp_obj.trigger_shutdown && deps.on_shutdown_requested) {
+            deps.on_shutdown_requested();
+        }
     }
 
     void worker_loop() {
         while (true) {
-            SocketHandle sock = kInvalidSocket;
+            PendingHttpConn conn{};
             {
                 std::unique_lock<std::mutex> lock(http_mutex);
                 http_cv.wait(lock, [this]() {
@@ -2752,11 +4129,11 @@ private:
                 if (stop_requested.load(std::memory_order_acquire)) {
                     return;
                 }
-                sock = http_queue.front();
+                conn = http_queue.front();
                 http_queue.pop_front();
             }
-            if (sock != kInvalidSocket) {
-                handle_http_connection(sock);
+            if (conn.sock != kInvalidSocket) {
+                handle_http_connection(conn);
             }
         }
     }
@@ -2786,7 +4163,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(http_mutex);
                 if (http_queue.size() < kMaxHttpQueueSize) {
-                    http_queue.push_back(conn);
+                    http_queue.push_back(PendingHttpConn{conn, peer});
                     queued = true;
                 }
             }

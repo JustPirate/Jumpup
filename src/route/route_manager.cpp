@@ -1353,25 +1353,31 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
 
 common::Result<void> RouteManager::teardown() {
     extra_bindings_.clear();
+    std::optional<common::Error> first_err;
+    auto record_error = [&](const common::Error& err) {
+        if (!first_err.has_value()) {
+            first_err = err;
+        }
+    };
+
     const auto rules_v4_res = netlink_->list_rules(AF_INET);
     if (!rules_v4_res) {
-        return common::Result<void>::err(rules_v4_res.error());
+        record_error(rules_v4_res.error());
     }
     const auto rules_v6_res = netlink_->list_rules(AF_INET6);
-    if (!rules_v6_res) {
-        return common::Result<void>::err(rules_v6_res.error());
+    if (!rules_v6_res && rules_v6_res.error().err_no != EAFNOSUPPORT) {
+        record_error(rules_v6_res.error());
     }
     const auto routes_v4_res = netlink_->list_routes(AF_INET);
     if (!routes_v4_res) {
-        return common::Result<void>::err(routes_v4_res.error());
+        record_error(routes_v4_res.error());
     }
     const auto routes_v6_res = netlink_->list_routes(AF_INET6);
-    if (!routes_v6_res) {
-        return common::Result<void>::err(routes_v6_res.error());
+    if (!routes_v6_res && routes_v6_res.error().err_no != EAFNOSUPPORT) {
+        record_error(routes_v6_res.error());
     }
 
-    const auto del_proto_rules =
-        [&](const std::vector<RuleSpec>& rules) -> common::Result<void> {
+    const auto del_proto_rules = [&](const std::vector<RuleSpec>& rules) {
         for (const auto& rule : rules) {
             if (rule.protocol != common::kJumpUpRouteProto) {
                 continue;
@@ -1380,14 +1386,12 @@ common::Result<void> RouteManager::teardown() {
                 RTM_DELRULE, NLM_F_REQUEST | NLM_F_ACK, rule);
             if (!del_res && del_res.error().err_no != ENOENT &&
                 del_res.error().err_no != ESRCH) {
-                return del_res;
+                record_error(del_res.error());
             }
         }
-        return common::Result<void>::ok();
     };
 
-    const auto del_proto_routes =
-        [&](const std::vector<RouteSpec>& routes) -> common::Result<void> {
+    const auto del_proto_routes = [&](const std::vector<RouteSpec>& routes) {
         for (const auto& rt : routes) {
             if (rt.protocol != common::kJumpUpRouteProto) {
                 continue;
@@ -1396,26 +1400,34 @@ common::Result<void> RouteManager::teardown() {
                 RTM_DELROUTE, NLM_F_REQUEST | NLM_F_ACK, rt);
             if (!del_res && del_res.error().err_no != ENOENT &&
                 del_res.error().err_no != ESRCH) {
-                return del_res;
+                record_error(del_res.error());
             }
         }
-        return common::Result<void>::ok();
     };
 
-    if (const auto r = del_proto_rules(rules_v4_res.value()); !r) {
-        return r;
+    if (rules_v4_res) {
+        del_proto_rules(rules_v4_res.value());
     }
-    if (const auto r = del_proto_rules(rules_v6_res.value()); !r) {
-        return r;
+    if (rules_v6_res) {
+        del_proto_rules(rules_v6_res.value());
     }
-    if (const auto r = del_proto_routes(routes_v4_res.value()); !r) {
-        return r;
+    if (routes_v4_res) {
+        del_proto_routes(routes_v4_res.value());
     }
-    if (const auto r = del_proto_routes(routes_v6_res.value()); !r) {
-        return r;
+    if (routes_v6_res) {
+        del_proto_routes(routes_v6_res.value());
     }
 
-    return nftables_->execute_script(build_antileak_teardown_script());
+    const auto nft_res =
+        nftables_->execute_script(build_antileak_teardown_script());
+    if (!nft_res) {
+        record_error(nft_res.error());
+    }
+
+    if (first_err.has_value()) {
+        return common::Result<void>::err(*first_err);
+    }
+    return common::Result<void>::ok();
 }
 
 common::Result<RouteSystemStatus> RouteManager::status() {
@@ -1428,7 +1440,7 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         return common::Result<RouteSystemStatus>::err(rules_v4_res.error());
     }
     const auto rules_v6_res = netlink_->list_rules(AF_INET6);
-    if (!rules_v6_res) {
+    if (!rules_v6_res && rules_v6_res.error().err_no != EAFNOSUPPORT) {
         return common::Result<RouteSystemStatus>::err(rules_v6_res.error());
     }
     const auto routes_v4_res = netlink_->list_routes(AF_INET);
@@ -1436,9 +1448,14 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         return common::Result<RouteSystemStatus>::err(routes_v4_res.error());
     }
     const auto routes_v6_res = netlink_->list_routes(AF_INET6);
-    if (!routes_v6_res) {
+    if (!routes_v6_res && routes_v6_res.error().err_no != EAFNOSUPPORT) {
         return common::Result<RouteSystemStatus>::err(routes_v6_res.error());
     }
+    const std::vector<RuleSpec> empty_rules_v6{};
+    const std::vector<RouteSpec> empty_routes_v6{};
+    const auto& rules_v6 = rules_v6_res ? rules_v6_res.value() : empty_rules_v6;
+    const auto& routes_v6 =
+        routes_v6_res ? routes_v6_res.value() : empty_routes_v6;
 
     RouteSystemStatus st{};
     st.route_protocol = common::kJumpUpRouteProto;
@@ -1520,7 +1537,7 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         ++entry.ipv4_routes;
         table_to_ifindex[rt.table_id] = idx;
     }
-    for (const auto& rt : routes_v6_res.value()) {
+    for (const auto& rt : routes_v6) {
         if (rt.protocol != common::kJumpUpRouteProto || rt.oif_index == 0) {
             continue;
         }
@@ -1547,7 +1564,7 @@ common::Result<RouteSystemStatus> RouteManager::status() {
             }
         }
     }
-    for (const auto& rule : rules_v6_res.value()) {
+    for (const auto& rule : rules_v6) {
         if (rule.protocol != common::kJumpUpRouteProto) {
             continue;
         }

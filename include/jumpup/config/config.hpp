@@ -65,6 +65,12 @@ struct GeneralConfig {
     int32_t max_connections_per_torrent = 50;
     bool enable_pex = true;
     bool enable_lsd = false;
+    bool enable_upnp = false;
+    bool enable_natpmp = false;
+    bool onboarding_completed = false;
+    bool enable_notifications = true;
+    uint64_t disk_warn_free_bytes = 1073741824ULL;
+    bool pause_on_disk_full = true;
 
     bool operator==(const GeneralConfig&) const = default;
 };
@@ -72,9 +78,18 @@ struct GeneralConfig {
 struct UiConfig {
     std::string bind = "127.0.0.1";
     uint16_t port = 8080;
+    bool auth_enabled = false;
+    std::string auth_token{};
+    std::string auth_username = "jumpup";
+    std::string auth_password_hash{};
+    bool enable_tray = true;
+    std::vector<std::string> allowed_origins{};
 
     bool operator==(const UiConfig&) const = default;
 };
+
+[[nodiscard]] bool is_loopback_bind(std::string_view bind_addr) noexcept;
+[[nodiscard]] bool is_ui_auth_required(const UiConfig& ui) noexcept;
 
 struct HealthConfig {
     std::vector<std::string> probe_targets = {"1.1.1.1:80", "9.9.9.9:80"};

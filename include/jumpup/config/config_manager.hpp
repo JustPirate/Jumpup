@@ -57,8 +57,25 @@ struct GeneralPolicyPatch {
     std::optional<int32_t> max_connections_per_torrent{};
     std::optional<bool> enable_pex{};
     std::optional<bool> enable_lsd{};
+    std::optional<bool> enable_upnp{};
+    std::optional<bool> enable_natpmp{};
+    std::optional<bool> onboarding_completed{};
+    std::optional<bool> enable_notifications{};
+    std::optional<uint64_t> disk_warn_free_bytes{};
+    std::optional<bool> pause_on_disk_full{};
 
     bool operator==(const GeneralPolicyPatch&) const = default;
+};
+
+struct UiPolicyPatch {
+    std::optional<std::string> bind{};
+    std::optional<uint16_t> port{};
+    std::optional<bool> auth_enabled{};
+    std::optional<std::string> auth_username{};
+    std::optional<bool> enable_tray{};
+    std::optional<std::vector<std::string>> allowed_origins{};
+
+    bool operator==(const UiPolicyPatch&) const = default;
 };
 
 struct ConfigChangeEvent {
@@ -97,6 +114,8 @@ public:
 
     common::Result<GeneralConfig> update_general_config(
         const GeneralPolicyPatch& patch);
+
+    common::Result<UiConfig> update_ui_config(const UiPolicyPatch& patch);
 
     common::Result<void> replace_config(JumpUpConfig next);
 

@@ -1,4 +1,5 @@
-foreach(_req IN ITEMS jumpup_common jumpup_platform jumpup_config jumpup_diag
+foreach(_req IN ITEMS jumpup_common jumpup_platform jumpup_platform_desktop
+                       jumpup_config jumpup_diag
                        jumpup_net_discover jumpup_health_mon jumpup_bw_meter
                        jumpup_peer_sched jumpup_piece_sched jumpup_recovery_mgr
                        jumpup_verifier jumpup_mptcp jumpup_stats jumpup_ui)
@@ -17,6 +18,7 @@ target_link_libraries(jumpup
     PRIVATE
         jumpup_common
         jumpup_platform
+        jumpup_platform_desktop
         jumpup_config
         jumpup_diag
         jumpup_net_discover

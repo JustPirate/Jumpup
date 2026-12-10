@@ -1,16 +1,20 @@
 #include "jumpup/bw_meter/bw_meter.hpp"
+#include "jumpup/common/crypto.hpp"
 #include "jumpup/common/types.hpp"
 #include "jumpup/config/config.hpp"
 #include "jumpup/config/config_manager.hpp"
 #include "jumpup/diag/alerts.hpp"
 #include "jumpup/diag/diagnostics.hpp"
+#include "jumpup/diag/error_formatter.hpp"
 #include "jumpup/diag/logger.hpp"
 #include "jumpup/health_mon/health_mon.hpp"
 #include "jumpup/mptcp/mptcp.hpp"
 #include "jumpup/net_discover/net_discover.hpp"
 #include "jumpup/peer_sched/peer_sched.hpp"
 #include "jumpup/piece_sched/piece_sched.hpp"
+#include "jumpup/platform/notifications.hpp"
 #include "jumpup/platform/platform.hpp"
+#include "jumpup/platform/tray.hpp"
 #include "jumpup/recovery_mgr/recovery_mgr.hpp"
 #include "jumpup/stats/stats.hpp"
 #include "jumpup/stats/telemetry_stream.hpp"
@@ -38,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -63,7 +68,11 @@
 #else
 #include <arpa/inet.h>
 #include <csignal>
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -101,7 +110,275 @@ struct DaemonRuntimeOptions {
     bool enable_nethelper = true;
     std::optional<std::filesystem::path> nethelper_socket_path{};
     bool allow_pkexec_fallback = true;
+    std::optional<std::string> xdg_runtime_dir_override{};
 };
+
+inline constexpr uint64_t kDiskCriticalFreeBytes = 64ULL * 1024ULL * 1024ULL;
+
+[[nodiscard]] inline ui::DiskStatusSnapshot query_disk_status_portable(
+    const std::filesystem::path& target_dir,
+    uint64_t warn_threshold_bytes) {
+    ui::DiskStatusSnapshot out{};
+    out.path = target_dir.string();
+    out.warn_threshold_bytes = warn_threshold_bytes;
+    out.status = "unknown";
+
+    if (target_dir.empty()) {
+        out.error = "save_dir is empty";
+        return out;
+    }
+
+    std::filesystem::path probe = target_dir.lexically_normal();
+    if (probe.is_relative()) {
+        std::error_code abs_ec;
+        const auto abs_p = std::filesystem::absolute(probe, abs_ec);
+        if (!abs_ec && !abs_p.empty()) {
+            probe = abs_p.lexically_normal();
+        }
+    }
+
+    std::filesystem::path existing_dir;
+    for (int depth = 0; depth < 256 && !probe.empty(); ++depth) {
+        std::error_code ex_ec;
+        if (std::filesystem::exists(probe, ex_ec) && !ex_ec) {
+            std::error_code dir_ec;
+            if (std::filesystem::is_directory(probe, dir_ec) && !dir_ec) {
+                existing_dir = probe;
+                break;
+            }
+        }
+        const auto parent = probe.parent_path();
+        if (parent.empty() || parent == probe) {
+            break;
+        }
+        probe = parent;
+    }
+
+    if (existing_dir.empty()) {
+        out.error = "No existing ancestor directory found";
+        return out;
+    }
+
+    std::error_code sp_ec;
+    const auto sp = std::filesystem::space(existing_dir, sp_ec);
+    if (sp_ec || sp.capacity == static_cast<std::uintmax_t>(-1) ||
+        sp.available == static_cast<std::uintmax_t>(-1)) {
+        out.error = sp_ec ? sp_ec.message() : "filesystem space unavailable";
+        return out;
+    }
+
+    out.available_bytes = static_cast<uint64_t>(sp.available);
+    out.total_bytes = static_cast<uint64_t>(sp.capacity);
+    if (out.available_bytes < kDiskCriticalFreeBytes) {
+        out.status = "full";
+    } else if (warn_threshold_bytes > 0u &&
+               out.available_bytes < warn_threshold_bytes) {
+        out.status = "low";
+    } else {
+        out.status = "ok";
+    }
+    return out;
+}
+
+inline common::Result<void> ensure_private_dir_0700(
+    const std::filesystem::path& dir) {
+    if (dir.empty()) {
+        return common::Result<void>::err(EINVAL, "directory path is empty");
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        return common::Result<void>::err(
+            ec.value() != 0 ? ec.value() : EIO,
+            "failed to create directory '" + dir.string() + "': " + ec.message());
+    }
+#if !defined(_WIN32)
+    if (::chmod(dir.c_str(), 0700) != 0) {
+        const int err = errno != 0 ? errno : EIO;
+        return common::Result<void>::err(
+            common::Error::from_errno(
+                err, "chmod 0700 on '" + dir.string() + "'"));
+    }
+#else
+    std::filesystem::permissions(
+        dir, std::filesystem::perms::owner_all,
+        std::filesystem::perm_options::replace, ec);
+#endif
+    return common::Result<void>::ok();
+}
+
+inline common::Result<void> write_token_file_0600(
+    const std::filesystem::path& target,
+    std::string_view token) {
+    if (target.empty()) {
+        return common::Result<void>::err(EINVAL, "token path is empty");
+    }
+#if defined(_WIN32)
+    std::error_code ec;
+    const auto parent = target.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            return common::Result<void>::err(
+                ec.value() != 0 ? ec.value() : EIO,
+                "failed to create token directory '" + parent.string() + "'");
+        }
+    }
+    const uint64_t stamp = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path tmp(
+        target.string() + ".tmp." + std::to_string(stamp));
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            return common::Result<void>::err(
+                EIO, "failed to open temp token file '" + tmp.string() + "'");
+        }
+        ofs.write(token.data(), static_cast<std::streamsize>(token.size()));
+        ofs.put('\n');
+        ofs.flush();
+        if (ofs.fail() || ofs.bad()) {
+            ofs.close();
+            std::filesystem::remove(tmp, ec);
+            return common::Result<void>::err(
+                EIO, "failed to write temp token file '" + tmp.string() + "'");
+        }
+    }
+    std::filesystem::permissions(
+        tmp,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace, ec);
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp, rm_ec);
+        return common::Result<void>::err(
+            ec.value() != 0 ? ec.value() : EIO,
+            "failed to rename token file '" + target.string() + "'");
+    }
+    return common::Result<void>::ok();
+#else
+    const uint64_t stamp = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path tmp(
+        target.string() + ".tmp." + std::to_string(stamp) + "." +
+        std::to_string(static_cast<unsigned long>(::getpid())));
+    const int fd =
+        ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, 0600);
+    if (fd < 0) {
+        const int err = errno != 0 ? errno : EIO;
+        return common::Result<void>::err(
+            common::Error::from_errno(
+                err, "create token file '" + target.string() + "'"));
+    }
+    (void)::fchmod(fd, 0600);
+
+    std::string payload(token);
+    payload.push_back('\n');
+    std::size_t written = 0;
+    while (written < payload.size()) {
+        const ssize_t n =
+            ::write(fd, payload.data() + written, payload.size() - written);
+        if (n > 0) {
+            written += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        const int err = errno != 0 ? errno : EIO;
+        ::close(fd);
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp, rm_ec);
+        return common::Result<void>::err(
+            common::Error::from_errno(
+                err, "write token file '" + target.string() + "'"));
+    }
+    if (::close(fd) != 0) {
+        const int err = errno != 0 ? errno : EIO;
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp, rm_ec);
+        return common::Result<void>::err(
+            common::Error::from_errno(
+                err, "close token file '" + target.string() + "'"));
+    }
+
+    std::error_code ren_ec;
+    std::filesystem::rename(tmp, target, ren_ec);
+    if (ren_ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp, rm_ec);
+        return common::Result<void>::err(
+            ren_ec.value() != 0 ? ren_ec.value() : EIO,
+            "rename token file '" + target.string() + "': " + ren_ec.message());
+    }
+    (void)::chmod(target.c_str(), 0600);
+    return common::Result<void>::ok();
+#endif
+}
+
+inline void open_url_in_browser(const std::string& url) noexcept {
+    if (url.empty()) {
+        return;
+    }
+#if defined(__linux__) || defined(__APPLE__)
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        return;
+    }
+    if (pid == 0) {
+        const pid_t grand = ::fork();
+        if (grand == 0) {
+            const int devnull = ::open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                (void)::dup2(devnull, STDIN_FILENO);
+                (void)::dup2(devnull, STDOUT_FILENO);
+                (void)::dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) {
+                    ::close(devnull);
+                }
+            }
+#if defined(__APPLE__)
+            std::string cmd = "open";
+#else
+            std::string cmd = "xdg-open";
+#endif
+            std::string u = url;
+            char* const argv[] = {cmd.data(), u.data(), nullptr};
+            ::execvp(cmd.c_str(), argv);
+            ::_exit(127);
+        }
+        ::_exit(0);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+#else
+    (void)url;
+#endif
+}
+
+inline std::string format_browser_ui_url(const std::string& raw_url) {
+    if (raw_url.empty()) {
+        return {};
+    }
+    auto replace_host = [](std::string s,
+                           std::string_view from,
+                           std::string_view to) -> std::string {
+        const std::size_t pos = s.find(from);
+        if (pos != std::string::npos) {
+            s.replace(pos, from.size(), to);
+        }
+        return s;
+    };
+    if (raw_url.find("://0.0.0.0:") != std::string::npos) {
+        return replace_host(raw_url, "://0.0.0.0:", "://127.0.0.1:");
+    }
+    if (raw_url.find("://[::]:") != std::string::npos) {
+        return replace_host(raw_url, "://[::]:", "://[::1]:");
+    }
+    return raw_url;
+}
 
 inline constexpr std::string_view kDaemonVersion = "jumpup 0.1.0";
 
@@ -589,6 +866,7 @@ inline config::DownloadPathEnv default_download_path_env() {
             candidate, env, /*create_if_missing=*/true);
         if (res) {
             cfg.general.save_dir = res.value().string();
+            cfg.general.onboarding_completed = true;
             out << "Using download directory: " << cfg.general.save_dir << "\n";
             out.flush();
             return common::Result<void>::ok();
@@ -818,6 +1096,12 @@ public:
         const config::JumpUpConfig& initial_cfg,
         const std::vector<std::string>& config_warnings = {}) {
         stop();
+        stop_requested_.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(tray_mutex_);
+            tray_stopping_ = false;
+        }
+        last_notified_alert_id_ = 0;
 
         if (!is_valid_bind_ip(initial_cfg.ui.bind)) {
             return common::Result<void>::err(
@@ -846,10 +1130,12 @@ public:
             if (fsink) {
                 logger_->add_sink(fsink.value());
             } else {
+                const auto fe = diag::translate_error(
+                    fsink.error().err_no, fsink.error().message);
                 logger_->warn("daemon",
                               "Failed to open log file '" +
                                   log_path.string() +
-                                  "': " + fsink.error().message);
+                                  "': " + fe.summary + " (" + fe.hint + ")");
             }
         }
 #if defined(__linux__)
@@ -864,6 +1150,10 @@ public:
 
         alerts_ = std::make_unique<diag::AlertRingBuffer>(256);
 
+        notifier_sink_ = platform::create_desktop_notifier();
+        notifier_ = std::make_unique<platform::NotificationDispatcher>(notifier_sink_);
+        notifier_->set_enabled(initial_cfg.general.enable_notifications);
+
         if (opts_.config_save_path.has_value() &&
             !opts_.config_save_path->empty()) {
             auto* logger_ptr = logger_.get();
@@ -871,18 +1161,40 @@ public:
             const std::string target_str = opts_.config_save_path->string();
             config::ConfigAutoSaver::ErrorCallback err_cb =
                 [logger_ptr, alerts_ptr, target_str](const common::Error& err) {
-                    const std::string msg =
+                    const auto fe = diag::translate_error(err.err_no, err.message);
+                    const std::string log_msg =
                         "Failed to persist config changes to '" + target_str +
-                        "': " + err.message;
+                        "': " + fe.summary + " (" + err.message + "). " + fe.hint;
+                    const auto alert_fe =
+                        diag::translate_error(err.err_no, "", "config");
+                    const std::string alert_summary =
+                        (alert_fe.code == "operation_failed")
+                            ? std::string(
+                                  "The configuration file could not be written "
+                                  "to disk.")
+                            : alert_fe.summary;
+                    std::string alert_msg =
+                        "Failed to persist config changes to '" + target_str +
+                        "': " + alert_summary;
+                    if (!alert_fe.hint.empty()) {
+                        if (!alert_summary.empty() &&
+                            alert_summary.back() != '.' &&
+                            alert_summary.back() != '!' &&
+                            alert_summary.back() != '?') {
+                            alert_msg.push_back('.');
+                        }
+                        alert_msg.push_back(' ');
+                        alert_msg += alert_fe.hint;
+                    }
                     if (logger_ptr != nullptr) {
-                        logger_ptr->warn("config", msg);
+                        logger_ptr->warn("config", log_msg);
                     }
                     if (alerts_ptr != nullptr) {
                         alerts_ptr->push_alert(
                             diag::AlertSeverity::Warning,
                             "config",
                             "CONFIG_SAVE_FAILED",
-                            msg);
+                            alert_msg);
                     }
                 };
 
@@ -967,16 +1279,17 @@ public:
             }
 
             if (!client) {
+                const int eno = !caps.has_elevation ? EPERM : ECONNREFUSED;
                 const std::string msg =
                     "CAP_NET_ADMIN or running jumpup-nethelper.socket is "
                     "required; run 'sudo systemctl enable --now "
                     "jumpup-nethelper.socket' or install Polkit policy";
                 if (logger_) {
-                    logger_->error("daemon", msg);
+                    const auto fe = diag::translate_error(eno, msg, "nethelper");
+                    logger_->error("daemon", fe.summary + " " + fe.hint);
                 }
                 stop();
-                return common::Result<void>::err(
-                    !caps.has_elevation ? EPERM : ECONNREFUSED, msg);
+                return common::Result<void>::err(eno, msg);
             }
 
             nethelper_client_ = std::move(client);
@@ -986,7 +1299,8 @@ public:
                 "run 'sudo systemctl enable --now jumpup-nethelper.socket' or "
                 "install Polkit policy";
             if (logger_) {
-                logger_->error("daemon", msg);
+                const auto fe = diag::translate_error(EPERM, msg, "nethelper");
+                logger_->error("daemon", fe.summary + " " + fe.hint);
             }
             stop();
             return common::Result<void>::err(EPERM, msg);
@@ -1180,6 +1494,9 @@ public:
                         logger_->set_level(lvl.value());
                     }
                 }
+                if (notifier_) {
+                    notifier_->set_enabled(ev.config.general.enable_notifications);
+                }
             });
 
 #if JUMPUP_HAS_ENGINE
@@ -1243,9 +1560,19 @@ public:
                     mptcp_mgr_->unregister_redirect(sockfd_key);
                 }
             };
+            edeps.on_desktop_notify =
+                [this](const platform::DesktopNotification& n) {
+                    if (notifier_) {
+                        notifier_->dispatch(n);
+                    }
+                };
 
             engine::EngineOptions eopts{};
             eopts.allow_strict_unmarked = caps.has_elevation;
+            eopts.enable_upnp = initial_cfg.general.enable_upnp;
+            eopts.enable_natpmp = initial_cfg.general.enable_natpmp;
+            eopts.disk_warn_free_bytes = initial_cfg.general.disk_warn_free_bytes;
+            eopts.pause_on_disk_full = initial_cfg.general.pause_on_disk_full;
             if (opts_.enable_state_persistence) {
                 eopts.state_dir = opts_.state_dir.has_value()
                                       ? opts_.state_dir
@@ -1326,6 +1653,7 @@ public:
                     peer_sched_->on_health_updated(health_mon_->snapshot());
                     peer_sched_->on_health_transition(ev);
                 }
+                forward_alerts_to_notifier();
             });
 
         auto bw_start = bw_meter_->start();
@@ -1376,18 +1704,34 @@ public:
         udeps.telemetry_stream = telemetry_stream_.get();
         udeps.torrent_ctrl = torrent_ctrl_.get();
         udeps.logger = logger_.get();
+        udeps.alerts = alerts_.get();
+        udeps.get_disk_status = [this]() -> ui::DiskStatusSnapshot {
+            return current_disk_status();
+        };
+        udeps.on_shutdown_requested = [this]() {
+            request_stop();
+        };
         udeps.on_policy_changed = [this]() {
+            const auto cfg =
+                cfg_mgr_ ? cfg_mgr_->snapshot() : config::JumpUpConfig{};
 #if JUMPUP_HAS_ENGINE
             if (engine_) {
+                engine_->apply_general_policy(cfg.general);
                 engine_->sync_wan_network_policy();
             }
 #endif
+            if (notifier_) {
+                notifier_->set_enabled(cfg.general.enable_notifications);
+            }
+            sync_tray_enabled(cfg.ui.enable_tray);
             if (mptcp_mgr_) {
                 mptcp_mgr_->sync_now();
             }
             if (stats_) {
                 stats_->tick();
             }
+            update_tray_status();
+            forward_alerts_to_notifier();
             if (telemetry_stream_) {
                 telemetry_stream_->notify_now();
             }
@@ -1404,15 +1748,73 @@ public:
             if (stats_) {
                 stats_->tick();
             }
+            update_tray_status();
             if (telemetry_stream_) {
                 telemetry_stream_->notify_now();
             }
         };
 
+        const bool auth_required = config::is_ui_auth_required(initial_cfg.ui);
+        std::string effective_auth_token = initial_cfg.ui.auth_token;
+        bool generated_ephemeral_ui_token = false;
+        if (auth_required && effective_auth_token.empty() &&
+            initial_cfg.ui.auth_password_hash.empty()) {
+            auto tok_res = common::crypto::generate_random_hex_token(32);
+            if (!tok_res) {
+                const auto err = tok_res.error();
+                if (logger_) {
+                    const auto fe =
+                        diag::translate_error(err.err_no, err.message);
+                    logger_->error("ui",
+                                   "Failed to generate UI auth token: " +
+                                       fe.summary + " (" + err.message + ")");
+                }
+                stop();
+                return common::Result<void>::err(err);
+            }
+            effective_auth_token = std::move(tok_res.value());
+            generated_ephemeral_ui_token = true;
+        }
+
+        std::string local_ipc_token;
+        {
+            auto ltok_res = common::crypto::generate_random_hex_token(32);
+            if (!ltok_res) {
+                const auto err = ltok_res.error();
+                if (logger_) {
+                    const auto fe =
+                        diag::translate_error(err.err_no, err.message);
+                    logger_->error("ui",
+                                   "Failed to generate local IPC token: " +
+                                       fe.summary + " (" + err.message + ")");
+                }
+                stop();
+                return common::Result<void>::err(err);
+            }
+            local_ipc_token = std::move(ltok_res.value());
+        }
+
+        {
+            const auto tok_res = prepare_token_files(
+                initial_cfg, local_ipc_token, effective_auth_token,
+                generated_ephemeral_ui_token);
+            if (!tok_res) {
+                const auto err = tok_res.error();
+                stop();
+                return common::Result<void>::err(err);
+            }
+        }
+
         ui::UiServerOptions uopts{};
         uopts.bind = initial_cfg.ui.bind;
         uopts.port = initial_cfg.ui.port;
         uopts.ws_push_interval = opts_.ui_ws_push_interval;
+        uopts.auth_enabled = initial_cfg.ui.auth_enabled;
+        uopts.auth_token = effective_auth_token;
+        uopts.auth_username = initial_cfg.ui.auth_username;
+        uopts.auth_password_hash = initial_cfg.ui.auth_password_hash;
+        uopts.local_ipc_token = local_ipc_token;
+        uopts.allowed_origins = initial_cfg.ui.allowed_origins;
 
         ui_server_ =
             std::make_unique<ui::UiServer>(std::move(udeps), std::move(uopts));
@@ -1420,15 +1822,20 @@ public:
         if (!ui_start) {
             const auto err = ui_start.error();
             if (logger_) {
+                const auto fe = diag::translate_error(err.err_no, err.message);
                 logger_->error("ui",
                                "Failed to start UI server on " +
                                    initial_cfg.ui.bind + ":" +
                                    std::to_string(initial_cfg.ui.port) + ": " +
-                                   err.message);
+                                   fe.summary + " " + fe.hint);
             }
             stop();
             return common::Result<void>::err(err);
         }
+
+        sync_tray_enabled(initial_cfg.ui.enable_tray);
+        update_tray_status();
+        forward_alerts_to_notifier();
 
         if (logger_) {
             logger_->info("daemon",
@@ -1468,6 +1875,8 @@ public:
 #endif
             }
         }
+        forward_alerts_to_notifier();
+        update_tray_status();
     }
 
     void run_loop(std::atomic<bool>& stop_requested) {
@@ -1475,11 +1884,13 @@ public:
             std::chrono::milliseconds(50), opts_.loop_interval);
         constexpr auto kSlice = std::chrono::milliseconds(50);
 
-        while (!stop_requested.load(std::memory_order_acquire)) {
+        while (!stop_requested.load(std::memory_order_acquire) &&
+               !stop_requested_.load(std::memory_order_acquire)) {
             tick_once();
             auto waited = std::chrono::milliseconds(0);
             while (waited < interval &&
-                   !stop_requested.load(std::memory_order_acquire)) {
+                   !stop_requested.load(std::memory_order_acquire) &&
+                   !stop_requested_.load(std::memory_order_acquire)) {
                 const auto step = std::min(kSlice, interval - waited);
                 std::this_thread::sleep_for(step);
                 waited += step;
@@ -1487,11 +1898,21 @@ public:
         }
     }
 
+    void request_stop() noexcept {
+        stop_requested_.store(true, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool is_stop_requested() const noexcept {
+        return stop_requested_.load(std::memory_order_acquire);
+    }
+
     void stop() noexcept {
+        stop_tray();
         if (ui_server_) {
             ui_server_->stop();
             ui_server_.reset();
         }
+        cleanup_token_files();
         config_auto_saver_.reset();
         if (telemetry_stream_) {
             telemetry_stream_->stop();
@@ -1575,11 +1996,14 @@ public:
             nethelper_client_.reset();
         }
 #endif
+        notifier_.reset();
+        notifier_sink_.reset();
         alerts_.reset();
         logger_.reset();
         cfg_mgr_.reset();
         last_mptcp_active_ = false;
         last_mptcp_fwmark_.reset();
+        last_notified_alert_id_ = 0;
     }
 
     [[nodiscard]] uint16_t actual_ui_port() const noexcept {
@@ -1588,6 +2012,351 @@ public:
 
     [[nodiscard]] std::string ui_base_url() const {
         return ui_server_ ? ui_server_->base_url() : std::string{};
+    }
+
+    [[nodiscard]] std::optional<std::filesystem::path> local_token_path() const {
+        return created_local_token_path_;
+    }
+
+    [[nodiscard]] std::optional<std::filesystem::path> ui_token_path() const {
+        return created_ui_token_path_;
+    }
+
+    [[nodiscard]] bool is_tray_running() const {
+        std::lock_guard<std::mutex> lk(tray_mutex_);
+        return tray_ && tray_->is_running();
+    }
+
+    [[nodiscard]] bool has_tray_instance() const {
+        std::lock_guard<std::mutex> lk(tray_mutex_);
+        return static_cast<bool>(tray_);
+    }
+
+    [[nodiscard]] bool is_notifier_enabled() const noexcept {
+        return notifier_ && notifier_->is_enabled();
+    }
+
+    [[nodiscard]] ui::DiskStatusSnapshot current_disk_status() const {
+        const auto gcfg = cfg_mgr_ ? cfg_mgr_->snapshot().general
+                                   : config::GeneralConfig{};
+#if JUMPUP_HAS_ENGINE
+        if (engine_) {
+            const auto ds = engine_->disk_status();
+            ui::DiskStatusSnapshot out{};
+            out.path = ds.path;
+            out.available_bytes = ds.available_bytes;
+            out.total_bytes = ds.total_bytes;
+            out.warn_threshold_bytes = ds.warn_threshold_bytes;
+            out.status = ds.status;
+            out.error = ds.error;
+            return out;
+        }
+#endif
+        return query_disk_status_portable(
+            std::filesystem::path(gcfg.save_dir), gcfg.disk_warn_free_bytes);
+    }
+
+private:
+    common::Result<void> prepare_token_files(
+        const config::JumpUpConfig& initial_cfg,
+        std::string_view local_ipc_token,
+        std::string_view effective_auth_token,
+        bool generated_ephemeral_ui_token) {
+        std::vector<std::filesystem::path> candidates;
+        std::string xdg_rt;
+        if (opts_.xdg_runtime_dir_override.has_value()) {
+            xdg_rt = *opts_.xdg_runtime_dir_override;
+        } else if (const char* env_rt = std::getenv("XDG_RUNTIME_DIR");
+                   env_rt != nullptr) {
+            xdg_rt = env_rt;
+        }
+        if (!xdg_rt.empty()) {
+            candidates.push_back(std::filesystem::path(xdg_rt) / "jumpup");
+        }
+        if (opts_.config_save_path.has_value() &&
+            !opts_.config_save_path->parent_path().empty()) {
+            const auto cfg_dir = opts_.config_save_path->parent_path();
+            if (candidates.empty() || candidates.front() != cfg_dir) {
+                candidates.push_back(cfg_dir);
+            }
+        }
+
+        if (candidates.empty()) {
+            if (generated_ephemeral_ui_token &&
+                !config::is_loopback_bind(initial_cfg.ui.bind) && logger_) {
+                logger_->info(
+                    "ui",
+                    "Non-loopback UI bind enabled with ephemeral in-memory "
+                    "auth token (no runtime/config directory configured for "
+                    "ui.token)");
+            }
+            return common::Result<void>::ok();
+        }
+
+        common::Error last_err{};
+        for (const auto& dir : candidates) {
+            const auto dir_res = ensure_private_dir_0700(dir);
+            if (!dir_res) {
+                last_err = dir_res.error();
+                if (logger_) {
+                    logger_->warn("ui",
+                                  "Failed to prepare token directory '" +
+                                      dir.string() +
+                                      "': " + dir_res.error().message);
+                }
+                continue;
+            }
+
+            const auto local_path = dir / "local.token";
+            const auto lres = write_token_file_0600(local_path, local_ipc_token);
+            if (!lres) {
+                last_err = lres.error();
+                if (logger_) {
+                    logger_->warn("ui",
+                                  "Failed to write local.token at '" +
+                                      local_path.string() +
+                                      "': " + lres.error().message);
+                }
+                continue;
+            }
+            created_local_token_path_ = local_path;
+
+            if (generated_ephemeral_ui_token) {
+                const auto ui_path = dir / "ui.token";
+                const auto ures =
+                    write_token_file_0600(ui_path, effective_auth_token);
+                if (!ures) {
+                    last_err = ures.error();
+                    std::error_code rm_ec;
+                    std::filesystem::remove(*created_local_token_path_, rm_ec);
+                    created_local_token_path_.reset();
+                    if (logger_) {
+                        logger_->warn("ui",
+                                      "Failed to write ui.token at '" +
+                                          ui_path.string() +
+                                          "': " + ures.error().message);
+                    }
+                    continue;
+                }
+                created_ui_token_path_ = ui_path;
+                if (!config::is_loopback_bind(initial_cfg.ui.bind) && logger_) {
+                    logger_->info(
+                        "ui",
+                        "Non-loopback UI bind enabled; ephemeral UI token "
+                        "written to '" +
+                            ui_path.string() + "'");
+                }
+            }
+            return common::Result<void>::ok();
+        }
+
+        if (generated_ephemeral_ui_token &&
+            !config::is_loopback_bind(initial_cfg.ui.bind)) {
+            return common::Result<void>::err(last_err);
+        }
+        return common::Result<void>::ok();
+    }
+
+    void cleanup_token_files() noexcept {
+        std::error_code ec;
+        if (created_local_token_path_.has_value()) {
+            std::filesystem::remove(*created_local_token_path_, ec);
+            created_local_token_path_.reset();
+        }
+        if (created_ui_token_path_.has_value()) {
+            std::filesystem::remove(*created_ui_token_path_, ec);
+            created_ui_token_path_.reset();
+        }
+    }
+
+    platform::TrayCallbacks make_tray_callbacks() {
+        platform::TrayCallbacks cbs{};
+        cbs.on_open_ui = [this]() {
+            if (ui_server_) {
+                const std::string url =
+                    format_browser_ui_url(ui_server_->base_url());
+                open_url_in_browser(url);
+            }
+        };
+        cbs.on_toggle_pause = [this]() {
+            if (!torrent_ctrl_ || !stats_) {
+                return;
+            }
+            const auto tors = stats_->torrents_snapshot();
+            if (tors.empty()) {
+                return;
+            }
+            bool any_running = false;
+            for (const auto& t : tors) {
+                if (!t.paused) {
+                    any_running = true;
+                    break;
+                }
+            }
+            for (const auto& t : tors) {
+                if (any_running) {
+                    if (!t.paused) {
+                        (void)torrent_ctrl_->pause_torrent(t.id);
+                    }
+                } else {
+                    (void)torrent_ctrl_->resume_torrent(t.id);
+                }
+            }
+            stats_->tick();
+            update_tray_status();
+            if (telemetry_stream_) {
+                telemetry_stream_->notify_now();
+            }
+        };
+        cbs.on_quit = [this]() {
+            request_stop();
+        };
+        return cbs;
+    }
+
+    void sync_tray_enabled(bool enable) {
+        if (enable) {
+            std::lock_guard<std::mutex> lk(tray_mutex_);
+            if (tray_stopping_) {
+                return;
+            }
+            if (!tray_) {
+                tray_ = platform::create_tray_indicator(make_tray_callbacks());
+                if (tray_) {
+                    const auto res = tray_->start();
+                    if (!res && logger_) {
+                        logger_->warn("tray",
+                                      "Failed to start tray indicator: " +
+                                          res.error().message);
+                    }
+                }
+            }
+        } else {
+            std::unique_ptr<platform::ITrayIndicator> to_stop;
+            {
+                std::lock_guard<std::mutex> lk(tray_mutex_);
+                to_stop = std::move(tray_);
+            }
+            if (to_stop) {
+                to_stop->stop();
+            }
+        }
+    }
+
+    void stop_tray() noexcept {
+        std::unique_ptr<platform::ITrayIndicator> to_stop;
+        {
+            std::lock_guard<std::mutex> lk(tray_mutex_);
+            tray_stopping_ = true;
+            to_stop = std::move(tray_);
+        }
+        if (to_stop) {
+            to_stop->stop();
+        }
+    }
+
+    void update_tray_status() {
+        std::lock_guard<std::mutex> lk(tray_mutex_);
+        if (!tray_ || !stats_) {
+            return;
+        }
+        const auto snap = stats_->snapshot();
+        uint32_t active_wans = 0;
+        uint32_t total_wans = 0;
+        for (const auto& iface : snap.interfaces) {
+            if (iface.type == platform::PlatformInterfaceType::Loopback) {
+                continue;
+            }
+            if (iface.is_eligible_wan) {
+                ++total_wans;
+                if (iface.enabled &&
+                    common::is_active_wan_state(iface.state) &&
+                    !(iface.metered && iface.metered_cap_reached)) {
+                    ++active_wans;
+                }
+            }
+        }
+        const auto disk = current_disk_status();
+
+        platform::TrayStatus ts{};
+        ts.title = "JumpUp";
+        ts.active_wans = active_wans;
+        ts.total_wans = total_wans;
+        ts.active_torrents = snap.status.active_torrents;
+        ts.download_rate_bps =
+            static_cast<uint64_t>(std::max(0.0, snap.status.dl_rate));
+        ts.upload_rate_bps =
+            static_cast<uint64_t>(std::max(0.0, snap.status.ul_rate));
+        ts.paused = snap.status.all_wans_down_paused ||
+                    (snap.status.total_torrents > 0u &&
+                     snap.status.active_torrents == 0u);
+        ts.needs_attention = (active_wans == 0u) ||
+                             snap.status.all_wans_down_paused ||
+                             (disk.status == "full");
+
+        std::ostringstream tip;
+        tip << "JumpUp (" << active_wans << "/" << total_wans << " WANs, "
+            << snap.status.active_torrents << " active torrents)";
+        if (disk.status == "full") {
+            tip << " - Disk full";
+        } else if (ts.paused) {
+            tip << " - Paused";
+        }
+        ts.tooltip = tip.str();
+        tray_->update_status(ts);
+    }
+
+    void forward_alerts_to_notifier() {
+        if (!alerts_ || !notifier_) {
+            return;
+        }
+        std::vector<diag::AlertEntry> fresh;
+        {
+            std::lock_guard<std::mutex> lk(notify_alert_mutex_);
+            fresh = alerts_->alerts_since(last_notified_alert_id_);
+            if (!fresh.empty()) {
+                last_notified_alert_id_ = fresh.back().id;
+            }
+        }
+        for (const auto& a : fresh) {
+            platform::DesktopNotification n{};
+            if (a.code == "wan_failover") {
+                n.dedup_key = "wan_failover:" + a.ifname;
+                n.title = a.ifname.empty()
+                              ? std::string("WAN Disconnected")
+                              : ("WAN Disconnected: " + a.ifname);
+                n.body = a.message;
+                n.urgency = platform::NotificationUrgency::Normal;
+                n.category = "network.disconnected";
+            } else if (a.code == "wan_disabled_abort") {
+                n.dedup_key = "wan_disabled_abort:" + a.ifname;
+                n.title = a.ifname.empty()
+                              ? std::string("WAN Disabled")
+                              : ("WAN Disabled: " + a.ifname);
+                n.body = a.message;
+                n.urgency = platform::NotificationUrgency::Normal;
+                n.category = "network";
+            } else if (a.code == "wan_removed") {
+                n.dedup_key = "wan_removed:" + a.ifname;
+                n.title = a.ifname.empty()
+                              ? std::string("WAN Interface Removed")
+                              : ("WAN Interface Removed: " + a.ifname);
+                n.body = a.message;
+                n.urgency = platform::NotificationUrgency::Normal;
+                n.category = "network.disconnected";
+            } else if (a.code == "metered_cap_reached") {
+                n.dedup_key = "metered_cap_reached:" + a.ifname;
+                n.title = a.ifname.empty()
+                              ? std::string("Metered Data Cap Reached")
+                              : ("Metered Cap Reached: " + a.ifname);
+                n.body = a.message;
+                n.urgency = platform::NotificationUrgency::Critical;
+                n.category = "network";
+            } else {
+                continue;
+            }
+            (void)notifier_->dispatch(n);
+        }
     }
 
 private:
@@ -1618,6 +2387,17 @@ private:
     std::unique_ptr<stats::StatsAggregator> stats_{};
     std::unique_ptr<stats::TelemetryStream> telemetry_stream_{};
     std::unique_ptr<ui::UiServer> ui_server_{};
+    std::shared_ptr<platform::INotificationSink> notifier_sink_{};
+    std::unique_ptr<platform::NotificationDispatcher> notifier_{};
+    mutable std::mutex tray_mutex_{};
+    bool tray_stopping_{false};
+    std::unique_ptr<platform::ITrayIndicator> tray_{};
+
+    std::atomic<bool> stop_requested_{false};
+    std::mutex notify_alert_mutex_{};
+    uint64_t last_notified_alert_id_ = 0;
+    std::optional<std::filesystem::path> created_local_token_path_{};
+    std::optional<std::filesystem::path> created_ui_token_path_{};
 
     net_discover::INetDiscoveryService::SubscriptionId nd_sub_id_ = 0;
     health_mon::IHealthMonitor::SubscriptionId hm_sub_id_ = 0;
@@ -1689,8 +2469,11 @@ int main(int argc, char** argv) {
         jumpup::app::default_config_path_env(),
         /*persist_missing=*/false);
     if (!cfg_res) {
-        std::cerr << "jumpup: configuration error: "
-                  << cfg_res.error().message << "\n";
+        const auto fe = jumpup::diag::translate_error(
+            cfg_res.error().err_no, cfg_res.error().message, "config");
+        std::cerr << "jumpup: configuration error: " << fe.summary
+                  << " (" << cfg_res.error().message << ")\n"
+                  << "Hint: " << fe.hint << "\n";
         return 1;
     }
 
@@ -1700,8 +2483,11 @@ int main(int argc, char** argv) {
         const auto onb_res = jumpup::app::run_first_run_onboarding(
             cfg_res.value().config, std::cin, std::cout, interactive);
         if (!onb_res) {
-            std::cerr << "jumpup: onboarding failed: "
-                      << onb_res.error().message << "\n";
+            const auto fe = jumpup::diag::translate_error(
+                onb_res.error().err_no, onb_res.error().message);
+            std::cerr << "jumpup: onboarding failed: " << fe.summary
+                      << " (" << onb_res.error().message << ")\n"
+                      << "Hint: " << fe.hint << "\n";
             return 1;
         }
         jumpup::app::persist_initial_daemon_config(
@@ -1725,8 +2511,11 @@ int main(int argc, char** argv) {
     const auto start_res =
         runner.start(cfg_res.value().config, config_warnings);
     if (!start_res) {
-        std::cerr << "jumpup: startup failed: "
-                  << start_res.error().message << "\n";
+        const auto fe = jumpup::diag::translate_error(
+            start_res.error().err_no, start_res.error().message);
+        std::cerr << "jumpup: startup failed: " << fe.summary
+                  << " (" << start_res.error().message << ")\n"
+                  << "Hint: " << fe.hint << "\n";
         if (start_res.error().err_no == EPERM ||
             start_res.error().err_no == EACCES) {
             return 77;

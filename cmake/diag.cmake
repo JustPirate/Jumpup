@@ -4,6 +4,7 @@ add_library(jumpup_diag STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/diag/logger.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/diag/alerts.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/diag/diagnostics.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/diag/error_formatter.cpp"
 )
 
 # Strictly isolate GPL-2.0 libnftables and Boost: link ONLY jumpup_common + jumpup_platform_core.

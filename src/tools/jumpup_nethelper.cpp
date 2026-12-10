@@ -23,10 +23,12 @@
 #include <linux/fib_rules.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#include <map>
 #include <memory>
 #include <net/if.h>
 #include <optional>
 #include <poll.h>
+#include <set>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -113,6 +115,23 @@ bool detect_cap_net_admin() noexcept {
         }
     }
     return ::geteuid() == 0;
+}
+
+bool is_kernel_mptcp_enabled() noexcept {
+    std::ifstream ifs("/proc/sys/net/mptcp/enabled");
+    if (!ifs.is_open()) {
+        return false;
+    }
+    std::string val;
+    if (!std::getline(ifs, val)) {
+        return false;
+    }
+    return trim_ascii(val) == "1";
+}
+
+bool is_benign_mptcp_flush_errno(int err_no) noexcept {
+    return err_no == EIO || err_no == EAFNOSUPPORT ||
+           err_no == EOPNOTSUPP || err_no == ENOENT;
 }
 
 class MnlSocketGuard {
@@ -543,9 +562,6 @@ public:
             if (!r && first_err) {
                 first_err = r;
             }
-        } else {
-            // Best-effort flush when endpoints were not explicitly synced
-            (void)mptcp_flush_endpoints();
         }
 
         const auto rules_copy = active_mptcp_rules_;
@@ -734,6 +750,60 @@ public:
         return common::Result<void>::ok();
     }
 
+    bool has_stale_mptcp_fwmark_rules() {
+        struct TableRuleSummary {
+            std::set<uint32_t> fwmarks{};
+            bool has_src = false;
+            bool has_high_prio_fwmark = false;
+        };
+        std::map<std::pair<int, common::RouteTableId>, TableRuleSummary> tables;
+
+        for (const int family : {AF_INET, AF_INET6}) {
+            auto rules_res = netlink_list_rules(family, seq_);
+            if (!rules_res) {
+                if (family == AF_INET6 &&
+                    rules_res.error().err_no == EAFNOSUPPORT) {
+                    continue;
+                }
+                std::cerr << "jumpup-nethelper: warning: failed to inspect "
+                             "netlink rules during startup recovery ("
+                          << rules_res.error().err_no
+                          << "): " << rules_res.error().message << "\n";
+                return false;
+            }
+            for (const auto& r : rules_res.value()) {
+                if (r.protocol != common::kJumpUpRouteProto) {
+                    continue;
+                }
+                auto& summary = tables[{family, r.table_id}];
+                if (r.src.has_value()) {
+                    summary.has_src = true;
+                }
+                if (r.fwmark.has_value()) {
+                    summary.fwmarks.insert(*r.fwmark);
+                    if (r.priority.has_value() &&
+                        *r.priority >= common::kSrcRulePrioBase) {
+                        summary.has_high_prio_fwmark = true;
+                    }
+                }
+            }
+        }
+
+        for (const auto& [key, summary] : tables) {
+            (void)key;
+            if (summary.fwmarks.empty()) {
+                continue;
+            }
+            if (summary.has_high_prio_fwmark || summary.fwmarks.size() > 1u) {
+                return true;
+            }
+            if (!summary.has_src && summary.fwmarks.count(0x2000u) != 0u) {
+                return true;
+            }
+        }
+        return false;
+    }
+
 private:
     std::unique_ptr<route::RouteManager> route_mgr_;
     bool cap_net_admin_ = false;
@@ -741,6 +811,50 @@ private:
     bool mptcp_endpoints_dirty_ = false;
     std::vector<nethelper::MptcpRemoveFwmarkRuleSpec> active_mptcp_rules_{};
 };
+
+void recover_stale_state_on_startup(LinuxNethelperBackend& backend) {
+    if (!backend.has_cap_net_admin()) {
+        std::cerr << "jumpup-nethelper: Skipping startup crash-recovery "
+                     "cleanup (CAP_NET_ADMIN not held)\n";
+        return;
+    }
+
+    const bool stale_mptcp_rules = backend.has_stale_mptcp_fwmark_rules();
+    const bool mptcp_enabled = is_kernel_mptcp_enabled();
+
+    bool ok = true;
+    const auto td_res = backend.teardown();
+    if (!td_res) {
+        ok = false;
+        std::cerr << "jumpup-nethelper: warning: startup crash-recovery "
+                     "teardown partial failure ("
+                  << td_res.error().err_no << "): " << td_res.error().message
+                  << "\n";
+    }
+
+    if (stale_mptcp_rules && mptcp_enabled) {
+        const auto flush_res = backend.mptcp_flush_endpoints();
+        if (!flush_res) {
+            if (is_benign_mptcp_flush_errno(flush_res.error().err_no)) {
+                std::cerr << "jumpup-nethelper: warning: startup MPTCP "
+                             "endpoint flush non-fatal ("
+                          << flush_res.error().err_no
+                          << "): " << flush_res.error().message << "\n";
+            } else {
+                ok = false;
+                std::cerr << "jumpup-nethelper: warning: startup MPTCP "
+                             "endpoint flush failed ("
+                          << flush_res.error().err_no
+                          << "): " << flush_res.error().message << "\n";
+            }
+        }
+    }
+
+    if (ok) {
+        std::cerr << "jumpup-nethelper: Startup crash-recovery cleanup "
+                     "completed\n";
+    }
+}
 
 void print_help(std::string_view prog) {
     std::cout << "Usage: " << prog << " [OPTIONS]\n\n"
@@ -949,7 +1063,7 @@ int main(int argc, char** argv) {
 
     auto backend =
         std::make_shared<LinuxNethelperBackend>(std::move(mgr_res.value()));
-    nethelper::NethelperServer server(std::move(backend), opts);
+    nethelper::NethelperServer server(backend, opts);
 
     const auto prep_res = server.prepare();
     if (!prep_res) {
@@ -958,6 +1072,8 @@ int main(int argc, char** argv) {
                   << prep_res.error().message << "\n";
         return 1;
     }
+
+    recover_stale_state_on_startup(*backend);
 
     g_active_server.store(&server, std::memory_order_release);
     struct sigaction sa{};
