@@ -231,7 +231,7 @@ PY
 
 test_T4_03() { e2e_full_in_netns _t4_03; }
 _t4_03() {
-    _t4_boot_env 18403 $'[interfaces.wan1]\nenabled = true\nmetered = true\nmetered_cap_mb = 1\n'
+    _t4_boot_env 18403 $'[general]\nstrict_unmarked = true\n\n[interfaces.wan1]\nenabled = true\nmetered = true\nmetered_cap_mb = 1\n'
     ip route replace 192.0.2.0/24 dev wan0 table 100
     ip rule add to 192.0.2.0/24 table 100 priority 5000
     nft add table inet host_fw

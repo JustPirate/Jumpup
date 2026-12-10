@@ -289,7 +289,7 @@ PY
 
 test_T1_F09_02() { e2e_full_in_netns _t1_f09_02; }
 _t1_f09_02() {
-    _t1_boot_env 18107
+    _t1_boot_env 18107 $'[general]\nstrict_unmarked = true\n'
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T1_CTRL_SOCK" "$T1_GW_READY" --probe-http 198.51.100.10:19010 --probe-http 198.51.100.11:19010
     local stop_f="$T1_WORK/f09_02.stop" p0 p1 p2
@@ -804,7 +804,7 @@ PY
 
 test_T1_F12_04() { e2e_full_in_netns _t1_f12_04; }
 _t1_f12_04() {
-    _t1_boot_env 18121
+    _t1_boot_env 18121 $'[general]\nstrict_unmarked = true\n'
     python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --size-bytes 524288 \
         --tracker "http://198.51.100.10:19030/announce" --tracker "udp://198.51.100.10:19031/announce" >/dev/null
     local gw_pid d_pid
@@ -1595,7 +1595,7 @@ PY
 
 test_T1_F14_05() { e2e_full_in_netns _t1_f14_05; }
 _t1_f14_05() {
-    _t1_boot_env 18132
+    _t1_boot_env 18132 $'[general]\nstrict_unmarked = true\n'
     python3 "$E2E_FULL_GW_SVC" make-torrent --out-dir "$T1_WORK/seed1" --out-torrent "$T1_WORK/t.torrent" --size-bytes 1048576 --tracker "http://198.51.100.10:19030/announce" >/dev/null
     local gw_pid d_pid
     e2e_full_start_gw_services gw_pid "$T1_CTRL_SOCK" "$T1_GW_READY" \

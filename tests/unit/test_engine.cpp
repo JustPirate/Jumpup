@@ -3637,4 +3637,306 @@ TEST(EngineTest, TorrentFinishedAlertDispatchesDesktopNotification) {
     engine.stop();
 }
 
+// -----------------------------------------------------------------------------
+// 27. LinkLocalOnlyIpv6InterfaceDoesNotInvokeApplyWanRoute
+// -----------------------------------------------------------------------------
+TEST(EngineTest, LinkLocalOnlyIpv6InterfaceDoesNotInvokeApplyWanRoute) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "link_local_v6");
+
+    auto cfg = make_test_config(root.path(), 0);
+    cfg.health.probe_targets = {"127.0.0.1:80", "[fd00:9999::10]:19010"};
+    cfg.interfaces["wan0"].enabled = true;
+    cfg.interfaces["veth_ll"].enabled = true;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+    platform::PlatformInterfaceInfo veth_ll =
+        make_eth_iface("veth_ll", 3, "", "");
+    veth_ll.ipv6_addrs.push_back({"fe80::1", 64});
+
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({
+        make_eth_iface("wan0", 2, "127.0.0.1"),
+        veth_ll,
+    });
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        nullptr, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    const auto ll_disc_before = net_discover.find_interface("veth_ll");
+    ASSERT_TRUE(ll_disc_before.has_value());
+    EXPECT_FALSE(ll_disc_before->is_eligible_wan);
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("wan0", true, 5.0);
+    probe_tx->set_behavior("veth_ll", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    MockRouteController route_ctrl;
+    MockAntiLeakController antileak_ctrl;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.route_ctrl = &route_ctrl;
+    deps.antileak_ctrl = &antileak_ctrl;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+    opts.disable_disk_io = true;
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    EXPECT_TRUE(route_ctrl.has_applied("wan0"));
+    EXPECT_FALSE(route_ctrl.has_applied("veth_ll"));
+    const int pre_v6_calls = route_ctrl.apply_calls;
+    EXPECT_EQ(pre_v6_calls, 2);
+
+    EXPECT_TRUE(antileak_ctrl.allows_wan("wan0"));
+    EXPECT_FALSE(antileak_ctrl.allows_wan("veth_ll"));
+    EXPECT_FALSE(antileak_ctrl.allows_extra("veth_ll"));
+    EXPECT_TRUE(antileak_ctrl.denies_wan("veth_ll"));
+
+    EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.1:0");
+    EXPECT_EQ(engine.current_outgoing_interfaces(), "127.0.0.1");
+    EXPECT_EQ(engine.current_listen_interfaces().find("veth_ll"),
+              std::string::npos);
+    EXPECT_EQ(engine.current_listen_interfaces().find("fe80::1"),
+              std::string::npos);
+    EXPECT_EQ(engine.current_outgoing_interfaces().find("veth_ll"),
+              std::string::npos);
+    EXPECT_EQ(engine.current_outgoing_interfaces().find("fe80::1"),
+              std::string::npos);
+
+    // Adding a usable non-link-local IPv6 address makes veth_ll route-ready
+    // and moves it out of denied_native_ids into allowed_wans.
+    veth_ll.ipv6_addrs.push_back({"fd00:201::2", 64});
+    net_state->set_interfaces({
+        make_eth_iface("wan0", 2, "127.0.0.1"),
+        veth_ll,
+    });
+    ASSERT_TRUE(net_discover.refresh().has_value());
+    const auto ll_disc_after = net_discover.find_interface("veth_ll");
+    ASSERT_TRUE(ll_disc_after.has_value());
+    EXPECT_TRUE(ll_disc_after->is_eligible_wan);
+
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+    engine.sync_wan_network_policy();
+
+    EXPECT_TRUE(route_ctrl.has_applied("veth_ll"));
+    EXPECT_GT(route_ctrl.apply_calls, pre_v6_calls);
+    {
+        std::lock_guard<std::mutex> lk(route_ctrl.mutex_);
+        const auto it = route_ctrl.applied.find("veth_ll");
+        ASSERT_NE(it, route_ctrl.applied.end());
+        ASSERT_TRUE(it->second.ipv6_cidr.has_value());
+        EXPECT_EQ(it->second.ipv6_cidr->address, "fd00:201::2");
+    }
+    EXPECT_FALSE(antileak_ctrl.denies_wan("veth_ll"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("veth_ll"));
+    EXPECT_NE(engine.current_listen_interfaces().find("[fd00:201::2]:0"),
+              std::string::npos);
+    EXPECT_NE(engine.current_outgoing_interfaces().find("fd00:201::2"),
+              std::string::npos);
+
+    engine.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
+// -----------------------------------------------------------------------------
+// 28. LinkLocalOnlySoleInterfaceTriggersZeroWanLockdownAndRecovers
+// -----------------------------------------------------------------------------
+TEST(EngineTest, LinkLocalOnlySoleInterfaceTriggersZeroWanLockdownAndRecovers) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) /
+        "link_local_sole_lockdown");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "ll_lockdown_tor", "payload.bin", 16384u, 16384);
+    auto seeder = start_loopback_seeder(gt, seed_dir);
+    ASSERT_NE(seeder.port, 0u);
+
+    auto cfg = make_test_config(dl_dir, 0);
+    cfg.health.probe_targets = {"[fd00:9999::10]:19010"};
+    cfg.interfaces["veth_ll"].enabled = true;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+    platform::PlatformInterfaceInfo veth_ll =
+        make_eth_iface("veth_ll", 3, "", "");
+    veth_ll.ipv6_addrs.push_back({"fe80::1", 64});
+
+    auto net_state = std::make_shared<SharedNetDiscoveryState>();
+    net_state->set_interfaces({veth_ll});
+
+    net_discover::NetDiscoveryOptions nd_opts;
+    nd_opts.poll_interval_ms = 0;
+    nd_opts.detect_host_manager = false;
+    net_discover::NetDiscover net_discover(
+        std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+        nullptr, nullptr, nd_opts);
+    ASSERT_TRUE(net_discover.start().has_value());
+
+    const auto ll_disc_before = net_discover.find_interface("veth_ll");
+    ASSERT_TRUE(ll_disc_before.has_value());
+    EXPECT_FALSE(ll_disc_before->is_eligible_wan);
+
+    auto probe_tx = std::make_shared<FakeProbeTransport>();
+    probe_tx->set_behavior("veth_ll", true, 5.0);
+    health_mon::HealthMonitorOptions hm_opts;
+    hm_opts.run_initial_probe_on_start = false;
+    hm_opts.warmup_duration_override_ms = 0;
+    health_mon::HealthMonitor health_mon(
+        probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+        std::make_shared<FakeNetDiscoveryProxy>(net_state));
+    ASSERT_TRUE(health_mon.start().has_value());
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+
+    MockRouteController route_ctrl;
+    MockAntiLeakController antileak_ctrl;
+
+    EngineDependencies deps;
+    deps.config_mgr = cfg_mgr;
+    deps.net_discover = &net_discover;
+    deps.health_mon = &health_mon;
+    deps.route_ctrl = &route_ctrl;
+    deps.antileak_ctrl = &antileak_ctrl;
+
+    EngineOptions opts;
+    opts.alert_poll_interval = std::chrono::milliseconds(15);
+
+    TorrentEngine engine(deps, opts);
+    ASSERT_TRUE(engine.start().has_value());
+
+    // 0-WAN lockdown: veth_ll is ineligible, denied, not in allowed_wans, and
+    // never appears in listen_interfaces or outgoing_interfaces.
+    EXPECT_EQ(route_ctrl.apply_calls, 0);
+    EXPECT_FALSE(route_ctrl.has_applied("veth_ll"));
+    EXPECT_TRUE(antileak_ctrl.denies_wan("veth_ll"));
+    EXPECT_FALSE(antileak_ctrl.allows_wan("veth_ll"));
+    EXPECT_FALSE(antileak_ctrl.allows_extra("veth_ll"));
+    {
+        std::lock_guard<std::mutex> lk(antileak_ctrl.mutex_);
+        EXPECT_TRUE(antileak_ctrl.last_policy.allowed_wans.empty());
+    }
+    EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.1:0");
+    EXPECT_TRUE(engine.current_outgoing_interfaces().empty());
+    EXPECT_EQ(engine.current_listen_interfaces().find("veth_ll"),
+              std::string::npos);
+
+    // Incoming TCP disabled under 0-WAN lockdown.
+    if (const uint16_t lp = engine.listen_port(); lp > 0u) {
+        lt::io_context probe_ios;
+        boost::asio::ip::tcp::socket sock(probe_ios);
+        boost::asio::steady_timer timer(probe_ios);
+        bool timed_out = false;
+        boost::system::error_code conn_ec;
+        boost::system::error_code read_ec;
+        std::size_t bytes_read = 0;
+        std::array<uint8_t, 68> hs_out{};
+        hs_out[0] = 19u;
+        std::memcpy(hs_out.data() + 1, "BitTorrent protocol", 19);
+        std::array<uint8_t, 68> hs_in{};
+
+        const boost::asio::ip::tcp::endpoint ep(
+            lt::make_address("127.0.0.1"), lp);
+        timer.expires_after(std::chrono::milliseconds(500));
+        timer.async_wait([&](const boost::system::error_code& tec) {
+            if (!tec) {
+                timed_out = true;
+                boost::system::error_code ignored;
+                sock.close(ignored);
+            }
+        });
+        sock.async_connect(ep, [&](const boost::system::error_code& ec) {
+            conn_ec = ec;
+            if (ec) {
+                timer.cancel();
+                return;
+            }
+            boost::asio::async_write(
+                sock, boost::asio::buffer(hs_out),
+                [&](const boost::system::error_code& wec, std::size_t) {
+                    if (wec) {
+                        read_ec = wec;
+                        timer.cancel();
+                        return;
+                    }
+                    sock.async_read_some(
+                        boost::asio::buffer(hs_in),
+                        [&](const boost::system::error_code& rec,
+                            std::size_t n) {
+                            read_ec = rec;
+                            bytes_read = n;
+                            timer.cancel();
+                        });
+                });
+        });
+        probe_ios.run();
+        EXPECT_FALSE(timed_out);
+        EXPECT_EQ(bytes_read, 0u);
+        EXPECT_TRUE(static_cast<bool>(conn_ec) || static_cast<bool>(read_ec));
+    }
+
+    // Outgoing TCP disabled under 0-WAN lockdown: peer connection never opens.
+    ASSERT_TRUE(engine.add_torrent_base64(gt.base64).has_value());
+    ASSERT_TRUE(engine.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port)
+                    .has_value());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    {
+        const auto snaps = engine.torrents_snapshot();
+        ASSERT_EQ(snaps.size(), 1u);
+        EXPECT_EQ(snaps[0].active_peers, 0u);
+        EXPECT_EQ(snaps[0].verified_bytes, 0u);
+        EXPECT_EQ(seeder.handle.status().num_peers, 0);
+    }
+
+    // Adding a usable IPv6 address flips veth_ll to eligible, applies its route,
+    // and moves it out of denied_native_ids into allowed_wans.
+    veth_ll.ipv6_addrs.push_back({"fd00:201::2", 64});
+    net_state->set_interfaces({veth_ll});
+    ASSERT_TRUE(net_discover.refresh().has_value());
+    const auto ll_disc_after = net_discover.find_interface("veth_ll");
+    ASSERT_TRUE(ll_disc_after.has_value());
+    EXPECT_TRUE(ll_disc_after->is_eligible_wan);
+
+    ASSERT_TRUE(health_mon.probe_once().has_value());
+    engine.sync_wan_network_policy();
+
+    EXPECT_TRUE(route_ctrl.has_applied("veth_ll"));
+    {
+        std::lock_guard<std::mutex> lk(route_ctrl.mutex_);
+        const auto it = route_ctrl.applied.find("veth_ll");
+        ASSERT_NE(it, route_ctrl.applied.end());
+        ASSERT_TRUE(it->second.ipv6_cidr.has_value());
+        EXPECT_EQ(it->second.ipv6_cidr->address, "fd00:201::2");
+    }
+    EXPECT_FALSE(antileak_ctrl.denies_wan("veth_ll"));
+    EXPECT_TRUE(antileak_ctrl.allows_wan("veth_ll"));
+    EXPECT_EQ(engine.current_listen_interfaces(), "[fd00:201::2]:0");
+    EXPECT_EQ(engine.current_outgoing_interfaces(), "fd00:201::2");
+
+    engine.stop();
+    health_mon.stop();
+    net_discover.stop();
+}
+
 }  // namespace

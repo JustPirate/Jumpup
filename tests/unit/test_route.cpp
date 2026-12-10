@@ -330,7 +330,9 @@ TEST(NftablesBuilderTest, BuildsAtomicScriptAndTeardownAndRejectsBadIfname) {
     EXPECT_NE(script.value().find("delete table inet jumpup_antileak"),
               std::string::npos);
     EXPECT_NE(script.value().find("0x1002 . \"wan0\""), std::string::npos);
-    EXPECT_NE(script.value().find("oifname \"usb_future0\" counter drop"),
+    EXPECT_NE(script.value().find("oifname \"usb_future0\""),
+              std::string::npos);
+    EXPECT_EQ(script.value().find("oifname \"usb_future0\" meta mark"),
               std::string::npos);
     EXPECT_NE(script.value().find("meta skuid 0 oifname != \"lo\" counter drop"),
               std::string::npos);
@@ -375,6 +377,79 @@ TEST(NftablesBuilderTest, ParsesLiveNftables117JsonSchema) {
               (std::vector<std::string>{"wan2"}));
     EXPECT_TRUE(parsed.value().policy.strict_unmarked);
     EXPECT_EQ(parsed.value().policy.uid, 0u);
+}
+
+TEST(NftablesBuilderTest, DeniedIfacesAreMarkScopedUnlessStrictUnmarked) {
+    constexpr std::string_view kMarkScopedSuffix =
+        "meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff counter drop";
+
+    // 1. Default consumer mode (strict_unmarked == false): mark-scoped drop only.
+    AntileakPolicy consumer{};
+    consumer.allowed_bindings = {{0x1002u, "wan0"}};
+    consumer.denied_ifaces = {"wan2", "usb_future0"};
+    consumer.uid = 1000u;
+    consumer.strict_unmarked = false;
+
+    const auto c_script = build_antileak_apply_script(consumer);
+    ASSERT_TRUE(c_script.has_value()) << c_script.error().message;
+    EXPECT_EQ(c_script.value().find("oifname \"wan2\" counter drop"),
+              std::string::npos);
+    EXPECT_EQ(c_script.value().find("oifname \"usb_future0\" counter drop"),
+              std::string::npos);
+    EXPECT_EQ(c_script.value().find("oifname != \"lo\" counter drop"),
+              std::string::npos);
+    EXPECT_NE(c_script.value().find(std::string("oifname \"wan2\" ") +
+                                    std::string(kMarkScopedSuffix)),
+              std::string::npos);
+    EXPECT_NE(c_script.value().find(std::string("oifname \"usb_future0\" ") +
+                                    std::string(kMarkScopedSuffix)),
+              std::string::npos);
+
+    // parse_antileak_json round-trips mark-scoped denied rule into denied_ifaces with strict_unmarked == false.
+    const std::string_view consumer_json = R"json(
+{"nftables": [
+  {"metainfo": {"version": "1.1.7", "json_schema_version": 1}},
+  {"table": {"family": "inet", "name": "jumpup_antileak", "handle": 2}},
+  {"chain": {"family": "inet", "table": "jumpup_antileak", "name": "output", "handle": 1, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+  {"set": {"family": "inet", "name": "allowed_marks", "table": "jumpup_antileak", "type": ["mark", "ifname"], "handle": 2, "elem": [{"concat": [4098, "wan0"]}]}},
+  {"rule": {"family": "inet", "table": "jumpup_antileak", "chain": "output", "handle": 3, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "lo"}}, {"accept": null}]}},
+  {"rule": {"family": "inet", "table": "jumpup_antileak", "chain": "output", "handle": 4, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "wan2"}}, {"match": {"op": "==", "left": {"&": [{"meta": {"key": "mark"}}, 4294901760]}, "right": 0}}, {"match": {"op": "range", "left": {"meta": {"key": "mark"}}, "right": [4096, 65535]}}, {"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]}}
+]}
+)json";
+    const auto parsed_consumer = parse_antileak_json(consumer_json);
+    ASSERT_TRUE(parsed_consumer.has_value()) << parsed_consumer.error().message;
+    EXPECT_FALSE(parsed_consumer.value().policy.strict_unmarked);
+    EXPECT_EQ(parsed_consumer.value().policy.denied_ifaces,
+              (std::vector<std::string>{"wan2"}));
+
+    // 2. strict_unmarked == true (no uid): unscoped oifname "<denied>" counter drop.
+    AntileakPolicy strict_nouid{};
+    strict_nouid.denied_ifaces = {"wan2"};
+    strict_nouid.strict_unmarked = true;
+    const auto s_nouid = build_antileak_apply_script(strict_nouid);
+    ASSERT_TRUE(s_nouid.has_value()) << s_nouid.error().message;
+    EXPECT_NE(s_nouid.value().find("oifname \"wan2\" counter drop"),
+              std::string::npos);
+
+    // 3. strict_unmarked == true (with uid): skuid-scoped drop for denied interface.
+    AntileakPolicy strict_uid{};
+    strict_uid.denied_ifaces = {"wan2"};
+    strict_uid.uid = 1000u;
+    strict_uid.strict_unmarked = true;
+    const auto s_uid = build_antileak_apply_script(strict_uid);
+    ASSERT_TRUE(s_uid.has_value()) << s_uid.error().message;
+    bool found_uid_denied_line = false;
+    std::istringstream iss(s_uid.value());
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.find("oifname \"wan2\"") != std::string::npos) {
+            found_uid_denied_line = true;
+            EXPECT_NE(line.find("meta skuid 1000"), std::string::npos) << line;
+            EXPECT_NE(line.find("counter drop"), std::string::npos) << line;
+            EXPECT_EQ(line.find("meta mark"), std::string::npos) << line;
+        }
+    }
+    EXPECT_TRUE(found_uid_denied_line);
 }
 
 // -----------------------------------------------------------------------------
@@ -744,12 +819,16 @@ TEST(RouteManagerTest, DisableAndTeardownPreserveOtherWansAndStaticRules) {
     c1.ipv4_gateway = parse_ip("10.202.0.1", AF_INET).value();
     ASSERT_TRUE(h.mgr->up(c1).has_value());
 
-    // Disable wan0: wan1 and static table 100 remain intact
+    // Disable wan0: wan1 and static table 100 remain intact (mark-scoped drop when strict_unmarked == false)
     ASSERT_TRUE(h.mgr->disable("wan0").has_value());
     EXPECT_EQ(h.nl->rules_v4.size(), 3u);  // static + wan1 fwmark + wan1 src
     EXPECT_FALSE(h.nft->scripts.empty());
-    EXPECT_NE(h.nft->scripts.back().find("oifname \"wan0\" counter drop"),
+    EXPECT_EQ(h.nft->scripts.back().find("oifname \"wan0\" counter drop"),
               std::string::npos);
+    EXPECT_NE(
+        h.nft->scripts.back().find(
+            "oifname \"wan0\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff counter drop"),
+        std::string::npos);
 
     // Teardown removes all proto 208 rules/routes, leaving static table 100
     ASSERT_TRUE(h.mgr->teardown().has_value());
@@ -1114,8 +1193,12 @@ TEST(RouteManagerTest, DisableCleansOrphanSourceRuleAfterInterfaceDeletion) {
     for (const auto& r : h.nl->rules_v4) {
         EXPECT_EQ(r.table_id, 1003u);
     }
-    EXPECT_NE(h.nft->scripts.back().find("oifname \"wan0\" counter drop"),
+    EXPECT_EQ(h.nft->scripts.back().find("oifname \"wan0\" counter drop"),
               std::string::npos);
+    EXPECT_NE(
+        h.nft->scripts.back().find(
+            "oifname \"wan0\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff counter drop"),
+        std::string::npos);
     EXPECT_NE(h.nft->scripts.back().find("0x1003 . \"wan1\""),
               std::string::npos);
 }

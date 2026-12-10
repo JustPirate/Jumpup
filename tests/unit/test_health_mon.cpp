@@ -537,4 +537,58 @@ TEST(HealthMonTest, TransitionVisibilityGatedUntilEmitOutputsCompletes) {
     mon.unsubscribe(sub);
 }
 
+TEST(HealthMonTest, SkipsLinkLocalOnlyInterfaceAndNeverFallsBackToFe80) {
+    config::JumpUpConfig cfg_data{};
+    cfg_data.health.probe_targets = {
+        "198.51.100.10:19010",
+        "[fd00:9999::10]:19010",
+    };
+    cfg_data.health.recovery_successes = 1;
+
+    auto cfg = std::make_shared<config::ConfigManager>(cfg_data);
+    auto transport = std::make_shared<FakeProbeTransport>();
+    HealthMonitor mon(transport, cfg);
+
+    auto veth_ll = make_wan("veth_ll", 3, true, true, {}, {{"fe80::1", 64}});
+    auto wan0_v4_ll6 = make_wan("wan0", 4, true, true, {{"10.201.0.2", 24}},
+                                {{"fe80::2", 64}});
+
+    mon.on_interfaces_updated({veth_ll, wan0_v4_ll6});
+    ASSERT_TRUE(mon.probe_once());
+
+    const auto calls = transport->calls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].iface_native_id, "wan0");
+    EXPECT_EQ(calls[0].target.host, "198.51.100.10");
+    EXPECT_EQ(calls[0].source_ip, "10.201.0.2");
+    for (const auto& c : calls) {
+        EXPECT_NE(c.iface_native_id, "veth_ll");
+        EXPECT_EQ(c.source_ip.rfind("fe80:", 0), std::string::npos);
+    }
+
+    const auto ll_health = mon.interface_health("veth_ll");
+    ASSERT_TRUE(ll_health.has_value());
+    EXPECT_EQ(ll_health->state, common::WanState::DOWN);
+    EXPECT_EQ(ll_health->total_probes, 0u);
+
+    // Adding a usable non-link-local IPv6 address enables probing with that IP.
+    transport->clear_calls();
+    veth_ll.ipv6_addrs.push_back({"fd00:201::2", 64});
+    mon.on_interfaces_updated({veth_ll, wan0_v4_ll6});
+    ASSERT_TRUE(mon.probe_once());
+
+    bool saw_veth_ll_v6 = false;
+    for (const auto& c : transport->calls()) {
+        EXPECT_EQ(c.source_ip.rfind("fe80:", 0), std::string::npos);
+        if (c.iface_native_id == "veth_ll") {
+            saw_veth_ll_v6 = true;
+            EXPECT_EQ(c.target.host, "fd00:9999::10");
+            EXPECT_EQ(c.source_ip, "fd00:201::2");
+        }
+    }
+    EXPECT_TRUE(saw_veth_ll_v6);
+    EXPECT_EQ(mon.interface_health("veth_ll")->state,
+              common::WanState::UP_HEALTHY);
+}
+
 }  // namespace

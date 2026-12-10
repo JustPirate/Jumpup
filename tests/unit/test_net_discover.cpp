@@ -658,6 +658,102 @@ TEST(NetDiscoverTest, GatewayCacheLeavesNoGatewayInterfacesEmptyAndUpdatesExplic
     disc.stop();
 }
 
+TEST(NetDiscoverTest, UnusableAddressesIneligibleUntilUsableWanAddressAdded) {
+    config::InterfacePolicyConfig enabled_policy{};
+    enabled_policy.enabled = true;
+
+    // Bare UP virtual interface with no addresses is ineligible.
+    auto veth0 = make_iface("veth0", 7, platform::PlatformInterfaceType::Virtual,
+                            true, true, "", "");
+    EXPECT_FALSE(is_interface_eligible_wan(veth0, enabled_policy));
+
+    // Each unusable IPv6 address alone keeps the interface ineligible.
+    const std::vector<std::string> unusable_v6 = {
+        "fe80::1",
+        "fe80::1%veth0",
+        "::",
+        "::1",
+        "ff02::1",
+    };
+    for (const auto& addr : unusable_v6) {
+        auto info = veth0;
+        info.ipv6_addrs.push_back({addr, 64});
+        EXPECT_FALSE(is_interface_eligible_wan(info, enabled_policy))
+            << "Expected ineligible for IPv6 " << addr;
+    }
+
+    // Unspecified IPv4 alone is ineligible.
+    {
+        auto info = veth0;
+        info.ipv4_addrs.push_back({"0.0.0.0", 24});
+        EXPECT_FALSE(is_interface_eligible_wan(info, enabled_policy));
+    }
+
+    // All unusable addresses combined remain ineligible.
+    auto veth0_unusable = veth0;
+    veth0_unusable.ipv4_addrs.push_back({"0.0.0.0", 24});
+    for (const auto& addr : unusable_v6) {
+        veth0_unusable.ipv6_addrs.push_back({addr, 64});
+    }
+    EXPECT_FALSE(is_interface_eligible_wan(veth0_unusable, enabled_policy));
+
+    // Adding a usable IPv6 or IPv4 address flips eligibility to true.
+    {
+        auto with_v6 = veth0_unusable;
+        with_v6.ipv6_addrs.push_back({"fd00:201::2", 64});
+        EXPECT_TRUE(is_interface_eligible_wan(with_v6, enabled_policy));
+    }
+    {
+        auto with_v4 = veth0_unusable;
+        with_v4.ipv4_addrs.push_back({"10.201.0.2", 24});
+        EXPECT_TRUE(is_interface_eligible_wan(with_v4, enabled_policy));
+    }
+
+    // Verify NetDiscover snapshot tracks eligibility transitions across refresh().
+    auto fake_plat = std::make_unique<FakeNetDiscovery>();
+    auto* raw_plat = fake_plat.get();
+    raw_plat->set_interfaces({veth0_unusable});
+
+    auto cfg = std::make_shared<config::ConfigManager>();
+    auto cmd = std::make_shared<FakeCommandRunner>();
+    NetDiscoveryOptions opts{};
+    opts.poll_interval_ms = 0;
+    opts.detect_host_manager = false;
+
+    NetDiscover disc(std::move(fake_plat), cfg, nullptr, nullptr, cmd, opts);
+    ASSERT_TRUE(disc.start());
+
+    auto assert_snap_eligible = [&](bool expected) {
+        const auto snap = disc.snapshot();
+        ASSERT_EQ(snap.size(), 1u);
+        EXPECT_EQ(snap[0].platform_info.name, "veth0");
+        EXPECT_EQ(snap[0].is_eligible_wan, expected);
+        const auto found = disc.find_interface("veth0");
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(found->is_eligible_wan, expected);
+    };
+
+    assert_snap_eligible(false);
+
+    auto veth0_with_v6 = veth0_unusable;
+    veth0_with_v6.ipv6_addrs.push_back({"fd00:201::2", 64});
+    raw_plat->set_interfaces({veth0_with_v6});
+    ASSERT_TRUE(disc.refresh().has_value());
+    assert_snap_eligible(true);
+
+    raw_plat->set_interfaces({veth0_unusable});
+    ASSERT_TRUE(disc.refresh().has_value());
+    assert_snap_eligible(false);
+
+    auto veth0_with_v4 = veth0_unusable;
+    veth0_with_v4.ipv4_addrs.push_back({"10.201.0.2", 24});
+    raw_plat->set_interfaces({veth0_with_v4});
+    ASSERT_TRUE(disc.refresh().has_value());
+    assert_snap_eligible(true);
+
+    disc.stop();
+}
+
 #if defined(__linux__)
 TEST(NetDiscoverLinuxLiveTest, EnumeratesRealKernelInterfaces) {
     auto cfg = std::make_shared<config::ConfigManager>();
