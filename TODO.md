@@ -185,8 +185,9 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 ---
 
 ### 11. Category 4: Consumer UX & OS Integration Polish (Finished)
-- [x] **In-UI First-Run Onboarding Wizard (`src/ui/assets/`, `src/app/main.cpp`)**
+- [x] **In-UI First-Run Onboarding Wizard & Folder Picker (`src/ui/assets/`, `src/ui/ui_server.cpp`, `src/app/main.cpp`)**
   - [x] Web UI first-run setup flow (`/api/v1/onboarding/complete`) for download directory selection, detected WAN inspection, and metered/cellular link confirmation (preventing accidental mobile data usage)
+  - [x] Visual Folder Browser modal (`/api/v1/fs/browse`, `/api/v1/fs/mkdir`, Quick Locations, free space, `+ Create Folder`) + local native desktop picker (`/api/v1/fs/pick-dir` via `zenity`/`kdialog`) on all Save Directory inputs, plus consistent `~/` expansion & `save_dir` validation across Onboarding, Settings, and Add Torrent *(verified in `UiTest.FolderBrowserAndSaveDirValidation` & `verify_dashboard_browser.mjs`)*
 - [x] **OS & Desktop Integration (`packaging/`, `src/platform/linux/desktop_notifier.cpp`, `src/platform/linux/tray_sni.cpp`)**
   - [x] Registered `MimeType=x-scheme-handler/magnet;application/x-bittorrent;` in `jumpup.desktop` and implemented `magnet:` / `.torrent` / `file://` URI forwarding via `jumpup-launch` to the running daemon/UI
   - [x] Desktop notifications (`org.freedesktop.Notifications` / `notify-send`) for download completion, interface failover, and metered cap alerts, plus optional `StatusNotifierItem` system tray indicator (`enable_tray`)
@@ -215,3 +216,18 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
   - [x] Add GitHub Releases CI workflow on version tags (`v*`) and `workflow_dispatch` (`.github/workflows/release.yml`) to build Arch `.pkg.tar.zst`, Ubuntu 24.04 `.deb`, Fedora `.rpm`, portable `.tar.xz`, and `.AppImage`, generate/verify `SHA256SUMS`, and publish GitHub Release artifacts *(YAML schema & workflow structure checked locally; end-to-end tag workflow execution **`NOT TESTED`** locally)*
 - [ ] **CI-Only Binary Artifact Builds (Host Environment Gap)**
   - [ ] Live `.deb` (`dpkg-deb` / `dpkg-buildpackage`), `.rpm` (`rpmbuild`), and SquashFS `.AppImage` (`appimagetool`) binary generation & full `.github/workflows/release.yml` tag execution — **`NOT TESTED`** locally on Arch Linux (absent host tools; executed in Ubuntu/Fedora CI containers)
+
+---
+
+### 14. Category 7: Consumer Web UI & App-Window Polish (Planned)
+- [ ] **Browser Tab Identity & Standalone App Window (`src/ui/`, `packaging/bin/jumpup-launch.in`)**
+  - [ ] Short live `<title>` in browser tabs (e.g., `JumpUp` when idle, `↓ <rate> · JumpUp` or active count when transferring) instead of truncated `JumpUp — Multi-WAN Mis...`
+  - [ ] Serve `/favicon.svg` (`packaging/icons/jumpup.svg`) and PWA `manifest.webmanifest` so JumpUp's icon appears in browser tabs and installed app windows
+  - [ ] Launch in standalone app-window mode (`--app=...` on Chromium/Brave/Chrome with normal browser fallback) so `127.0.0.1:8080` is hidden like a native desktop app
+  - [ ] Support friendly local hostname (`http://jumpup.localhost:8080`, RFC 6761) in `jumpup-launch` and `UiServer` `Host`/`Origin` validation when opened in a regular browser tab
+- [ ] **Non-Tech Visual & Terminology Cleanup (`src/ui/assets/`)**
+  - [ ] Replace technical header/tab jargon (`LINUX`, `PBR`, `ANTI-LEAK`, `FWMARK`, `MPTCP`, `LIVE #...`, `Mission Control`, `WAN Interfaces`) with consumer-friendly labels (`Protected · N Connections Active`, `Downloads`, `Connections`, `Settings`), keeping kernel/PBR details in **Diagnostics**
+  - [ ] Move `MPTCP TUNNEL` and `SHA-1 / SHA-256` sub-details out of the top summary strip into **Settings / Diagnostics**; surface `Free Disk Space` clearly
+  - [ ] Show friendly interface labels (`USB Tethering`, `Wi-Fi`, `Ethernet`) with raw interface names (`enp0s20f0u2`, `wlan0`, `enp63s0`) as muted subtitles, and human statuses (`Online`, `Paused`, `Offline`) instead of `UP_HEALTHY` / `DISABLED_BY_USER`
+  - [ ] Standardize speed units consistently across the HUD, chart, WAN cards, and torrent table (no mixed `KiB/s` vs `kbit/s` / `Mbit/s`)
+  - [ ] Make the **Live Traffic Flow** panel collapsible or move it to the **Connections** tab to give the transfer list and chart more space
