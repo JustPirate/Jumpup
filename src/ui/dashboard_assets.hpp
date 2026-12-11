@@ -12,7 +12,7 @@ namespace jumpup::ui {
 
 namespace detail {
 
-inline constexpr std::array<std::string_view, 16> kDashboardHtmlChunks = {
+inline constexpr std::array<std::string_view, 17> kDashboardHtmlChunks = {
     // Chunk 0 (13487 bytes)
     R"JUMPUP_HTML(<!DOCTYPE html>
 <html lang="en" data-theme="dark">
@@ -1527,7 +1527,7 @@ select:focus {
   width: 100%;
   max-width: 560px;
 )JUMPUP_HTML",
-    // Chunk 2 (13473 bytes)
+    // Chunk 2 (13497 bytes)
     R"JUMPUP_HTML(  background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
@@ -1684,6 +1684,179 @@ select:focus {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--text-primary);
+}
+
+.modal-backdrop-top {
+  z-index: 90;
+}
+
+.input-with-btn {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.input-with-btn input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.input-with-btn .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.dir-picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.dir-breadcrumbs {
+  flex: 1 1 260px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-well);
+  min-height: 32px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.dir-crumb-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.dir-crumb-btn:hover {
+  background: var(--bg-hover);
+}
+
+.dir-crumb-sep {
+  color: var(--text-secondary);
+}
+
+.dir-picker-layout {
+  display: grid;
+  grid-template-columns: 175px 1fr;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.dir-shortcuts-pane,
+.dir-entries-pane {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-well);
+  display: flex;
+  flex-direction: column;
+  min-height: 240px;
+  max-height: 280px;
+  overflow: hidden;
+}
+
+.dir-pane-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+}
+
+.dir-shortcuts-list,
+.dir-entries-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dir-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 0.81rem;
+}
+
+.dir-item-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.dir-item-btn.active {
+  background: var(--bg-selected);
+  border-color: var(--accent);
+}
+
+.dir-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dir-mkdir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.dir-mkdir-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dir-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.dir-selected-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .toast-box {
@@ -1922,7 +2095,9 @@ select:focus {
         <section class="telemetry-stage" aria-label="Multi-WAN live telemetry and traffic flow">
           <div class="stage-chart-pane">
             <div class="pane-hdr">
-              <div class="pane-title-group">
+)JUMPUP_HTML",
+    // Chunk 3 (13485 bytes)
+    R"JUMPUP_HTML(              <div class="pane-title-group">
                 <h2>Multi-WAN Throughput</h2>
                 <span class="pane-sub">Rolling 60s · bits/s</span>
               </div>
@@ -1964,9 +2139,7 @@ select:focus {
               </div>
             </div>
             <div class="flow-well">
-)JUMPUP_HTML",
-    // Chunk 3 (13340 bytes)
-    R"JUMPUP_HTML(              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
+              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
             </div>
           </div>
         </section>
@@ -2126,7 +2299,9 @@ select:focus {
           </div>
           <span class="pane-stat">Total <strong id="wans-chart-total" class="mono">0 bit/s</strong></span>
         </div>
-        <span class="pane-sub">Interface rates come from kernel byte counters, shown in bits per second.</span>
+)JUMPUP_HTML",
+    // Chunk 4 (13476 bytes)
+    R"JUMPUP_HTML(        <span class="pane-sub">Interface rates come from kernel byte counters, shown in bits per second.</span>
       </div>
       <div class="chart-well">
         <svg id="wans-chart-svg" class="wans-svg" viewBox="0 0 960 220" preserveAspectRatio="none" role="img" aria-label="Throughput by WAN stacked chart">
@@ -2171,9 +2346,7 @@ select:focus {
         <span id="mptcp-status-pill" class="pill">Checking...</span>
       </div>
       <p id="mptcp-optional-note" class="pane-sub" style="margin:0 0 12px;">
-)JUMPUP_HTML",
-    // Chunk 4 (13474 bytes)
-    R"JUMPUP_HTML(        Standard Multi-WAN torrenting works out of the box using direct Policy-Based Routing without MPTCP or a remote VPS. MPTCP tunnel mode is disabled by default and is only needed for advanced single-seeder bonding or strict CGNAT port-forwarding.
+        Standard Multi-WAN torrenting works out of the box using direct Policy-Based Routing without MPTCP or a remote VPS. MPTCP tunnel mode is disabled by default and is only needed for advanced single-seeder bonding or strict CGNAT port-forwarding.
       </p>
       <form id="mptcp-form" class="mptcp-grid">
         <label class="field-row">
@@ -2227,7 +2400,10 @@ select:focus {
         </div>
         <div class="field">
           <label for="tab-save-dir">Default Save Directory</label>
-          <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
+          <div class="input-with-btn">
+            <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
+            <button id="btn-browse-tab-save-dir" type="button" class="btn btn-sm">Browse…</button>
+          </div>
         </div>
         <div class="field">
           <label for="tab-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
@@ -2346,7 +2522,10 @@ select:focus {
       </div>
       <div class="field" style="margin-bottom:12px;">
         <label for="save-dir-input">Save Directory (optional)</label>
-        <input id="save-dir-input" name="save_dir" type="text" placeholder="/path/to/downloads">
+        <div class="input-with-btn">
+          <input id="save-dir-input" name="save_dir" type="text" placeholder="~/Downloads">
+          <button id="btn-browse-add-save-dir" type="button" class="btn btn-sm">Browse…</button>
+        </div>
       </div>
       <div id="drop-zone" class="drop-zone">
         <div>Drop a <span class="mono">.torrent</span> file here or choose one below</div>
@@ -2387,7 +2566,9 @@ select:focus {
       <h3 id="settings-modal-title">Global BitTorrent &amp; Speed Settings</h3>
       <button id="btn-close-settings-modal" type="button" class="btn btn-sm">Close</button>
     </div>
-    <form id="modal-settings-form" class="form-grid">
+)JUMPUP_HTML",
+    // Chunk 5 (13479 bytes)
+    R"JUMPUP_HTML(    <form id="modal-settings-form" class="form-grid">
       <div class="field">
         <label for="mod-max-dl-kib">Max DL Rate (KiB/s, 0=unlimited)</label>
         <input id="mod-max-dl-kib" type="number" min="0" value="0">
@@ -2410,7 +2591,10 @@ select:focus {
       </div>
       <div class="field">
         <label for="mod-save-dir">Save Directory</label>
-        <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
+        <div class="input-with-btn">
+          <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
+          <button id="btn-browse-mod-save-dir" type="button" class="btn btn-sm">Browse…</button>
+        </div>
       </div>
       <div class="field">
         <label for="mod-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
@@ -2442,9 +2626,7 @@ select:focus {
         <div class="pane-sub">Quick 3-step setup for storage, port forwarding, and WAN policies.</div>
       </div>
       <div class="onb-steps" aria-label="Setup steps">
-)JUMPUP_HTML",
-    // Chunk 5 (13465 bytes)
-    R"JUMPUP_HTML(        <span id="onb-step-ind-1" class="pill pill-info">1. Storage</span>
+        <span id="onb-step-ind-1" class="pill pill-info">1. Storage</span>
         <span id="onb-step-ind-2" class="pill">2. WANs</span>
         <span id="onb-step-ind-3" class="pill">3. Finish</span>
       </div>
@@ -2453,7 +2635,10 @@ select:focus {
     <div id="onb-step-1" class="onb-step-pane">
       <div class="field" style="margin-bottom:12px;">
         <label for="onb-save-dir">Download Save Directory</label>
-        <input id="onb-save-dir" type="text" placeholder="/home/user/Downloads">
+        <div class="input-with-btn">
+          <input id="onb-save-dir" type="text" placeholder="~/Downloads">
+          <button id="btn-browse-onb-save-dir" type="button" class="btn btn-sm">Browse…</button>
+        </div>
       </div>
       <div class="form-grid" style="margin-bottom:8px;">
         <label class="field-row"><input id="onb-enable-upnp" type="checkbox"> Enable UPnP Port Forwarding</label>
@@ -2532,6 +2717,56 @@ select:focus {
   </div>
 </div>
 
+<div id="dir-picker-modal" class="modal-backdrop modal-backdrop-top hidden" role="dialog" aria-modal="true" aria-labelledby="dir-picker-title">
+  <div class="modal-card modal-card-wide">
+    <div class="modal-hdr">
+      <h3 id="dir-picker-title">Choose Download Folder</h3>
+      <div class="toolbar-group">
+        <button id="btn-dir-native" type="button" class="btn btn-sm hidden">System Dialog…</button>
+        <button id="btn-close-dir-picker" type="button" class="btn btn-sm">Close</button>
+      </div>
+    </div>
+
+    <div class="dir-picker-toolbar">
+      <button id="btn-dir-up" type="button" class="btn btn-sm">Up</button>
+      <div id="dir-breadcrumbs" class="dir-breadcrumbs" aria-label="Current folder path"></div>
+      <label class="field-row" style="font-size:0.75rem;white-space:nowrap;">
+        <input id="chk-dir-hidden" type="checkbox"> Show hidden
+      </label>
+    </div>
+
+    <div class="dir-picker-layout">
+      <aside class="dir-shortcuts-pane">
+        <div class="dir-pane-hdr">Quick Locations</div>
+        <div id="dir-shortcuts" class="dir-shortcuts-list"></div>
+      </aside>
+      <div class="dir-entries-pane">
+        <div class="dir-pane-hdr">
+          <span>Folders</span>
+          <span id="dir-free-space" class="mono muted-text"></span>
+        </div>
+        <div id="dir-list" class="dir-entries-list" role="listbox" aria-label="Subfolders"></div>
+      </div>
+    </div>
+
+    <div class="dir-mkdir-row">
+      <input id="dir-new-name" type="text" placeholder="New folder name…" autocomplete="off">
+      <button id="btn-dir-mkdir" type="button" class="btn btn-sm">+ Create Folder</button>
+    </div>
+
+    <div class="dir-picker-footer">
+      <div class="dir-selected-bar">
+        <span class="muted-text" style="font-size:0.75rem;">Selected:</span>
+        <span id="dir-current-path" class="mono" style="font-size:0.8rem;word-break:break-all;">--</span>
+      </div>
+      <div class="toolbar-group">
+        <button id="btn-cancel-dir-picker" type="button" class="btn">Cancel</button>
+        <button id="btn-dir-select" type="button" class="btn btn-primary">Use This Folder</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toast-box" class="toast-box" aria-live="polite"></div>
 <script>
 (function() {
@@ -2597,7 +2832,11 @@ select:focus {
     interfacesLoaded: false,
     onboardingStep: 1,
     onboardingAutoShown: false,
-    daemonStopped: false
+    daemonStopped: false,
+    dirPickerTargetId: "",
+    dirPickerCurrentPath: "",
+    dirPickerParentPath: "",
+    dirPickerWritable: true
   };
 
   function $(id) {
@@ -2657,7 +2896,9 @@ select:focus {
     var s = Number(sec);
     if (!isFinite(s) || s < 0) return "∞";
     if (s < 60) return Math.round(s) + "s";
-    var m = Math.floor(s / 60);
+)JUMPUP_HTML",
+    // Chunk 6 (13487 bytes)
+    R"JUMPUP_HTML(    var m = Math.floor(s / 60);
     var rem = Math.round(s % 60);
     if (m < 60) return m + "m " + rem + "s";
     var h = Math.floor(m / 60);
@@ -2826,9 +3067,7 @@ select:focus {
     if (tab === "settings") refreshSettings();
   }
 
-)JUMPUP_HTML",
-    // Chunk 6 (13482 bytes)
-    R"JUMPUP_HTML(  async function apiJson(relPath, method, body, opts) {
+  async function apiJson(relPath, method, body, opts) {
     var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
     var url = cleanPath;
     var upperMethod = (method || "GET").toUpperCase();
@@ -3030,7 +3269,9 @@ select:focus {
           points: topPts.concat(botPts).join(" "),
           fill: col,
           "fill-opacity": state.theme === "light" ? "0.42" : "0.34",
-          stroke: col,
+)JUMPUP_HTML",
+    // Chunk 7 (13420 bytes)
+    R"JUMPUP_HTML(          stroke: col,
           "stroke-width": "1.35"
         });
         layersG.appendChild(poly);
@@ -3195,9 +3436,7 @@ select:focus {
 
   function renderTrafficFlow() {
     var svg = $("flow-svg");
-)JUMPUP_HTML",
-    // Chunk 7 (13430 bytes)
-    R"JUMPUP_HTML(    if (!svg) return;
+    if (!svg) return;
     svg.innerHTML = "";
 
     var ifaces = getActiveInterfaces(state.interfaces).slice(0, 6);
@@ -3353,7 +3592,9 @@ select:focus {
         fill: "var(--bg-well)", stroke: gateStroke, "stroke-width": "1.25"
       }));
       svg.appendChild(makeSvgEl("circle", {
-        cx: 155, cy: cy.toFixed(1), r: 4, fill: down ? "var(--text-secondary)" : col
+)JUMPUP_HTML",
+    // Chunk 8 (13495 bytes)
+    R"JUMPUP_HTML(        cx: 155, cy: cy.toFixed(1), r: 4, fill: down ? "var(--text-secondary)" : col
       }));
 
       var gName = makeSvgEl("text", {
@@ -3469,9 +3710,7 @@ select:focus {
     if (state.interfacesLoaded && ifaces.length === 0) {
       if (msgEl) msgEl.textContent = "No WAN interfaces detected — downloads paused to prevent leaks";
       banner.classList.remove("hidden");
-)JUMPUP_HTML",
-    // Chunk 8 (13468 bytes)
-    R"JUMPUP_HTML(    } else if ((state.interfacesLoaded && usableWans === 0) || Boolean(st.all_wans_down_paused)) {
+    } else if ((state.interfacesLoaded && usableWans === 0) || Boolean(st.all_wans_down_paused)) {
       if (msgEl) msgEl.textContent = "All WAN interfaces are disabled or offline";
       banner.classList.remove("hidden");
     } else {
@@ -3671,7 +3910,9 @@ select:focus {
       stBadge: stBadge,
       rxEl: rxEl,
       txEl: txEl,
-      rttEl: rttEl,
+)JUMPUP_HTML",
+    // Chunk 9 (13471 bytes)
+    R"JUMPUP_HTML(      rttEl: rttEl,
       scoreEl: scoreEl,
       peersEl: peersEl,
       mBar: mBar,
@@ -3805,9 +4046,7 @@ select:focus {
       return val;
     };
     var kvIpv4 = mkKv(addrTable, "IPv4");
-)JUMPUP_HTML",
-    // Chunk 9 (13484 bytes)
-    R"JUMPUP_HTML(    var kvIpv6 = mkKv(addrTable, "IPv6");
+    var kvIpv6 = mkKv(addrTable, "IPv6");
     var kvGw = mkKv(addrTable, "Gateway");
     var kvMark = mkKv(addrTable, "fwmark / table");
     var kvMacMtu = mkKv(addrTable, "MAC / MTU");
@@ -3982,7 +4221,9 @@ select:focus {
     ref.kvCapEst.textContent = "↓ " + (Number(iface.ewma_dl_capacity_mbps) || 0).toFixed(0) + " ↑ " + (Number(iface.ewma_ul_capacity_mbps) || 0).toFixed(0) + " Mbit/s";
 
     var isMetered = Boolean(iface.metered || iface.is_metered);
-    var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
+)JUMPUP_HTML",
+    // Chunk 10 (13472 bytes)
+    R"JUMPUP_HTML(    var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
     var usedBytes = Number(iface.metered_bytes_used) || 0;
     if (!isMetered && limitBytes <= 0) {
       ref.quotaTxt.textContent = "Unmetered";
@@ -4121,9 +4362,7 @@ select:focus {
         if (!railRef) {
           railRef = createWanRailNode(iface, i);
           state.railNodes[name] = railRef;
-)JUMPUP_HTML",
-    // Chunk 10 (13433 bytes)
-    R"JUMPUP_HTML(          railList.appendChild(railRef.root);
+          railList.appendChild(railRef.root);
         }
         updateWanRailNode(railRef, iface, i);
       }
@@ -4341,7 +4580,9 @@ select:focus {
     for (var i = 0; i < state.torrents.length; i++) {
       var t = state.torrents[i];
       var cls = classifyTorrent(t);
-      if (f !== "all" && !cls[f]) continue;
+)JUMPUP_HTML",
+    // Chunk 11 (13498 bytes)
+    R"JUMPUP_HTML(      if (f !== "all" && !cls[f]) continue;
       if (w !== "ALL") {
         var pbw = t.peers_by_wan || {};
         if (!(Number(pbw[w]) > 0)) continue;
@@ -4497,9 +4738,7 @@ select:focus {
         var tdName = document.createElement("td");
         tdName.appendChild(makeEl("div", "torrent-name", t.name || tid));
         var subRow = makeEl("div", "torrent-sub");
-)JUMPUP_HTML",
-    // Chunk 11 (13494 bytes)
-    R"JUMPUP_HTML(        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
+        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
         if (t.hash_fail_count) {
           subRow.appendChild(makeEl("span", "pill pill-err", "hash fails: " + t.hash_fail_count));
         }
@@ -4687,7 +4926,9 @@ select:focus {
 
   function closeInspector() {
     state.inspectorId = "";
-    state.inspectorData = null;
+)JUMPUP_HTML",
+    // Chunk 12 (13474 bytes)
+    R"JUMPUP_HTML(    state.inspectorData = null;
     $("torrent-inspector").classList.add("hidden");
     renderTorrents(state.torrents);
   }
@@ -4844,9 +5085,7 @@ select:focus {
       ulPts = [xLeft.toFixed(1) + "," + yUl0.toFixed(1), xRight.toFixed(1) + "," + yUl0.toFixed(1)];
     }
     dlLine.setAttribute("points", dlPts.join(" "));
-)JUMPUP_HTML",
-    // Chunk 12 (13485 bytes)
-    R"JUMPUP_HTML(    ulLine.setAttribute("points", ulPts.join(" "));
+    ulLine.setAttribute("points", ulPts.join(" "));
     dlArea.setAttribute("points", firstX.toFixed(1) + "," + yBot + " " + dlPts.join(" ") + " " + (x0 + w).toFixed(1) + "," + yBot);
   }
 
@@ -5050,7 +5289,9 @@ select:focus {
       clearSelectedFile();
       return;
     }
-    var reader = new FileReader();
+)JUMPUP_HTML",
+    // Chunk 13 (13465 bytes)
+    R"JUMPUP_HTML(    var reader = new FileReader();
     reader.onload = function() {
       var res = String(reader.result || "");
       var comma = res.indexOf(",");
@@ -5179,9 +5420,7 @@ select:focus {
         errEl.classList.remove("hidden");
       } else {
         errEl.textContent = "";
-)JUMPUP_HTML",
-    // Chunk 13 (13474 bytes)
-    R"JUMPUP_HTML(        errEl.classList.add("hidden");
+        errEl.classList.add("hidden");
       }
     }
     modal.classList.remove("hidden");
@@ -5399,7 +5638,9 @@ select:focus {
         var metLbl = makeEl("label", "field-row");
         var metChk = document.createElement("input");
         metChk.type = "checkbox";
-        metChk.checked = isMetered;
+)JUMPUP_HTML",
+    // Chunk 14 (13486 bytes)
+    R"JUMPUP_HTML(        metChk.checked = isMetered;
         metLbl.appendChild(metChk);
         metLbl.appendChild(document.createTextNode("Metered / Cellular"));
         ctrls.appendChild(metLbl);
@@ -5518,6 +5759,209 @@ select:focus {
     if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.add("hidden");
   }
 
+  function applyChosenDirToTarget(chosenPath) {
+    var targetEl = state.dirPickerTargetId ? $(state.dirPickerTargetId) : null;
+    if (targetEl && chosenPath) {
+      targetEl.value = chosenPath;
+      try {
+        targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch (_e) {}
+    }
+    closeDirPicker();
+  }
+
+  function renderDirBreadcrumbs(curPath) {
+    var box = $("dir-breadcrumbs");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!curPath) {
+      box.textContent = "--";
+      return;
+    }
+    var isWin = /^[A-Za-z]:[\\/]/.test(curPath);
+    if (isWin) {
+      var drive = curPath.slice(0, 3);
+      var rest = curPath.slice(3).split(/[\\/]+/).filter(Boolean);
+      var rootBtn = makeEl("button", "dir-crumb-btn", drive);
+      rootBtn.type = "button";
+      rootBtn.addEventListener("click", function() { loadDirBrowser(drive); });
+      box.appendChild(rootBtn);
+      var accW = drive.replace(/[\\/]+$/, "");
+      for (var wi = 0; wi < rest.length; wi++) {
+        box.appendChild(makeEl("span", "dir-crumb-sep", "/"));
+        accW += "/" + rest[wi];
+        (function(p) {
+          var b = makeEl("button", "dir-crumb-btn", rest[wi]);
+          b.type = "button";
+          b.addEventListener("click", function() { loadDirBrowser(p); });
+          box.appendChild(b);
+        })(accW);
+      }
+      return;
+    }
+    var rootBtnPosix = makeEl("button", "dir-crumb-btn", "/");
+    rootBtnPosix.type = "button";
+    rootBtnPosix.addEventListener("click", function() { loadDirBrowser("/"); });
+    box.appendChild(rootBtnPosix);
+    var parts = curPath.split("/").filter(Boolean);
+    var acc = "";
+    for (var i = 0; i < parts.length; i++) {
+      if (i > 0) box.appendChild(makeEl("span", "dir-crumb-sep", "/"));
+      acc += "/" + parts[i];
+      (function(p, label) {
+        var b = makeEl("button", "dir-crumb-btn", label);
+        b.type = "button";
+        b.addEventListener("click", function() { loadDirBrowser(p); });
+        box.appendChild(b);
+      })(acc, parts[i]);
+    }
+  }
+
+  function renderDirBrowserData(data) {
+    var cur = (data && data.current_path) ? data.current_path : "/";
+    state.dirPickerCurrentPath = cur;
+    state.dirPickerParentPath = (data && data.parent_path) ? data.parent_path : "";
+    state.dirPickerWritable = Boolean(data && data.writable);
+
+    if ($("dir-current-path")) $("dir-current-path").textContent = cur;
+    if ($("btn-dir-up")) $("btn-dir-up").disabled = !state.dirPickerParentPath;
+    if ($("btn-dir-select")) $("btn-dir-select").disabled = !state.dirPickerWritable;
+    if ($("dir-free-space")) {
+      $("dir-free-space").textContent = (data && data.available_bytes > 0)
+        ? (fmtBytes(data.available_bytes) + " free")
+        : (state.dirPickerWritable ? "" : "Read-only");
+    }
+    if ($("btn-dir-native")) {
+      $("btn-dir-native").classList.toggle("hidden", !Boolean(data && data.native_picker_available));
+    }
+
+    renderDirBreadcrumbs(cur);
+
+    var scBox = $("dir-shortcuts");
+    if (scBox) {
+      scBox.innerHTML = "";
+      var shortcuts = (data && Array.isArray(data.shortcuts)) ? data.shortcuts : [];
+      for (var i = 0; i < shortcuts.length; i++) {
+        (function(sc) {
+          var btn = makeEl("button", "dir-item-btn" + (sc.path === cur ? " active" : ""), "");
+          btn.type = "button";
+          btn.title = sc.path;
+          var lbl = makeEl("span", "dir-item-label", sc.label);
+          btn.appendChild(lbl);
+          btn.addEventListener("click", function() { loadDirBrowser(sc.path); });
+          scBox.appendChild(btn);
+        })(shortcuts[i]);
+      }
+    }
+
+    var listBox = $("dir-list");
+    if (listBox) {
+      listBox.innerHTML = "";
+      var dirs = (data && Array.isArray(data.directories)) ? data.directories : [];
+      if (!dirs.length) {
+        listBox.appendChild(makeEl("div", "empty-cell", "No subfolders in this directory."));
+      } else {
+        for (var j = 0; j < dirs.length; j++) {
+          (function(d) {
+            var btn = makeEl("button", "dir-item-btn", "");
+            btn.type = "button";
+            btn.setAttribute("data-dir-path", d.path);
+            var left = makeEl("span", "dir-item-label", "");
+            left.appendChild(makeEl("span", "mono muted-text", "[dir]"));
+            left.appendChild(document.createTextNode(d.name));
+            btn.appendChild(left);
+            if (!d.writable) {
+              btn.appendChild(makeEl("span", "pill", "Read-only"));
+            }
+            btn.addEventListener("click", function() { loadDirBrowser(d.path); });
+            listBox.appendChild(btn);
+          })(dirs[j]);
+        }
+      }
+    }
+  }
+
+  async function loadDirBrowser(path) {
+    var showHidden = Boolean($("chk-dir-hidden") && $("chk-dir-hidden").checked);
+    var qs = [];
+    if (path) qs.push("path=" + encodeURIComponent(path));
+    if (showHidden) qs.push("show_hidden=1");
+    var url = "/api/v1/fs/browse" + (qs.length ? ("?" + qs.join("&")) : "");
+    try {
+      var data = await apiJson(url, "GET");
+      renderDirBrowserData(data);
+    } catch (err) {
+      if (path) {
+        try {
+          var fallback = await apiJson("/api/v1/fs/browse" + (showHidden ? "?show_hidden=1" : ""), "GET");
+          renderDirBrowserData(fallback);
+          return;
+        } catch (_e2) {}
+      }
+      toast("Failed to browse folder: " + humanizeError(err), "error");
+    }
+  }
+
+  function openDirPicker(targetInputId) {
+    var modal = $("dir-picker-modal");
+    if (!modal) return;
+    state.dirPickerTargetId = targetInputId || "";
+    if ($("dir-new-name")) $("dir-new-name").value = "";
+    var targetEl = targetInputId ? $(targetInputId) : null;
+    var initPath = targetEl ? targetEl.value.trim() : "";
+    modal.classList.remove("hidden");
+    loadDirBrowser(initPath);
+  }
+
+  function closeDirPicker() {
+    var modal = $("dir-picker-modal");
+    if (modal) modal.classList.add("hidden");
+    state.dirPickerTargetId = "";
+  }
+
+  async function createNewSubfolder() {
+    var inp = $("dir-new-name");
+    var name = inp ? inp.value.trim() : "";
+    if (!name) {
+      toast("Enter a new folder name", "warn");
+      return;
+    }
+    var btn = $("btn-dir-mkdir");
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/fs/mkdir", "POST", {
+        parent_path: state.dirPickerCurrentPath,
+        name: name
+      });
+      if (inp) inp.value = "";
+      if (res && res.path) {
+        await loadDirBrowser(res.path);
+        toast("Created folder " + name, "success");
+      }
+    } catch (err) {
+      toast("Failed to create folder: " + humanizeError(err), "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function openNativeDirPicker() {
+    var btn = $("btn-dir-native");
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/fs/pick-dir", "POST", {
+        initial_path: state.dirPickerCurrentPath || ""
+      });
+      if (res && !res.cancelled && res.path) {
+        applyChosenDirToTarget(res.path);
+      }
+    } catch (err) {
+      toast("System folder dialog unavailable: " + humanizeError(err), "warn");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function confirmQuitDaemon() {
     var btn = $("btn-confirm-quit");
     if (btn) btn.disabled = true;
@@ -5543,9 +5987,7 @@ select:focus {
     if (offBanner) offBanner.classList.remove("hidden");
   }
 
-)JUMPUP_HTML",
-    // Chunk 14 (13460 bytes)
-    R"JUMPUP_HTML(  function renderMptcp(m) {
+  function renderMptcp(m) {
     if (!m) return;
     state.mptcp = m;
     var pill = $("mptcp-status-pill");
@@ -5557,7 +5999,9 @@ select:focus {
       if ($("mptcp-enabled")) $("mptcp-enabled").checked = Boolean(m.enabled);
       if ($("mptcp-vps-host")) $("mptcp-vps-host").value = m.vps_host || "";
       if ($("mptcp-vps-port")) $("mptcp-vps-port").value = String(m.vps_port || 0);
-      if ($("mptcp-path-mgr")) $("mptcp-path-mgr").value = m.path_manager || "kernel";
+)JUMPUP_HTML",
+    // Chunk 15 (13464 bytes)
+    R"JUMPUP_HTML(      if ($("mptcp-path-mgr")) $("mptcp-path-mgr").value = m.path_manager || "kernel";
     }
   }
 
@@ -5865,9 +6309,7 @@ select:focus {
     $("tab-btn-torrents").addEventListener("click", function() { switchTab("torrents"); });
     $("tab-btn-wans").addEventListener("click", function() { switchTab("wans"); });
     $("tab-btn-settings").addEventListener("click", function() { switchTab("settings"); });
-)JUMPUP_HTML",
-    // Chunk 15 (10757 bytes)
-    R"JUMPUP_HTML(    $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
+    $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
     $("tab-btn-diag").addEventListener("click", function() { switchTab("diagnostics"); });
 
     var toggleInactiveBtn = $("btn-toggle-inactive-wans");
@@ -5884,7 +6326,9 @@ select:focus {
       $("mc-mode-ul").classList.remove("active");
       updateStackedCharts();
     });
-    $("mc-mode-ul").addEventListener("click", function() {
+)JUMPUP_HTML",
+    // Chunk 16 (11969 bytes)
+    R"JUMPUP_HTML(    $("mc-mode-ul").addEventListener("click", function() {
       state.mcChartMode = "ul";
       $("mc-mode-ul").classList.add("active");
       $("mc-mode-dl").classList.remove("active");
@@ -6075,6 +6519,46 @@ select:focus {
       $("btn-auth-logout").addEventListener("click", performLogout);
     }
 
+    if ($("btn-browse-tab-save-dir")) {
+      $("btn-browse-tab-save-dir").addEventListener("click", function() { openDirPicker("tab-save-dir"); });
+    }
+    if ($("btn-browse-mod-save-dir")) {
+      $("btn-browse-mod-save-dir").addEventListener("click", function() { openDirPicker("mod-save-dir"); });
+    }
+    if ($("btn-browse-add-save-dir")) {
+      $("btn-browse-add-save-dir").addEventListener("click", function() { openDirPicker("save-dir-input"); });
+    }
+    if ($("btn-browse-onb-save-dir")) {
+      $("btn-browse-onb-save-dir").addEventListener("click", function() { openDirPicker("onb-save-dir"); });
+    }
+    if ($("btn-close-dir-picker")) $("btn-close-dir-picker").addEventListener("click", closeDirPicker);
+    if ($("btn-cancel-dir-picker")) $("btn-cancel-dir-picker").addEventListener("click", closeDirPicker);
+    if ($("btn-dir-up")) {
+      $("btn-dir-up").addEventListener("click", function() {
+        if (state.dirPickerParentPath) loadDirBrowser(state.dirPickerParentPath);
+      });
+    }
+    if ($("chk-dir-hidden")) {
+      $("chk-dir-hidden").addEventListener("change", function() {
+        loadDirBrowser(state.dirPickerCurrentPath);
+      });
+    }
+    if ($("btn-dir-mkdir")) $("btn-dir-mkdir").addEventListener("click", createNewSubfolder);
+    if ($("dir-new-name")) {
+      $("dir-new-name").addEventListener("keydown", function(ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          createNewSubfolder();
+        }
+      });
+    }
+    if ($("btn-dir-select")) {
+      $("btn-dir-select").addEventListener("click", function() {
+        applyChosenDirToTarget(state.dirPickerCurrentPath);
+      });
+    }
+    if ($("btn-dir-native")) $("btn-dir-native").addEventListener("click", openNativeDirPicker);
+
     if ($("btn-quit-daemon")) {
       $("btn-quit-daemon").addEventListener("click", openQuitModal);
     }
@@ -6095,7 +6579,8 @@ select:focus {
 
     document.addEventListener("keydown", function(ev) {
       if (ev.key === "Escape") {
-        if ($("confirm-quit-modal") && !$("confirm-quit-modal").classList.contains("hidden")) closeQuitModal();
+        if ($("dir-picker-modal") && !$("dir-picker-modal").classList.contains("hidden")) closeDirPicker();
+        else if ($("confirm-quit-modal") && !$("confirm-quit-modal").classList.contains("hidden")) closeQuitModal();
         else if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
         else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
         else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();

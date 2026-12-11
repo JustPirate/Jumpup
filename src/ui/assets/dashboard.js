@@ -61,7 +61,11 @@
     interfacesLoaded: false,
     onboardingStep: 1,
     onboardingAutoShown: false,
-    daemonStopped: false
+    daemonStopped: false,
+    dirPickerTargetId: "",
+    dirPickerCurrentPath: "",
+    dirPickerParentPath: "",
+    dirPickerWritable: true
   };
 
   function $(id) {
@@ -2966,6 +2970,209 @@
     if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.add("hidden");
   }
 
+  function applyChosenDirToTarget(chosenPath) {
+    var targetEl = state.dirPickerTargetId ? $(state.dirPickerTargetId) : null;
+    if (targetEl && chosenPath) {
+      targetEl.value = chosenPath;
+      try {
+        targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch (_e) {}
+    }
+    closeDirPicker();
+  }
+
+  function renderDirBreadcrumbs(curPath) {
+    var box = $("dir-breadcrumbs");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!curPath) {
+      box.textContent = "--";
+      return;
+    }
+    var isWin = /^[A-Za-z]:[\\/]/.test(curPath);
+    if (isWin) {
+      var drive = curPath.slice(0, 3);
+      var rest = curPath.slice(3).split(/[\\/]+/).filter(Boolean);
+      var rootBtn = makeEl("button", "dir-crumb-btn", drive);
+      rootBtn.type = "button";
+      rootBtn.addEventListener("click", function() { loadDirBrowser(drive); });
+      box.appendChild(rootBtn);
+      var accW = drive.replace(/[\\/]+$/, "");
+      for (var wi = 0; wi < rest.length; wi++) {
+        box.appendChild(makeEl("span", "dir-crumb-sep", "/"));
+        accW += "/" + rest[wi];
+        (function(p) {
+          var b = makeEl("button", "dir-crumb-btn", rest[wi]);
+          b.type = "button";
+          b.addEventListener("click", function() { loadDirBrowser(p); });
+          box.appendChild(b);
+        })(accW);
+      }
+      return;
+    }
+    var rootBtnPosix = makeEl("button", "dir-crumb-btn", "/");
+    rootBtnPosix.type = "button";
+    rootBtnPosix.addEventListener("click", function() { loadDirBrowser("/"); });
+    box.appendChild(rootBtnPosix);
+    var parts = curPath.split("/").filter(Boolean);
+    var acc = "";
+    for (var i = 0; i < parts.length; i++) {
+      if (i > 0) box.appendChild(makeEl("span", "dir-crumb-sep", "/"));
+      acc += "/" + parts[i];
+      (function(p, label) {
+        var b = makeEl("button", "dir-crumb-btn", label);
+        b.type = "button";
+        b.addEventListener("click", function() { loadDirBrowser(p); });
+        box.appendChild(b);
+      })(acc, parts[i]);
+    }
+  }
+
+  function renderDirBrowserData(data) {
+    var cur = (data && data.current_path) ? data.current_path : "/";
+    state.dirPickerCurrentPath = cur;
+    state.dirPickerParentPath = (data && data.parent_path) ? data.parent_path : "";
+    state.dirPickerWritable = Boolean(data && data.writable);
+
+    if ($("dir-current-path")) $("dir-current-path").textContent = cur;
+    if ($("btn-dir-up")) $("btn-dir-up").disabled = !state.dirPickerParentPath;
+    if ($("btn-dir-select")) $("btn-dir-select").disabled = !state.dirPickerWritable;
+    if ($("dir-free-space")) {
+      $("dir-free-space").textContent = (data && data.available_bytes > 0)
+        ? (fmtBytes(data.available_bytes) + " free")
+        : (state.dirPickerWritable ? "" : "Read-only");
+    }
+    if ($("btn-dir-native")) {
+      $("btn-dir-native").classList.toggle("hidden", !Boolean(data && data.native_picker_available));
+    }
+
+    renderDirBreadcrumbs(cur);
+
+    var scBox = $("dir-shortcuts");
+    if (scBox) {
+      scBox.innerHTML = "";
+      var shortcuts = (data && Array.isArray(data.shortcuts)) ? data.shortcuts : [];
+      for (var i = 0; i < shortcuts.length; i++) {
+        (function(sc) {
+          var btn = makeEl("button", "dir-item-btn" + (sc.path === cur ? " active" : ""), "");
+          btn.type = "button";
+          btn.title = sc.path;
+          var lbl = makeEl("span", "dir-item-label", sc.label);
+          btn.appendChild(lbl);
+          btn.addEventListener("click", function() { loadDirBrowser(sc.path); });
+          scBox.appendChild(btn);
+        })(shortcuts[i]);
+      }
+    }
+
+    var listBox = $("dir-list");
+    if (listBox) {
+      listBox.innerHTML = "";
+      var dirs = (data && Array.isArray(data.directories)) ? data.directories : [];
+      if (!dirs.length) {
+        listBox.appendChild(makeEl("div", "empty-cell", "No subfolders in this directory."));
+      } else {
+        for (var j = 0; j < dirs.length; j++) {
+          (function(d) {
+            var btn = makeEl("button", "dir-item-btn", "");
+            btn.type = "button";
+            btn.setAttribute("data-dir-path", d.path);
+            var left = makeEl("span", "dir-item-label", "");
+            left.appendChild(makeEl("span", "mono muted-text", "[dir]"));
+            left.appendChild(document.createTextNode(d.name));
+            btn.appendChild(left);
+            if (!d.writable) {
+              btn.appendChild(makeEl("span", "pill", "Read-only"));
+            }
+            btn.addEventListener("click", function() { loadDirBrowser(d.path); });
+            listBox.appendChild(btn);
+          })(dirs[j]);
+        }
+      }
+    }
+  }
+
+  async function loadDirBrowser(path) {
+    var showHidden = Boolean($("chk-dir-hidden") && $("chk-dir-hidden").checked);
+    var qs = [];
+    if (path) qs.push("path=" + encodeURIComponent(path));
+    if (showHidden) qs.push("show_hidden=1");
+    var url = "/api/v1/fs/browse" + (qs.length ? ("?" + qs.join("&")) : "");
+    try {
+      var data = await apiJson(url, "GET");
+      renderDirBrowserData(data);
+    } catch (err) {
+      if (path) {
+        try {
+          var fallback = await apiJson("/api/v1/fs/browse" + (showHidden ? "?show_hidden=1" : ""), "GET");
+          renderDirBrowserData(fallback);
+          return;
+        } catch (_e2) {}
+      }
+      toast("Failed to browse folder: " + humanizeError(err), "error");
+    }
+  }
+
+  function openDirPicker(targetInputId) {
+    var modal = $("dir-picker-modal");
+    if (!modal) return;
+    state.dirPickerTargetId = targetInputId || "";
+    if ($("dir-new-name")) $("dir-new-name").value = "";
+    var targetEl = targetInputId ? $(targetInputId) : null;
+    var initPath = targetEl ? targetEl.value.trim() : "";
+    modal.classList.remove("hidden");
+    loadDirBrowser(initPath);
+  }
+
+  function closeDirPicker() {
+    var modal = $("dir-picker-modal");
+    if (modal) modal.classList.add("hidden");
+    state.dirPickerTargetId = "";
+  }
+
+  async function createNewSubfolder() {
+    var inp = $("dir-new-name");
+    var name = inp ? inp.value.trim() : "";
+    if (!name) {
+      toast("Enter a new folder name", "warn");
+      return;
+    }
+    var btn = $("btn-dir-mkdir");
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/fs/mkdir", "POST", {
+        parent_path: state.dirPickerCurrentPath,
+        name: name
+      });
+      if (inp) inp.value = "";
+      if (res && res.path) {
+        await loadDirBrowser(res.path);
+        toast("Created folder " + name, "success");
+      }
+    } catch (err) {
+      toast("Failed to create folder: " + humanizeError(err), "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function openNativeDirPicker() {
+    var btn = $("btn-dir-native");
+    if (btn) btn.disabled = true;
+    try {
+      var res = await apiJson("/api/v1/fs/pick-dir", "POST", {
+        initial_path: state.dirPickerCurrentPath || ""
+      });
+      if (res && !res.cancelled && res.path) {
+        applyChosenDirToTarget(res.path);
+      }
+    } catch (err) {
+      toast("System folder dialog unavailable: " + humanizeError(err), "warn");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function confirmQuitDaemon() {
     var btn = $("btn-confirm-quit");
     if (btn) btn.disabled = true;
@@ -3519,6 +3726,46 @@
       $("btn-auth-logout").addEventListener("click", performLogout);
     }
 
+    if ($("btn-browse-tab-save-dir")) {
+      $("btn-browse-tab-save-dir").addEventListener("click", function() { openDirPicker("tab-save-dir"); });
+    }
+    if ($("btn-browse-mod-save-dir")) {
+      $("btn-browse-mod-save-dir").addEventListener("click", function() { openDirPicker("mod-save-dir"); });
+    }
+    if ($("btn-browse-add-save-dir")) {
+      $("btn-browse-add-save-dir").addEventListener("click", function() { openDirPicker("save-dir-input"); });
+    }
+    if ($("btn-browse-onb-save-dir")) {
+      $("btn-browse-onb-save-dir").addEventListener("click", function() { openDirPicker("onb-save-dir"); });
+    }
+    if ($("btn-close-dir-picker")) $("btn-close-dir-picker").addEventListener("click", closeDirPicker);
+    if ($("btn-cancel-dir-picker")) $("btn-cancel-dir-picker").addEventListener("click", closeDirPicker);
+    if ($("btn-dir-up")) {
+      $("btn-dir-up").addEventListener("click", function() {
+        if (state.dirPickerParentPath) loadDirBrowser(state.dirPickerParentPath);
+      });
+    }
+    if ($("chk-dir-hidden")) {
+      $("chk-dir-hidden").addEventListener("change", function() {
+        loadDirBrowser(state.dirPickerCurrentPath);
+      });
+    }
+    if ($("btn-dir-mkdir")) $("btn-dir-mkdir").addEventListener("click", createNewSubfolder);
+    if ($("dir-new-name")) {
+      $("dir-new-name").addEventListener("keydown", function(ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          createNewSubfolder();
+        }
+      });
+    }
+    if ($("btn-dir-select")) {
+      $("btn-dir-select").addEventListener("click", function() {
+        applyChosenDirToTarget(state.dirPickerCurrentPath);
+      });
+    }
+    if ($("btn-dir-native")) $("btn-dir-native").addEventListener("click", openNativeDirPicker);
+
     if ($("btn-quit-daemon")) {
       $("btn-quit-daemon").addEventListener("click", openQuitModal);
     }
@@ -3539,7 +3786,8 @@
 
     document.addEventListener("keydown", function(ev) {
       if (ev.key === "Escape") {
-        if ($("confirm-quit-modal") && !$("confirm-quit-modal").classList.contains("hidden")) closeQuitModal();
+        if ($("dir-picker-modal") && !$("dir-picker-modal").classList.contains("hidden")) closeDirPicker();
+        else if ($("confirm-quit-modal") && !$("confirm-quit-modal").classList.contains("hidden")) closeQuitModal();
         else if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
         else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
         else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();

@@ -431,7 +431,10 @@
         </div>
         <div class="field">
           <label for="tab-save-dir">Default Save Directory</label>
-          <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
+          <div class="input-with-btn">
+            <input id="tab-save-dir" type="text" value="" placeholder="~/Downloads">
+            <button id="btn-browse-tab-save-dir" type="button" class="btn btn-sm">Browse…</button>
+          </div>
         </div>
         <div class="field">
           <label for="tab-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
@@ -550,7 +553,10 @@
       </div>
       <div class="field" style="margin-bottom:12px;">
         <label for="save-dir-input">Save Directory (optional)</label>
-        <input id="save-dir-input" name="save_dir" type="text" placeholder="/path/to/downloads">
+        <div class="input-with-btn">
+          <input id="save-dir-input" name="save_dir" type="text" placeholder="~/Downloads">
+          <button id="btn-browse-add-save-dir" type="button" class="btn btn-sm">Browse…</button>
+        </div>
       </div>
       <div id="drop-zone" class="drop-zone">
         <div>Drop a <span class="mono">.torrent</span> file here or choose one below</div>
@@ -614,7 +620,10 @@
       </div>
       <div class="field">
         <label for="mod-save-dir">Save Directory</label>
-        <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
+        <div class="input-with-btn">
+          <input id="mod-save-dir" type="text" value="" placeholder="~/Downloads">
+          <button id="btn-browse-mod-save-dir" type="button" class="btn btn-sm">Browse…</button>
+        </div>
       </div>
       <div class="field">
         <label for="mod-disk-warn-mib">Low Disk Warning (MiB, 0=off)</label>
@@ -655,7 +664,10 @@
     <div id="onb-step-1" class="onb-step-pane">
       <div class="field" style="margin-bottom:12px;">
         <label for="onb-save-dir">Download Save Directory</label>
-        <input id="onb-save-dir" type="text" placeholder="/home/user/Downloads">
+        <div class="input-with-btn">
+          <input id="onb-save-dir" type="text" placeholder="~/Downloads">
+          <button id="btn-browse-onb-save-dir" type="button" class="btn btn-sm">Browse…</button>
+        </div>
       </div>
       <div class="form-grid" style="margin-bottom:8px;">
         <label class="field-row"><input id="onb-enable-upnp" type="checkbox"> Enable UPnP Port Forwarding</label>
@@ -730,6 +742,56 @@
     <div class="modal-actions">
       <button id="btn-cancel-quit" type="button" class="btn">Cancel</button>
       <button id="btn-confirm-quit" type="button" class="btn btn-danger">Quit Daemon</button>
+    </div>
+  </div>
+</div>
+
+<div id="dir-picker-modal" class="modal-backdrop modal-backdrop-top hidden" role="dialog" aria-modal="true" aria-labelledby="dir-picker-title">
+  <div class="modal-card modal-card-wide">
+    <div class="modal-hdr">
+      <h3 id="dir-picker-title">Choose Download Folder</h3>
+      <div class="toolbar-group">
+        <button id="btn-dir-native" type="button" class="btn btn-sm hidden">System Dialog…</button>
+        <button id="btn-close-dir-picker" type="button" class="btn btn-sm">Close</button>
+      </div>
+    </div>
+
+    <div class="dir-picker-toolbar">
+      <button id="btn-dir-up" type="button" class="btn btn-sm">Up</button>
+      <div id="dir-breadcrumbs" class="dir-breadcrumbs" aria-label="Current folder path"></div>
+      <label class="field-row" style="font-size:0.75rem;white-space:nowrap;">
+        <input id="chk-dir-hidden" type="checkbox"> Show hidden
+      </label>
+    </div>
+
+    <div class="dir-picker-layout">
+      <aside class="dir-shortcuts-pane">
+        <div class="dir-pane-hdr">Quick Locations</div>
+        <div id="dir-shortcuts" class="dir-shortcuts-list"></div>
+      </aside>
+      <div class="dir-entries-pane">
+        <div class="dir-pane-hdr">
+          <span>Folders</span>
+          <span id="dir-free-space" class="mono muted-text"></span>
+        </div>
+        <div id="dir-list" class="dir-entries-list" role="listbox" aria-label="Subfolders"></div>
+      </div>
+    </div>
+
+    <div class="dir-mkdir-row">
+      <input id="dir-new-name" type="text" placeholder="New folder name…" autocomplete="off">
+      <button id="btn-dir-mkdir" type="button" class="btn btn-sm">+ Create Folder</button>
+    </div>
+
+    <div class="dir-picker-footer">
+      <div class="dir-selected-bar">
+        <span class="muted-text" style="font-size:0.75rem;">Selected:</span>
+        <span id="dir-current-path" class="mono" style="font-size:0.8rem;word-break:break-all;">--</span>
+      </div>
+      <div class="toolbar-group">
+        <button id="btn-cancel-dir-picker" type="button" class="btn">Cancel</button>
+        <button id="btn-dir-select" type="button" class="btn btn-primary">Use This Folder</button>
+      </div>
     </div>
   </div>
 </div>
