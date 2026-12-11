@@ -1488,6 +1488,36 @@ async function main() {
     );
     log("Demo removal, ?demo=1 inertness, and offline-banner state verified");
 
+    // Folder browser modal verification from Settings -> Browse...
+    await selectNavTab(cdp, "settings|mptcp");
+    await clickBySelector(cdp, "#btn-browse-tab-save-dir");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("dir-picker-modal");
+          const p = (document.getElementById("dir-current-path")?.textContent || "").trim();
+          const sc = document.querySelectorAll("#dir-shortcuts .dir-item-btn").length;
+          return Boolean(m && !m.classList.contains("hidden") && p.startsWith("/") && sc >= 1);
+        })()`),
+      4000,
+      80,
+      "#dir-picker-modal opens with current path and shortcuts"
+    );
+    await clickBySelector(cdp, "#btn-dir-select");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("dir-picker-modal");
+          const inp = document.getElementById("tab-save-dir");
+          return Boolean(m && m.classList.contains("hidden") && inp && inp.value.startsWith("/"));
+        })()`),
+      3000,
+      60,
+      "#dir-picker-modal populates #tab-save-dir and closes"
+    );
+    await selectNavTab(cdp, "mission|transfers");
+    log("Folder browser modal verified");
+
     assert(
       consoleErrors.length === 0,
       `Browser console errors observed: ${consoleErrors.join(" | ")}`

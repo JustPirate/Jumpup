@@ -3390,4 +3390,155 @@ TEST(UiTest, ScrubsRawErrnoErrorsAndHardensOriginAndOnboarding) {
     srv.stop();
 }
 
+TEST(UiTest, FolderBrowserAndSaveDirValidation) {
+    TestHarness h;
+    FakeTorrentControl ctrl;
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    deps.torrent_ctrl = &ctrl;
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+    opts.auth_enabled = false;
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("jumpup_fs_browse_test_" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(root / "alpha", ec));
+    ASSERT_TRUE(std::filesystem::create_directories(root / ".hidden_dir", ec));
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+        }
+    } cleanup{root};
+
+    const auto url_encode = [](std::string_view sv) {
+        std::string out;
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        for (const unsigned char c : sv) {
+            if (std::isalnum(c) || c == '-' || c == '_' || c == '.' ||
+                c == '~') {
+                out.push_back(static_cast<char>(c));
+            } else {
+                out.push_back('%');
+                out.push_back(kHex[(c >> 4) & 0xF]);
+                out.push_back(kHex[c & 0xF]);
+            }
+        }
+        return out;
+    };
+
+    // 1. Browse explicit directory (hidden omitted by default)
+    {
+        const auto r = http_call(
+            port, "GET",
+            "/api/v1/fs/browse?path=" + url_encode(root.string()));
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 200);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("current_path")->as_string(),
+                  std::filesystem::weakly_canonical(root, ec).string());
+        EXPECT_EQ(j.value().find("writable")->as_bool(),
+                  std::optional<bool>(true));
+        const auto* dirs = j.value().find("directories")->as_array();
+        ASSERT_NE(dirs, nullptr);
+        ASSERT_EQ(dirs->size(), 1u);
+        EXPECT_EQ(*(*dirs)[0].find("name")->as_string(), "alpha");
+    }
+
+    // 2. Browse with show_hidden=1 reveals dot-directory
+    {
+        const auto r = http_call(
+            port, "GET",
+            "/api/v1/fs/browse?path=" + url_encode(root.string()) +
+                "&show_hidden=1");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 200);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        const auto* dirs = j.value().find("directories")->as_array();
+        ASSERT_NE(dirs, nullptr);
+        EXPECT_EQ(dirs->size(), 2u);
+    }
+
+    // 3. Relative and missing browse paths rejected cleanly
+    {
+        const auto r_rel =
+            http_call(port, "GET", "/api/v1/fs/browse?path=relative%2Fdir");
+        ASSERT_TRUE(r_rel.ok);
+        EXPECT_EQ(r_rel.status_code, 400);
+
+        const auto r_miss = http_call(
+            port, "GET",
+            "/api/v1/fs/browse?path=" +
+                url_encode((root / "does_not_exist").string()));
+        ASSERT_TRUE(r_miss.ok);
+        EXPECT_EQ(r_miss.status_code, 404);
+    }
+
+    // 4. mkdir creates subfolder and rejects traversal/slash names
+    {
+        const auto r_bad = http_call(
+            port, "POST", "/api/v1/fs/mkdir",
+            std::string(R"({"parent_path":")") + root.generic_string() +
+                R"(","name":"../escape"})");
+        ASSERT_TRUE(r_bad.ok);
+        EXPECT_EQ(r_bad.status_code, 400);
+
+        const auto r_ok = http_call(
+            port, "POST", "/api/v1/fs/mkdir",
+            std::string(R"({"parent_path":")") + root.generic_string() +
+                R"(","name":"Movies"})");
+        ASSERT_TRUE(r_ok.ok);
+        EXPECT_EQ(r_ok.status_code, 200);
+        EXPECT_TRUE(std::filesystem::is_directory(root / "Movies", ec));
+    }
+
+    // 5. Settings & Add Torrent reject relative save_dir and normalize valid paths
+    {
+        const auto r_set_rel = http_call(
+            port, "POST", "/api/v1/settings", R"({"save_dir":"rel/dl"})");
+        ASSERT_TRUE(r_set_rel.ok);
+        EXPECT_EQ(r_set_rel.status_code, 400);
+
+        const auto r_tor_rel = http_call(
+            port, "POST", "/api/v1/torrents",
+            R"({"torrent_base64":"dGVzdA==","save_dir":"rel/dl"})");
+        ASSERT_TRUE(r_tor_rel.ok);
+        EXPECT_EQ(r_tor_rel.status_code, 400);
+
+        const auto target_sub = root / "Movies";
+        const auto r_set_ok = http_call(
+            port, "POST", "/api/v1/settings",
+            std::string(R"({"save_dir":")") + target_sub.generic_string() +
+                R"("})");
+        ASSERT_TRUE(r_set_ok.ok);
+        EXPECT_EQ(r_set_ok.status_code, 200);
+        const auto js = parse_json(r_set_ok.body);
+        ASSERT_TRUE(js.has_value());
+        ASSERT_NE(js.value().find("save_dir"), nullptr);
+        ASSERT_NE(js.value().find("save_dir")->as_string(), nullptr);
+        EXPECT_EQ(*js.value().find("save_dir")->as_string(),
+                  target_sub.generic_string());
+    }
+
+    // 6. GET on pick-dir returns 405
+    {
+        const auto r_get = http_call(port, "GET", "/api/v1/fs/pick-dir");
+        ASSERT_TRUE(r_get.ok);
+        EXPECT_EQ(r_get.status_code, 405);
+    }
+
+    srv.stop();
+}
+
 }  // namespace
