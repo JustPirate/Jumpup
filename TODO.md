@@ -13,6 +13,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 0** | Toolchain, CMake build, dependencies, test harnesses | **FINISHED** | 100% |
 | **Phase 1** | Linux PBR & Socket-Steering Prototype (`route_mgr`, `steer` shim) | **FINISHED** | 100% |
 | **Cross-Platform PAL** | Windows, Linux, macOS platform abstraction layer | **FINISHED** | 100% |
+| **Windows & macOS Readiness (§15)** | Cross-platform Engine=ON presets, steering, desktop UX, native installers, CI, & verification kit | **CODE/DOCS AUTHORED ON LINUX; NATIVE RUNS `NOT TESTED`** | Authored & Linux-tested; Windows/macOS native builds, installers, GUI, & multi-WAN runtime **`NOT TESTED`** |
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
 | **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI, Daemon | **FINISHED** | 100% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **FINISHED** | 100% |
@@ -136,14 +137,14 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 7. Cross-Platform Portability (v1.0 Consumer Release: Linux-Only; PAL Code Untouched, Live Windows/macOS `NOT TESTED`)
+### 7. Cross-Platform Portability (v1.0 Consumer Release: Linux-Only; Post-v1.0 Windows & macOS Readiness Tracked in §15)
 - [x] Platform abstraction layer interface definitions (`include/jumpup/platform/interfaces.hpp`, `platform.hpp`, `types.hpp`)
 - [x] Common platform dispatch mechanism (`src/platform/common/platform_dispatch.cpp`, `types.cpp`)
-- [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder) — **Primary & only supported platform for v1.0 consumer release**
-- [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Existing PAL code kept untouched; live builds & runtime **`NOT TESTED`** (deferred post-v1.0)*
-- [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Existing PAL code kept untouched; live builds & runtime **`NOT TESTED`** (deferred post-v1.0)*
-- [x] Cross-platform Web Dashboard and configuration management *(Implemented portably via Winsock2/Named Pipes & POSIX sockets/`AF_UNIX`; verified on Linux; Windows/macOS builds `NOT TESTED`)*
-- [x] CI / cross-compilation configurations *(`.github/workflows/ci.yml` Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) jobs, `CMakePresets.json`, and `cmake/toolchains/mingw-w64-x86_64.cmake` added; live Windows/macOS builds & runtime remain **`NOT TESTED`** locally; v1.0 consumer release is explicitly scoped as **Linux-only**)*
+- [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder) — **Primary & verified platform for v1.0 consumer release**
+- [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Hardened in §15 (WFP path resolution, route cleanup, tray/notifications); native builds & runtime **`NOT TESTED`** on Linux host*
+- [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Hardened in §15 (`pf` source-IP + UID scoping, IPv6 socket binding, tray/notifications); native builds & runtime **`NOT TESTED`** on Linux host*
+- [x] Cross-platform Web Dashboard and configuration management *(Implemented portably via Winsock2/Named Pipes & POSIX sockets/`AF_UNIX`; verified on Linux; Windows/macOS builds **`NOT TESTED`**)*
+- [x] CI / cross-compilation configurations *(`.github/workflows/ci.yml` Windows (`MSVC`/`MinGW-w64`) & macOS (`AppleClang`) jobs, `CMakePresets.json`, and `cmake/toolchains/mingw-w64-x86_64.cmake`; see §15 for `Engine=ON` presets, native installers, and verification kit — all native Windows/macOS runs **`NOT TESTED`** locally)*
 
 ---
 
@@ -219,15 +220,54 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 14. Category 7: Consumer Web UI & App-Window Polish (Planned)
-- [ ] **Browser Tab Identity & Standalone App Window (`src/ui/`, `packaging/bin/jumpup-launch.in`)**
-  - [ ] Short live `<title>` in browser tabs (e.g., `JumpUp` when idle, `↓ <rate> · JumpUp` or active count when transferring) instead of truncated `JumpUp — Multi-WAN Mis...`
-  - [ ] Serve `/favicon.svg` (`packaging/icons/jumpup.svg`) and PWA `manifest.webmanifest` so JumpUp's icon appears in browser tabs and installed app windows
-  - [ ] Launch in standalone app-window mode (`--app=...` on Chromium/Brave/Chrome with normal browser fallback) so `127.0.0.1:8080` is hidden like a native desktop app
-  - [ ] Support friendly local hostname (`http://jumpup.localhost:8080`, RFC 6761) in `jumpup-launch` and `UiServer` `Host`/`Origin` validation when opened in a regular browser tab
-- [ ] **Non-Tech Visual & Terminology Cleanup (`src/ui/assets/`)**
-  - [ ] Replace technical header/tab jargon (`LINUX`, `PBR`, `ANTI-LEAK`, `FWMARK`, `MPTCP`, `LIVE #...`, `Mission Control`, `WAN Interfaces`) with consumer-friendly labels (`Protected · N Connections Active`, `Downloads`, `Connections`, `Settings`), keeping kernel/PBR details in **Diagnostics**
-  - [ ] Move `MPTCP TUNNEL` and `SHA-1 / SHA-256` sub-details out of the top summary strip into **Settings / Diagnostics**; surface `Free Disk Space` clearly
-  - [ ] Show friendly interface labels (`USB Tethering`, `Wi-Fi`, `Ethernet`) with raw interface names (`enp0s20f0u2`, `wlan0`, `enp63s0`) as muted subtitles, and human statuses (`Online`, `Paused`, `Offline`) instead of `UP_HEALTHY` / `DISABLED_BY_USER`
-  - [ ] Standardize speed units consistently across the HUD, chart, WAN cards, and torrent table (no mixed `KiB/s` vs `kbit/s` / `Mbit/s`)
-  - [ ] Make the **Live Traffic Flow** panel collapsible or move it to the **Connections** tab to give the transfer list and chart more space
+### 14. Category 7: Consumer Web UI & App-Window Polish (Finished)
+- [x] **Browser Tab Identity & Standalone App Window (`src/ui/`, `packaging/bin/jumpup-launch.in`, `tools/sync_dashboard_assets.py`)** *(Verified via `18/18` `jumpup_ui_tests`, `15/15` `jumpup_packaging_tests`, `11/11` `ctest` suites, `tools/sync_dashboard_assets.py --check` (`5` source files; `20` chunks), `verify_dashboard_browser.mjs --run-spa-check` (`console_errors: 0`, `page_errors: 0`, `spa_e2e_check: "passed"`), and live `jumpup-launch` PATH-isolated `--app=` / `xdg-open` fallback checks)*
+  - [x] Short live `<title>` in browser tabs (`JumpUp` when idle; `↓ <rate> · JumpUp` / `↑ <rate> · JumpUp` / `<N> active · JumpUp` when transferring) instead of truncated `JumpUp — Multi-WAN Mis...`
+  - [x] Serve `GET /favicon.svg` (`packaging/icons/jumpup.svg`) and `GET /manifest.webmanifest` (`src/ui/assets/manifest.webmanifest`) from `UiServer`, embedded into `src/ui/dashboard_assets.hpp` via `tools/sync_dashboard_assets.py` and linked from `index.html`
+  - [x] Launch in standalone app-window mode (`--app=...` on Brave/Chromium/Chrome in `PATH` when GUI display is present, with `--no-app` / `JUMPUP_LAUNCH_APP=0`, `xdg-open`, and stdout fallback) so `127.0.0.1:8080` is hidden like a native desktop app
+  - [x] Support RFC 6761 `jumpup.localhost` (and valid `*.localhost` subdomains) in `jumpup-launch` (`BROWSER_URL`, keeping `UI_URL` numeric for readiness/API probes) and `UiServer` `Host`/`Origin`/`Sec-Fetch-Site`/CSRF/WebSocket validation
+- [x] **Non-Tech Visual & Terminology Cleanup (`src/ui/assets/{index.html,dashboard.css,dashboard.js}`)**
+  - [x] Replace technical header/tab jargon (`LINUX`, `PBR`, `ANTI-LEAK`, `FWMARK`, `MPTCP`, `LIVE #...`, `Mission Control`, `WAN Interfaces`) with consumer-friendly labels (`Protected · N Connections Active`, `Downloads`, `Connections`, `Settings`), keeping kernel/PBR details in **Diagnostics**
+  - [x] Move `MPTCP TUNNEL` and `SHA-1 / SHA-256` sub-details out of `.hud-strip` into **Settings / Diagnostics**; surface `Free Disk Space` (`#kpi-disk-free`, retained across WebSocket ticks)
+  - [x] Show friendly interface labels (`USB Tethering`, `Wi-Fi`, `Ethernet`, `Cellular`) with raw interface names (`enp0s20f0u2`, `wlan0`, `enp63s0`) as muted subtitles, and human statuses (`Online`, `Paused`, `Offline`, `Slow`, `Connecting`) instead of `UP_HEALTHY` / `DISABLED_BY_USER`
+  - [x] Standardize speed units on binary byte-rates (`B/s`, `KiB/s`, `MiB/s`, `GiB/s`) across the HUD, charts, connection cards/drawer, flow diagram, and torrent table/inspector (removing mixed `bit/s` / `kbit/s` / `Mbit/s`)
+  - [x] Relocate the **Live Traffic Flow** panel to the **Connections** tab as a collapsible `#flow-section` to give the transfer list and chart more space
+
+---
+
+### 15. Windows & macOS Production Consumer Readiness Plan (Code/Packaging Authored on Linux Host; Native Windows & macOS Execution `NOT TESTED`)
+
+> **Truthfulness Notice ([RULES.md](RULES.md) §1.1, §1.6, §3.13):** All C++ code, CMake/CPack definitions, `vcpkg.json`, icons, CI/Release workflows, and verification scripts below were authored and statically/unit-tested on the Arch Linux host. **Every native Windows (`MSVC` / `MinGW-w64`) and macOS (`AppleClang`) compilation, `ctest` run, `.exe`/`.zip`/`JumpUp.app`/`.dmg` packaging build, desktop GUI check, and live multi-WAN socket/firewall execution remains `NOT TESTED` until executed on native Windows/macOS machines or GitHub Actions runners.**
+
+#### Step 1: Build Configuration & Dependencies (`vcpkg.json`, `CMakePresets.json`, `cmake/engine.cmake`)
+- [x] Add `vcpkg.json` manifest with base dependencies (`tomlplusplus`, `gtest`) and `"features": { "engine": { "dependencies": ["libtorrent", "openssl"] } }` so `Engine=OFF` presets stay insulated (`-DVCPKG_MANIFEST_MODE=OFF`) *(JSON validated on Linux host; native `vcpkg` install **`NOT TESTED`**)*
+- [x] Add `Engine=ON` presets in `CMakePresets.json`: `windows-msvc-engine` (`VCPKG_TARGET_TRIPLET=x64-windows`, `VCPKG_MANIFEST_FEATURES=engine`, `JUMPUP_ENABLE_ENGINE=ON`) and `macos-clang-engine` (`CMAKE_PREFIX_PATH="$env{HOMEBREW_PREFIX};/opt/homebrew;/usr/local"`, `JUMPUP_ENABLE_ENGINE=ON`) *(validated via `cmake --list-presets` & JSON parser on Linux host; native configure/build **`NOT TESTED`**)*
+- [x] Add Windows Win32 definitions (`_WIN32_WINNT=0x0601`, `WIN32_LEAN_AND_MEAN`, `NOMINMAX`) and socket/IPHelper linkage (`ws2_32`, `iphlpapi`) in `cmake/engine.cmake`, `tests/unit/engine_tests.cmake`, and `tests/unit/m2_lt_tests.cmake` *(native MSVC engine build **`NOT TESTED`**)*
+- [ ] Run native `windows-msvc-engine` (`vcpkg`) and `macos-clang-engine` (Homebrew: `cmake`, `ninja`, `pkg-config`, `boost`, `openssl@3`, `libtorrent-rasterbar`, `tomlplusplus`, `googletest`) configure, build, and `ctest` — **`NOT TESTED`**
+
+#### Step 2: Multi-WAN Steering & Privilege Model (`src/platform/`, `src/config/`, `src/engine/`, `src/app/`)
+- [x] Align canonical interface identity (`native_id` `{GUID}` on Windows, BSD `enX` on macOS vs friendly display `ifname`), accept sanitized display keys in `config::validate_interface_policy()` while preserving existing `EINVAL` rejections, resolve policies by both `ifname` and `native_id` across `net_discover`, `health_mon`, `bw_meter`, `stats`, `engine`, and `ui_server`, and use `native_id`-preferred URL routes in `dashboard.js` *(verified by Linux `ctest` & `verify_dashboard_browser.mjs`; native Windows/macOS adapter enumeration **`NOT TESTED`**)*
+- [x] Gate `TorrentEngine::format_wan_listen_endpoints()` and `format_wan_outgoing_endpoints()` device-ID emission on `(deps_.socket_binder != nullptr && !caps.pbr_supported && caps.socket_bind_supported)` — emitting `{GUID}` on Windows (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`) and BSD `enX` on macOS when usable IPv4 exists (`IP_BOUND_IF`), while falling back to normalized global IPv6 literals for IPv6-only macOS WANs (documenting the upstream `libtorrent` 2.1.3 `bind_to_device.hpp` IPv6 `IP_BOUND_IF` `EINVAL` limitation) *(verified with fake Windows/macOS `ISocketBinder` unit tests in `test_engine.cpp` on Linux; live Windows/macOS packet steering **`NOT TESTED`**)*
+- [x] Fix unprivileged vs. optional elevated startup (`src/app/main.cpp`): supply `deps.socket_binder` unconditionally, degrade cleanly to per-socket steering when `!caps.has_elevation` on Windows/macOS without failing startup, fix `WinAntiLeakController::resolve_app_path_wide()` (`GetModuleFileNameW` absolute-path resolution for WFP) & `WinRouteController` managed-row cleanup, fix `MacPfAnchorManager` (`com.apple/jumpup_antileak` with `from <wan_ip>` source-matched `route-to` rules + mandatory `user <uid>` scoping via `--pf-uid` / `JUMPUP_PF_UID` / `SUDO_UID`), fix `MacSocketBinder` `AddressFamily::Any` IPv6 binding (`IPV6_BOUND_IF`), and localize `src/diag/error_formatter.cpp` messages per OS *(Linux `ctest` passing; live Windows WFP/IP Helper & macOS `pfctl`/`IP_BOUND_IF` **`NOT TESTED`**)*
+- [ ] Verify live Windows `IP_UNICAST_IF` + optional Admin WFP (`netsh wfp show filters`) and macOS `en*` `IP_BOUND_IF` + optional `sudo --pf-uid` `pfctl -a com.apple/jumpup_antileak -sr` on real multi-WAN hardware — **`NOT TESTED`**
+
+#### Step 3: Desktop & Web UI Integration (`src/platform/{windows,macos}/`, `src/ui/`, `packaging/{windows,macos}/`)
+- [x] Implement native Win32 system tray & toast notifications (`src/platform/windows/win_tray.cpp` `Shell_NotifyIconW`, `win_desktop_notifier.cpp` `NIF_INFO`) and macOS AppKit `NSStatusBar` + notifications (`src/platform/macos/mac_tray.mm`, `mac_desktop_notifier.mm` with `NSBundle.mainBundle.bundleIdentifier` guard + `osascript`/degraded headless fallback) and `open_url_in_browser()` (`ShellExecuteW` / `open`) *(compiled/tested on Linux stubs; native Windows/macOS compilation & GUI rendering **`NOT TESTED`**)*
+- [x] Implement Windows drive-root browsing (`GET /api/v1/fs/browse?path=__drives__`, `GetLogicalDriveStringsW`) and native folder pickers (`POST /api/v1/fs/pick-dir` via Win32 `IFileOpenDialog` `FOS_PICKFOLDERS` and macOS `osascript` `choose folder`), plus Windows `%APPDATA%\jumpup` / `%LOCALAPPDATA%\jumpup` token directory fallbacks *(Linux `ui_tests` passing; native Windows/macOS folder picker & drive-root runtime **`NOT TESTED`**)*
+- [x] Implement native consumer launchers & `magnet:`/`.torrent` forwarding: `packaging/windows/jumpup_launch_win.cpp` (Win32 GUI subsystem, detached `jumpup.exe`, WinHTTP `/api/v1/torrents`, Edge/Chrome/Brave `--app=` `http://jumpup.localhost:<port>/`) and `packaging/macos/jumpup_launch_mac.mm` (ObjC++ `JumpUp.app` Apple Events `application:openURLs:` / `application:openFiles:`, `launchctl`/forked `jumpup`, Chrome/Brave/Edge `--app=`) *(native Windows/macOS compilation & desktop launch **`NOT TESTED`**)*
+- [ ] Verify native Windows/macOS tray icon, toast notifications, `IFileOpenDialog`/`osascript` folder dialog, `jumpup.localhost` app-window launch, and `magnet:`/`.torrent` forwarding interactively on desktop sessions — **`NOT TESTED`**
+
+#### Step 4: Native Installer Packaging (`packaging/`, `cmake/packaging.cmake`, `cmake/cpack.cmake`)
+- [x] Generate multi-resolution app icons (`packaging/icons/jumpup.ico`, `packaging/icons/jumpup.icns`) and add Win32 version/icon resource & manifest (`packaging/windows/jumpup.rc.in`, `jumpup.manifest`), `install-portable.ps1`, and macOS bundle/service templates (`packaging/macos/Info.plist.in`, `org.jumpup.daemon.plist.in`) *(asset structure & cross-platform `test_packaging.cpp` checks verified on Linux)*
+- [x] Generalize `cmake/packaging.cmake` and `cmake/cpack.cmake` for Windows (`NSIS;ZIP`, `RUNTIME_DEPENDENCY_SET` DLL bundling + `InstallRequiredSystemLibraries`, Start Menu/Desktop shortcuts, `HKCU` `magnet:`/`.torrent` registration) and macOS (`DragNDrop;TGZ`, `JumpUp.app` layout, `BundleUtilities` `fixup_bundle()` `.dylib` rewrite + `codesign`) *(native CPack `.exe`/`.zip`/`.dmg`/`.tar.gz` execution **`NOT TESTED`**)*
+- [ ] Build and inspect native Windows `.exe`/`.zip` and macOS `.dmg`/`.tar.gz` (`otool -L`, `codesign --verify --deep --strict`, interactive install/uninstall) — **`NOT TESTED`**
+
+#### Step 5: CI & Release Automation (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)
+- [x] Add `build-windows-msvc-engine` and `build-macos-engine` jobs (`Engine=ON` + `ctest` + `cpack` smoke checks) to `.github/workflows/ci.yml` alongside existing `Engine=OFF` jobs *(YAML validated with PyYAML on Linux; GitHub Actions runner execution **`NOT TESTED`**)*
+- [x] Add `build-windows` (`NSIS;ZIP`) and `build-macos` (`DragNDrop;TGZ`) jobs to `.github/workflows/release.yml` feeding `publish-release` (`SHA256SUMS`) *(YAML validated with PyYAML on Linux; remote release workflow run **`NOT TESTED`**)*
+- [ ] Verify green `ci.yml` (`build-windows-msvc-engine`, `build-macos-engine`) and `release.yml` runs on GitHub Actions runners — **`NOT TESTED`**
+
+#### Step 6: Hands-On Verification on User's Windows & macOS Machines (`tests/windows/`, `tests/macos/`)
+- [x] Create user-runnable verification kits (`tests/windows/verify_windows.ps1` + `tests/windows/README.md`, `tests/macos/verify_macos.sh` + `tests/macos/README.md`) and update `docs/PACKAGING.md` & `docs/REAL_WORLD_TEST_PLAN.md` *(`bash -n tests/macos/verify_macos.sh` validated on Linux)*
+- [ ] **Windows Machine Verification (`NOT TESTED`):** Run `powershell -ExecutionPolicy Bypass -File tests\windows\verify_windows.ps1` (build, `ctest`, `ZIP;NSIS` DLL check, `jumpup.localhost` / `__drives__` / `{GUID}` UI smoke), then run `-RunElevatedChecks` (Admin WFP filter & cleanup) and `-RunMultiWanLive -DownloadTorrentPath <iso.torrent>` across 2+ real WAN adapters
+- [ ] **macOS Machine Verification (`NOT TESTED`):** Run `bash tests/macos/verify_macos.sh` (Homebrew build, `ctest`, `JumpUp.app` + `.dmg` `otool -L`/`codesign` check, `jumpup.localhost` UI smoke), then run `--run-picker`, `--run-elevated` (`sudo` + `--pf-uid`), and `--run-multiwan --torrent <iso.torrent>` across 2+ real `en*` WAN interfaces

@@ -71,3 +71,34 @@ Every completed test must be logged in `docs/TEST_RESULTS.md` (recorded during P
 - Raw metric table (per-interface DL/UL, aggregate DL/UL, RTT, loss, CPU, RSS, completion time, verified bytes)
 - `tcpdump` / `ss` leak-check output summary
 - Honest notes on failures, anomalies, or `NOT TESTED` hardware gaps.
+
+---
+
+## 5. Windows & macOS Consumer Verification (`NOT TESTED` on Linux Host)
+
+> **Truthfulness Notice (`RULES.md` §1.1, §3.10, §3.13):** All Windows and macOS native builds, installer packages, desktop GUI interactions, and live multi-WAN socket/firewall tests below are **`NOT TESTED`** on the Arch Linux development host and must only be marked `PASS` after real execution on native Windows 10/11 or macOS hardware (recording OS version, interface names/GUIDs, torrent infohash, and socket/counter evidence).
+
+### 5.1 Windows 10/11 Verification Kit (`tests/windows/verify_windows.ps1`)
+- **Guide:** `tests/windows/README.md`
+- **Command (Developer PowerShell for VS 2022):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tests\windows\verify_windows.ps1
+  ```
+- **Checks & Optional Flags:**
+  - Toolchain (`cmake`, `ninja`, `cl.exe`, `vcpkg` / `VCPKG_ROOT`, optional `makensis`), `windows-msvc-engine` build + `ctest`, CPack `ZIP;NSIS` + DLL bundling (`torrent-rasterbar.dll`, `jumpup.exe`, `jumpup-launch.exe`), live daemon + Web UI smoke (`Host: jumpup.localhost:<port>`, `/api/v1/fs/browse?path=__drives__`, `/api/v1/interfaces` `{GUID}` `native_id`s, `native_picker_available`, `local.token` auth & shutdown).
+  - `-RunElevatedChecks` (Administrator PowerShell): verifies `WinAntiLeakController` dynamic WFP filters (`netsh wfp show filters`) and `WinRouteController` cleanup on exit.
+  - `-RunMultiWanLive -DownloadTorrentPath <iso.torrent>`: verifies `IP_UNICAST_IF` `{GUID}` multi-WAN socket distribution via `Get-NetTCPConnection` and `Get-NetAdapterStatistics` across 2+ active WAN adapters.
+- **Current Status:** **`NOT TESTED`** (pending execution on native Windows 10/11 hardware).
+
+### 5.2 macOS Verification Kit (`tests/macos/verify_macos.sh`)
+- **Guide:** `tests/macos/README.md`
+- **Command (macOS Terminal):**
+  ```bash
+  bash tests/macos/verify_macos.sh
+  ```
+- **Checks & Optional Flags:**
+  - Xcode CLT + Homebrew formulas (`libtorrent-rasterbar`, `boost`, `openssl@3`, `tomlplusplus`, `googletest`), `macos-clang-engine` build + `ctest`, `JumpUp.app` + CPack `DragNDrop;TGZ` (`otool -L` non-system `.dylib` rewrite check, `codesign --verify --deep --strict`, `.dmg` mount check), live daemon + Web UI smoke (`Host: jumpup.localhost:<port>`, `/api/v1/interfaces`, `/api/v1/fs/browse`).
+  - `--run-picker` (GUI Aqua session): exercises `POST /api/v1/fs/pick-dir` (`osascript` folder dialog).
+  - `--run-elevated`: exercises `sudo` + `--pf-uid $(id -u)` `pfctl -a com.apple/jumpup_antileak -sr` (`from <wan_ip>`, `user <uid>`) and flush-on-exit cleanup.
+  - `--run-multiwan --torrent <iso.torrent>`: verifies `en*` `IP_BOUND_IF` socket distribution (`lsof -nP -i4TCP`) and `netstat -ibn` byte deltas across 2+ active `en*` interfaces. *(Note: `libtorrent` 2.1.3 macOS dual-stack IPv6 limitation means IPv6-only macOS WANs fall back to normalized global IPv6 literals rather than `IP_BOUND_IF`.)*
+- **Current Status:** **`NOT TESTED`** (pending execution on native macOS hardware).

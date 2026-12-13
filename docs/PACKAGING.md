@@ -1,6 +1,6 @@
 # JumpUp Packaging & Release Distribution Guide
 
-**Release Scope (v1.0):** **Linux-only** (`x86_64`). Existing Windows and macOS Platform Abstraction Layer (PAL) code in `src/platform/{windows,macos}/` and cross-platform compilation jobs in `.github/workflows/ci.yml` remain untouched; live Windows/macOS runtime execution and installers (`.msi`/NSIS, `.dmg`) are **`NOT TESTED`** and deferred post-v1.0.
+**Platform Scope:** **Linux** (`x86_64`) is the primary verified platform. **Windows** (`x64` MSVC + `vcpkg`, NSIS `.exe` + portable `.zip`) and **macOS** (AppleClang + Homebrew, `JumpUp.app` + `.dmg`/`.tar.gz`) packaging rules, presets (`CMakePresets.json`), `vcpkg.json`, and release jobs are implemented in the repository; live native Windows/macOS builds, installers (`.exe`/`.dmg`), and runtime execution remain **`NOT TESTED`** on the Arch Linux host until run on native Windows/macOS machines or GitHub Actions runners.
 
 **License:** **`GPL-2.0-only`** (`LICENSE`). `jumpup` and `jumpup-nethelper` link against `libnftables` (`GPL-2.0-only`) and `libnftnl` (`GPL-2.0-or-later`). All packages, specs, and archives declare `GPL-2.0-only` and include `LICENSE`.
 
@@ -170,10 +170,94 @@ rpmbuild -ba ~/rpmbuild/SPECS/jumpup.spec
 
 The release workflow runs on `v*` tag pushes and manual `workflow_dispatch` (with `tag` input, e.g., `v0.1.0`):
 
-1. **Source staging:** Each job validates `VERSION="${TAG#v}"` and creates a deterministic `Jumpup-${VERSION}.tar.gz` from `HEAD` via `git archive` so builds do not require an already-published GitHub tag archive.
+1. **Source staging:** Linux jobs validate `VERSION="${TAG#v}"` and create a deterministic `Jumpup-${VERSION}.tar.gz` from `HEAD` via `git archive` (Windows/macOS jobs check out directly and pass `-DCPACK_PACKAGE_VERSION="$VERSION"`).
 2. **Parallel build jobs:**
    - `build-arch` (`archlinux:latest`): Builds `jumpup-*.pkg.tar.zst` via `makepkg -s --noconfirm` under a non-root `builder` user and inspects the archive layout.
    - `build-deb` (`ubuntu:24.04`): Copies `packaging/debian/` to `debian/`, updates `debian/changelog` to `${VERSION}-1`, installs `Build-Depends`, runs `dpkg-buildpackage -us -uc -b`, and inspects `dpkg-deb --info`/`--contents`.
    - `build-rpm` (`fedora:latest`): Updates `Version:` in `jumpup.spec`, installs `BuildRequires` via `dnf builddep`, runs `rpmbuild -ba`, and inspects `rpm -qip`/`-qlp`.
    - `build-portable-appimage` (`ubuntu:24.04`): Runs `packaging/portable/build_portable.sh --version "$VERSION"` for `.tar.xz`, downloads `appimagetool`, and runs `packaging/appimage/build_appimage.sh --version "$VERSION" --bundle-libs` with `APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64`.
-3. **`publish-release`:** Downloads all 4 job artifacts, generates and verifies `SHA256SUMS` (`sha256sum -c SHA256SUMS`), uploads the combined `jumpup-release-bundle` artifact, and publishes the GitHub Release via `softprops/action-gh-release@v2` on `refs/tags/v*` pushes.
+   - `build-windows` (`windows-latest`, MSVC + `vcpkg` `engine` feature): Builds with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "NSIS;ZIP"` to produce `.exe` and `.zip` packages. *(`NOT TESTED` locally on Linux host.)*
+   - `build-macos` (`macos-latest`, AppleClang + Homebrew): Installs `boost`, `openssl@3`, `libtorrent-rasterbar`, `tomlplusplus`, `googletest`, builds `JumpUp.app` with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "DragNDrop;TGZ"` to produce `.dmg` and `.tar.gz` packages. *(`NOT TESTED` locally on Linux host.)*
+3. **`publish-release`:** Downloads all 6 job artifacts, generates and verifies `SHA256SUMS` (`sha256sum -c SHA256SUMS`), uploads the combined `jumpup-release-bundle` artifact, and publishes the GitHub Release via `softprops/action-gh-release@v2` on `refs/tags/v*` pushes.
+
+---
+
+## 5. Windows Packaging (`vcpkg`, NSIS `.exe`, & Portable `.zip`)
+
+> **Verification Status (`RULES.md`):** Windows CMake/CPack/NSIS packaging is **`NOT TESTED`** locally on the Linux development host (MSVC, `vcpkg`, and `makensis` are absent). Run `tests/windows/verify_windows.ps1` on a Windows 10/11 machine to verify natively.
+
+### 5.1 Dependencies (`vcpkg.json`) & Presets (`CMakePresets.json`)
+
+- **`vcpkg.json`:** Declares `tomlplusplus` and `gtest` as base dependencies, and isolates `libtorrent` + `openssl` under `"features": { "engine": { ... } }` so `Engine=OFF` builds (`windows-msvc` with `-DVCPKG_MANIFEST_MODE=OFF`) do not build `libtorrent`.
+- **`windows-msvc-engine` preset:** Uses MSVC + Ninja, `$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake`, `VCPKG_TARGET_TRIPLET=x64-windows`, `VCPKG_MANIFEST_MODE=ON`, `VCPKG_MANIFEST_FEATURES=engine`, and `JUMPUP_ENABLE_ENGINE=ON`.
+
+### 5.2 Installed Layout, DLL Bundling, & Launcher (`cmake/packaging.cmake`, `cmake/cpack.cmake`)
+
+| Artifact | Path in Archive / Install Dir | Notes |
+|---|---|---|
+| Daemon binary | `bin/jumpup.exe` | Standard Win32 console daemon (`--non-interactive` when spawned by launcher) |
+| GUI launcher | `bin/jumpup-launch.exe` | `WIN32` subsystem (`packaging/windows/jumpup_launch_win.cpp`), embeds `jumpup.rc.in` + `jumpup.manifest` (`asInvoker`, `PerMonitorV2`, `longPathAware`) |
+| Runtime DLLs | `bin/*.dll` | Bundled via `install(RUNTIME_DEPENDENCY_SET jumpup_runtime_deps ...)` from `vcpkg_installed/x64-windows/bin` (`torrent-rasterbar.dll`, `libssl-3-x64.dll`, `libcrypto-3-x64.dll`, `tomlplusplus.dll`, etc.) + `InstallRequiredSystemLibraries` |
+| Portable helper | `install-portable.ps1` | Registers Start Menu / optional Desktop shortcuts and `HKCU\Software\Classes\{magnet,JumpUp.Torrent,.torrent}` handlers (`-Uninstall` supported) |
+| App icon & license | `share/icons/jumpup.ico`, `share/licenses/jumpup/LICENSE` | Multi-resolution `.ico` (`16..256px`) |
+
+### 5.3 Building & Verifying Locally on Windows
+
+From **Developer PowerShell for VS 2022** with `VCPKG_ROOT` set and optional NSIS (`winget install NSIS.NSIS`):
+
+```powershell
+cmake --preset windows-msvc-engine
+cmake --build --preset windows-msvc-engine
+ctest --test-dir build/windows-msvc-engine --output-on-failure
+cpack --config build/windows-msvc-engine/CPackConfig.cmake -G "ZIP;NSIS" -B dist-win
+```
+
+Or run the end-to-end Windows verification script:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\windows\verify_windows.ps1
+```
+
+---
+
+## 6. macOS Packaging (`JumpUp.app`, DragNDrop `.dmg`, & `.tar.gz`)
+
+> **Verification Status (`RULES.md`):** macOS CMake/CPack/`.dmg` packaging, `fixup_bundle`, and `codesign` are **`NOT TESTED`** locally on the Linux development host. Run `tests/macos/verify_macos.sh` on a Mac to verify natively.
+
+### 6.1 Dependencies (Homebrew) & Presets (`CMakePresets.json`)
+
+```bash
+xcode-select --install
+brew install cmake ninja pkg-config boost openssl@3 libtorrent-rasterbar tomlplusplus googletest
+```
+
+- **`macos-clang-engine` preset:** Uses AppleClang + Ninja, `CMAKE_PREFIX_PATH="$env{HOMEBREW_PREFIX};/opt/homebrew;/usr/local"`, `JUMPUP_ENABLE_ENGINE=ON`.
+- **`macos-clang` preset:** Uses `JUMPUP_ENABLE_ENGINE=OFF` (only `tomlplusplus` and `googletest` required).
+
+### 6.2 `JumpUp.app` Bundle Layout & Dylib Bundling (`cmake/packaging.cmake`, `cmake/cpack.cmake`)
+
+| Bundle Path | Source / Purpose |
+|---|---|
+| `JumpUp.app/Contents/MacOS/jumpup-launch` | ObjC++ launcher (`packaging/macos/jumpup_launch_mac.mm`) handling `argv` and Finder/Safari Apple Events (`magnet:` / `.torrent`) |
+| `JumpUp.app/Contents/MacOS/jumpup` | Core daemon binary launched by `jumpup-launch` or `LaunchAgent` |
+| `JumpUp.app/Contents/Info.plist` | From `packaging/macos/Info.plist.in` (`org.jumpup.client`, `LSUIElement=true`, `CFBundleURLTypes` `magnet`, `CFBundleDocumentTypes` `.torrent`) |
+| `JumpUp.app/Contents/Resources/jumpup.icns` | Multi-resolution macOS app icon |
+| `JumpUp.app/Contents/Resources/org.jumpup.daemon.plist` | Optional `LaunchAgent` template (`packaging/macos/org.jumpup.daemon.plist.in`) |
+| `JumpUp.app/Contents/Frameworks/*.dylib` | Non-system Homebrew `.dylib` dependencies copied and rewritten via `BundleUtilities` `fixup_bundle()` |
+
+After `fixup_bundle()`, `cmake/packaging.cmake` signs `JumpUp.app` via `codesign --force --deep --sign "${JUMPUP_CODESIGN_IDENTITY:--}"` (ad-hoc `-` by default, or Developer ID when `JUMPUP_CODESIGN_IDENTITY` is set in the environment). CPack (`-G "DragNDrop;TGZ"`) produces `jumpup-<ver>-macos-<arch>.dmg` (with `/Applications` drag-install symlink) and `jumpup-<ver>-macos-<arch>.tar.gz`.
+
+### 6.3 Building & Verifying Locally on macOS
+
+```bash
+cmake --preset macos-clang-engine
+cmake --build --preset macos-clang-engine
+ctest --test-dir build/macos-clang-engine --output-on-failure
+cpack --config build/macos-clang-engine/CPackConfig.cmake -G "DragNDrop;TGZ" -B dist-mac
+```
+
+Or run the end-to-end macOS verification script:
+
+```bash
+bash tests/macos/verify_macos.sh
+```
