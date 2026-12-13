@@ -22,7 +22,7 @@ target_link_libraries(jumpup_ui
 
 if(WIN32)
     target_compile_definitions(jumpup_ui PRIVATE _WIN32_WINNT=0x0601)
-    target_link_libraries(jumpup_ui PRIVATE ws2_32)
+    target_link_libraries(jumpup_ui PRIVATE ws2_32 ole32 shell32 uuid)
 endif()
 
 target_compile_features(jumpup_ui PUBLIC cxx_std_20)

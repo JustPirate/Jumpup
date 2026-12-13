@@ -121,7 +121,7 @@ void NotificationDispatcher::evict_if_needed_locked(
     }
 }
 
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(_WIN32) && !defined(__APPLE__)
 namespace {
 
 class NoopNotificationSink final : public INotificationSink {

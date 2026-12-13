@@ -459,7 +459,11 @@ public:
         }
         if (!::SCDynamicStoreSetDispatchQueue(store, q)) {
             ::CFRelease(store);
+#if defined(__has_feature)
 #if !__has_feature(objc_arc)
+            ::dispatch_release(q);
+#endif
+#else
             ::dispatch_release(q);
 #endif
             return common::Result<void>::err(
@@ -495,7 +499,11 @@ public:
         if (q != nullptr) {
             // Drain any in-flight block on the serial queue before releasing.
             ::dispatch_sync_f(q, nullptr, &noop_dispatch);
+#if defined(__has_feature)
 #if !__has_feature(objc_arc)
+            ::dispatch_release(q);
+#endif
+#else
             ::dispatch_release(q);
 #endif
         }

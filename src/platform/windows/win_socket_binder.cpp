@@ -59,8 +59,7 @@ public:
                 }
             }
 
-            if (effective_family == AddressFamily::IPv4 ||
-                effective_family == AddressFamily::Any) {
+            if (effective_family == AddressFamily::IPv4) {
                 // Windows IP_UNICAST_IF requires network byte order (htonl).
                 const DWORD v4_idx = ::htonl(static_cast<DWORD>(if_index));
                 if (::setsockopt(s, IPPROTO_IP, IP_UNICAST_IF,
@@ -71,8 +70,7 @@ public:
                         win::win32_error_to_errno(static_cast<DWORD>(werr)),
                         "setsockopt(IP_UNICAST_IF) failed");
                 }
-            }
-            if (effective_family == AddressFamily::IPv6) {
+            } else if (effective_family == AddressFamily::IPv6) {
                 // Windows IPV6_UNICAST_IF requires host byte order.
                 const DWORD v6_idx = static_cast<DWORD>(if_index);
                 if (::setsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_IF,
@@ -82,6 +80,48 @@ public:
                     return common::Result<void>::err(
                         win::win32_error_to_errno(static_cast<DWORD>(werr)),
                         "setsockopt(IPV6_UNICAST_IF) failed");
+                }
+            } else {
+                bool v4_ok = false;
+                bool v6_ok = false;
+                int last_werr = 0;
+
+                const DWORD v4_idx = ::htonl(static_cast<DWORD>(if_index));
+                if (::setsockopt(s, IPPROTO_IP, IP_UNICAST_IF,
+                                 reinterpret_cast<const char*>(&v4_idx),
+                                 sizeof(v4_idx)) == 0) {
+                    v4_ok = true;
+                } else {
+                    const int werr = ::WSAGetLastError();
+                    if (werr != WSAEAFNOSUPPORT && werr != WSAEINVAL &&
+                        werr != WSAENOPROTOOPT) {
+                        return common::Result<void>::err(
+                            win::win32_error_to_errno(static_cast<DWORD>(werr)),
+                            "setsockopt(IP_UNICAST_IF) failed");
+                    }
+                    last_werr = werr;
+                }
+
+                const DWORD v6_idx = static_cast<DWORD>(if_index);
+                if (::setsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_IF,
+                                 reinterpret_cast<const char*>(&v6_idx),
+                                 sizeof(v6_idx)) == 0) {
+                    v6_ok = true;
+                } else {
+                    const int werr = ::WSAGetLastError();
+                    if (werr != WSAEAFNOSUPPORT && werr != WSAEINVAL &&
+                        werr != WSAENOPROTOOPT) {
+                        return common::Result<void>::err(
+                            win::win32_error_to_errno(static_cast<DWORD>(werr)),
+                            "setsockopt(IPV6_UNICAST_IF) failed");
+                    }
+                    last_werr = werr;
+                }
+
+                if (!v4_ok && !v6_ok) {
+                    return common::Result<void>::err(
+                        win::win32_error_to_errno(static_cast<DWORD>(last_werr)),
+                        "setsockopt(IP_UNICAST_IF/IPV6_UNICAST_IF) failed");
                 }
             }
         }

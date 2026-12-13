@@ -31,10 +31,22 @@ bool contains_ci(std::string_view haystack, std::string_view needle) noexcept {
 }
 
 FriendlyError make_permission_denied() {
+#if defined(_WIN32)
+    return FriendlyError{
+        "permission_denied",
+        "Administrator (UAC) permissions are required for Windows Filtering Platform (WFP) anti-leak and route management.",
+        "Run JumpUp as Administrator, or continue in standard user mode with per-socket interface binding."};
+#elif defined(__APPLE__)
+    return FriendlyError{
+        "permission_denied",
+        "Administrator (root / sudo) permissions are required for macOS PF anti-leak and route-to rules.",
+        "Launch JumpUp with sudo (or configure PF permissions), or continue in standard user mode with per-socket interface binding."};
+#else
     return FriendlyError{
         "permission_denied",
         "Elevated network-routing helper permissions are required to apply multi-WAN rules.",
         "Approve the Polkit authorization prompt or verify jumpup-nethelper.service / jumpup-nethelper.socket (or CAP_NET_ADMIN)."};
+#endif
 }
 
 FriendlyError make_disk_full() {
@@ -59,17 +71,41 @@ FriendlyError make_path_not_found() {
 }
 
 FriendlyError make_nethelper_unavailable() {
+#if defined(_WIN32)
+    return FriendlyError{
+        "nethelper_unavailable",
+        "The elevated Windows networking controller is currently unavailable.",
+        "Run JumpUp as Administrator for WFP anti-leak enforcement or fall back to standard user mode."};
+#elif defined(__APPLE__)
+    return FriendlyError{
+        "nethelper_unavailable",
+        "The elevated macOS PF networking controller is currently unavailable.",
+        "Run JumpUp with sudo for PF anti-leak enforcement or fall back to standard user mode."};
+#else
     return FriendlyError{
         "nethelper_unavailable",
         "The privileged network-routing helper is currently unreachable.",
         "Check 'systemctl status jumpup-nethelper.socket' or fall back to standard user mode."};
+#endif
 }
 
 FriendlyError make_mptcp_unsupported() {
+#if defined(_WIN32)
+    return FriendlyError{
+        "mptcp_unsupported",
+        "MPTCP (IPPROTO_MPTCP) is not supported on Windows.",
+        "Standard Multi-WAN torrenting continues to work normally via per-interface socket binding."};
+#elif defined(__APPLE__)
+    return FriendlyError{
+        "mptcp_unsupported",
+        "MPTCP (IPPROTO_MPTCP) is not supported on macOS.",
+        "Standard Multi-WAN torrenting continues to work normally via per-interface socket binding."};
+#else
     return FriendlyError{
         "mptcp_unsupported",
         "Linux MPTCP kernel support (>= 5.6) is unavailable on this system.",
         "Standard Multi-WAN torrenting continues to work normally without MPTCP."};
+#endif
 }
 
 bool is_token_char(char ch) noexcept {

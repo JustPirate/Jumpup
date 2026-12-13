@@ -40,6 +40,18 @@ if(JUMPUP_HAS_ENGINE)
         target_compile_definitions(jumpup_engine PUBLIC JUMPUP_HAS_LINUX_STEER=1)
     endif()
 
+    if(WIN32)
+        target_compile_definitions(jumpup_engine PRIVATE
+            _WIN32_WINNT=0x0601
+            WIN32_LEAN_AND_MEAN
+            NOMINMAX
+        )
+        target_link_libraries(jumpup_engine PRIVATE
+            ws2_32
+            iphlpapi
+        )
+    endif()
+
     target_compile_features(jumpup_engine PUBLIC cxx_std_20)
     set_target_properties(jumpup_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

@@ -1545,7 +1545,7 @@ bool is_config_path_writable(const std::filesystem::path& path) {
 common::Result<void> validate_interface_policy(
     std::string_view ifname,
     const InterfacePolicyConfig& policy) {
-    const auto id_valid = platform::validate_native_id(ifname);
+    const auto id_valid = platform::validate_interface_policy_key(ifname);
     if (!id_valid) {
         return id_valid;
     }

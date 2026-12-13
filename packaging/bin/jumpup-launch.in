@@ -5,6 +5,10 @@ NO_BROWSER=0
 if [ "${JUMPUP_LAUNCH_NO_BROWSER:-0}" = "1" ]; then
     NO_BROWSER=1
 fi
+LAUNCH_APP=1
+if [ "${JUMPUP_LAUNCH_APP:-1}" = "0" ]; then
+    LAUNCH_APP=0
+fi
 
 print_usage() {
     cat <<'EOF'
@@ -12,6 +16,7 @@ Usage: jumpup-launch [OPTIONS] [MAGNET_URI | TORRENT_FILE | FILE_URI ...]
 
 Options:
   --no-browser       Do not open the Web UI in a browser (or set JUMPUP_LAUNCH_NO_BROWSER=1)
+  --no-app           Open in a standard browser tab instead of standalone app window (or set JUMPUP_LAUNCH_APP=0)
   --config <path>    Use a specific JumpUp TOML configuration file
   -h, --help         Show this help message and exit
 EOF
@@ -121,6 +126,10 @@ while [ "$_rem" -gt 0 ]; do
                 ;;
             --no-browser)
                 NO_BROWSER=1
+                continue
+                ;;
+            --no-app)
+                LAUNCH_APP=0
                 continue
                 ;;
             --config)
@@ -282,8 +291,12 @@ $PARSED_UI
 EOF
 fi
 
+RAW_UI_BIND=$UI_HOST
 case "$UI_HOST" in
     0.0.0.0|"")
+        UI_HOST="127.0.0.1"
+        ;;
+    [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|?*.[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])
         UI_HOST="127.0.0.1"
         ;;
     ::|"[::]")
@@ -297,6 +310,11 @@ case "$UI_HOST" in
 esac
 
 UI_URL="http://${UI_HOST}:${UI_PORT}"
+if [ "$UI_HOST" = "127.0.0.1" ] || [ "$RAW_UI_BIND" = "::" ]; then
+    BROWSER_URL="http://jumpup.localhost:${UI_PORT}"
+else
+    BROWSER_URL="${UI_URL}"
+fi
 
 ui_ready() {
     if command -v curl >/dev/null 2>&1; then
@@ -601,8 +619,21 @@ for _item in "$@"; do
 done
 
 if [ "$NO_BROWSER" -eq 0 ]; then
-    if command -v xdg-open >/dev/null 2>&1; then
-        exec xdg-open "$UI_URL"
+    if [ "$LAUNCH_APP" -eq 1 ] && \
+       { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+        APP_BIN=""
+        for _cand in brave-browser brave chromium chromium-browser google-chrome google-chrome-stable; do
+            if _found=$(command -v "$_cand" 2>/dev/null) && [ -n "$_found" ] && [ -x "$_found" ]; then
+                APP_BIN=$_found
+                break
+            fi
+        done
+        if [ -n "$APP_BIN" ]; then
+            exec "$APP_BIN" --app="$BROWSER_URL"
+        fi
     fi
-    printf '%s\n' "$UI_URL"
+    if command -v xdg-open >/dev/null 2>&1; then
+        exec xdg-open "$BROWSER_URL"
+    fi
+    printf '%s\n' "$BROWSER_URL"
 fi

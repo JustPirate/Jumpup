@@ -19,9 +19,16 @@ namespace {
 // Requires Administrator + elevated UAC token (returns EACCES otherwise).
 class WinRouteController final : public IRouteController {
 public:
+    ~WinRouteController() override { (void)teardown(); }
+
     common::Result<WanRouteStatus> apply_wan_route(
         const WanRouteSpec& spec,
         std::vector<std::string>* warnings) override {
+        if (!win::is_process_elevated()) {
+            return common::Result<WanRouteStatus>::err(
+                EACCES,
+                "Windows route modification requires Administrator/UAC elevation");
+        }
         const auto luid_res = win::guid_string_to_luid(spec.native_id);
         if (!luid_res) {
             return common::Result<WanRouteStatus>::err(luid_res.error());
@@ -40,9 +47,33 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        std::vector<MIB_IPFORWARD_ROW2> added_rows;
+        std::vector<MIB_IPFORWARD_ROW2> created_rows;
+        std::vector<MIB_IPFORWARD_ROW2> updated_rows;
         std::size_t v4_routes = 0;
         std::size_t v6_routes = 0;
+
+        auto same_row_key = [](const MIB_IPFORWARD_ROW2& a,
+                               const MIB_IPFORWARD_ROW2& b) noexcept {
+            if (a.InterfaceLuid.Value != b.InterfaceLuid.Value ||
+                a.DestinationPrefix.Prefix.si_family !=
+                    b.DestinationPrefix.Prefix.si_family ||
+                a.DestinationPrefix.PrefixLength !=
+                    b.DestinationPrefix.PrefixLength ||
+                a.NextHop.si_family != b.NextHop.si_family) {
+                return false;
+            }
+            if (a.NextHop.si_family == AF_INET) {
+                return std::memcmp(&a.NextHop.Ipv4.sin_addr,
+                                   &b.NextHop.Ipv4.sin_addr,
+                                   sizeof(IN_ADDR)) == 0;
+            }
+            if (a.NextHop.si_family == AF_INET6) {
+                return std::memcmp(&a.NextHop.Ipv6.sin6_addr,
+                                   &b.NextHop.Ipv6.sin6_addr,
+                                   sizeof(IN6_ADDR)) == 0;
+            }
+            return false;
+        };
 
         const auto add_default_route =
             [&](ADDRESS_FAMILY af,
@@ -71,6 +102,7 @@ public:
             row.Protocol = MIB_IPPROTO_NETMGMT;
 
             NETIO_STATUS st = ::CreateIpForwardEntry2(&row);
+            bool created_by_us = (st == NO_ERROR);
             if (st == ERROR_OBJECT_ALREADY_EXISTS) {
                 st = ::SetIpForwardEntry2(&row);
             }
@@ -81,14 +113,18 @@ public:
                         ? "Windows route modification requires Administrator/UAC elevation"
                         : "CreateIpForwardEntry2 failed");
             }
-            added_rows.push_back(row);
+            if (created_by_us) {
+                created_rows.push_back(row);
+            } else {
+                updated_rows.push_back(row);
+            }
             return common::Result<void>::ok();
         };
 
         if (spec.gateway_v4.has_value()) {
             const auto r = add_default_route(AF_INET, *spec.gateway_v4);
             if (!r) {
-                for (const auto& row : added_rows) {
+                for (const auto& row : created_rows) {
                     MIB_IPFORWARD_ROW2 copy = row;
                     (void)::DeleteIpForwardEntry2(&copy);
                 }
@@ -99,13 +135,47 @@ public:
         if (spec.gateway_v6.has_value()) {
             const auto r = add_default_route(AF_INET6, *spec.gateway_v6);
             if (!r) {
-                for (const auto& row : added_rows) {
+                for (const auto& row : created_rows) {
                     MIB_IPFORWARD_ROW2 copy = row;
                     (void)::DeleteIpForwardEntry2(&copy);
                 }
                 return common::Result<WanRouteStatus>::err(r.error());
             }
             v6_routes = 1u;
+        }
+
+        // Scrub any stale previously managed rows for this interface that are
+        // no longer in the active set (e.g., gateway changed).
+        for (auto it = managed_rows_.begin(); it != managed_rows_.end();) {
+            if (it->InterfaceLuid.Value == luid.Value) {
+                const bool still_kept =
+                    std::any_of(created_rows.begin(), created_rows.end(),
+                                [&](const MIB_IPFORWARD_ROW2& r) {
+                                    return same_row_key(*it, r);
+                                }) ||
+                    std::any_of(updated_rows.begin(), updated_rows.end(),
+                                [&](const MIB_IPFORWARD_ROW2& r) {
+                                    return same_row_key(*it, r);
+                                });
+                if (!still_kept) {
+                    MIB_IPFORWARD_ROW2 copy = *it;
+                    (void)::DeleteIpForwardEntry2(&copy);
+                    it = managed_rows_.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+
+        for (const auto& row : created_rows) {
+            const bool already_tracked =
+                std::any_of(managed_rows_.begin(), managed_rows_.end(),
+                            [&](const MIB_IPFORWARD_ROW2& r) {
+                                return same_row_key(r, row);
+                            });
+            if (!already_tracked) {
+                managed_rows_.push_back(row);
+            }
         }
 
         if (spec.metric.has_value()) {
@@ -115,6 +185,19 @@ public:
                 if_row.Family = af;
                 if_row.InterfaceLuid = luid;
                 if (::GetIpInterfaceEntry(&if_row) == NO_ERROR) {
+                    const bool already_saved = std::any_of(
+                        saved_if_metrics_.begin(), saved_if_metrics_.end(),
+                        [&](const SavedIfMetric& m) {
+                            return m.luid.Value == luid.Value && m.family == af;
+                        });
+                    if (!already_saved) {
+                        saved_if_metrics_.push_back(SavedIfMetric{
+                            luid,
+                            af,
+                            if_row.UseAutomaticMetric,
+                            if_row.Metric,
+                        });
+                    }
                     if_row.UseAutomaticMetric = FALSE;
                     if_row.Metric = *spec.metric;
                     if_row.SitePrefixLength = 0;
@@ -131,10 +214,6 @@ public:
             if (spec.gateway_v6.has_value()) {
                 set_if_metric(AF_INET6);
             }
-        }
-
-        for (const auto& row : added_rows) {
-            managed_rows_.push_back(row);
         }
 
         MIB_IF_ROW2 if2{};
@@ -170,6 +249,28 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
+        const bool any_matching = std::any_of(
+            managed_rows_.begin(), managed_rows_.end(),
+            [&](const MIB_IPFORWARD_ROW2& r) {
+                return have_luid ? (r.InterfaceLuid.Value == target_luid.Value)
+                                 : (r.InterfaceIndex == ifindex);
+            }) ||
+            (have_luid &&
+             std::any_of(saved_if_metrics_.begin(), saved_if_metrics_.end(),
+                         [&](const SavedIfMetric& m) {
+                             return m.luid.Value == target_luid.Value;
+                         }));
+
+        if (!any_matching) {
+            return common::Result<void>::ok();
+        }
+        if (!win::is_process_elevated()) {
+            return common::Result<void>::err(
+                EACCES,
+                "Windows route removal requires Administrator/UAC elevation");
+        }
+
+        common::Result<void> first_err = common::Result<void>::ok();
         for (auto it = managed_rows_.begin(); it != managed_rows_.end();) {
             const bool match =
                 have_luid ? (it->InterfaceLuid.Value == target_luid.Value)
@@ -178,35 +279,73 @@ public:
                 MIB_IPFORWARD_ROW2 copy = *it;
                 const NETIO_STATUS st = ::DeleteIpForwardEntry2(&copy);
                 if (st != NO_ERROR && st != ERROR_NOT_FOUND) {
-                    return common::Result<void>::err(
-                        win::win32_error_to_errno(st),
-                        (st == ERROR_ACCESS_DENIED)
-                            ? "Windows route removal requires Administrator/UAC elevation"
-                            : "DeleteIpForwardEntry2 failed");
+                    if (first_err) {
+                        first_err = common::Result<void>::err(
+                            win::win32_error_to_errno(st),
+                            (st == ERROR_ACCESS_DENIED)
+                                ? "Windows route removal requires Administrator/UAC elevation"
+                                : "DeleteIpForwardEntry2 failed");
+                    }
+                    ++it;
+                    continue;
                 }
                 it = managed_rows_.erase(it);
             } else {
                 ++it;
             }
         }
-        return common::Result<void>::ok();
+
+        if (have_luid) {
+            for (auto mit = saved_if_metrics_.begin();
+                 mit != saved_if_metrics_.end();) {
+                if (mit->luid.Value == target_luid.Value) {
+                    restore_if_metric(*mit);
+                    mit = saved_if_metrics_.erase(mit);
+                } else {
+                    ++mit;
+                }
+            }
+        }
+
+        return first_err;
     }
 
     common::Result<void> teardown() override {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (managed_rows_.empty() && saved_if_metrics_.empty()) {
+            return common::Result<void>::ok();
+        }
+        if (!win::is_process_elevated()) {
+            return common::Result<void>::err(
+                EACCES,
+                "Windows route teardown requires Administrator/UAC elevation");
+        }
+
+        common::Result<void> first_err = common::Result<void>::ok();
         for (auto it = managed_rows_.begin(); it != managed_rows_.end();) {
             MIB_IPFORWARD_ROW2 copy = *it;
             const NETIO_STATUS st = ::DeleteIpForwardEntry2(&copy);
             if (st != NO_ERROR && st != ERROR_NOT_FOUND) {
-                return common::Result<void>::err(
-                    win::win32_error_to_errno(st),
-                    (st == ERROR_ACCESS_DENIED)
-                        ? "Windows route teardown requires Administrator/UAC elevation"
-                        : "DeleteIpForwardEntry2 failed");
+                if (first_err) {
+                    first_err = common::Result<void>::err(
+                        win::win32_error_to_errno(st),
+                        (st == ERROR_ACCESS_DENIED)
+                            ? "Windows route teardown requires Administrator/UAC elevation"
+                            : "DeleteIpForwardEntry2 failed");
+                }
+                ++it;
+                continue;
             }
             it = managed_rows_.erase(it);
         }
-        return common::Result<void>::ok();
+
+        for (auto mit = saved_if_metrics_.begin();
+             mit != saved_if_metrics_.end();) {
+            restore_if_metric(*mit);
+            mit = saved_if_metrics_.erase(mit);
+        }
+
+        return first_err;
     }
 
     common::Result<std::vector<WanRouteStatus>> status() override {
@@ -225,9 +364,38 @@ public:
             }
         } guard{table};
 
+        auto row_present_in_table = [&](const MIB_IPFORWARD_ROW2& row) {
+            for (ULONG i = 0; i < table->NumEntries; ++i) {
+                const MIB_IPFORWARD_ROW2& t = table->Table[i];
+                if (t.InterfaceLuid.Value == row.InterfaceLuid.Value &&
+                    t.DestinationPrefix.Prefix.si_family ==
+                        row.DestinationPrefix.Prefix.si_family &&
+                    t.DestinationPrefix.PrefixLength ==
+                        row.DestinationPrefix.PrefixLength &&
+                    t.NextHop.si_family == row.NextHop.si_family) {
+                    if (t.NextHop.si_family == AF_INET &&
+                        std::memcmp(&t.NextHop.Ipv4.sin_addr,
+                                    &row.NextHop.Ipv4.sin_addr,
+                                    sizeof(IN_ADDR)) == 0) {
+                        return true;
+                    }
+                    if (t.NextHop.si_family == AF_INET6 &&
+                        std::memcmp(&t.NextHop.Ipv6.sin6_addr,
+                                    &row.NextHop.Ipv6.sin6_addr,
+                                    sizeof(IN6_ADDR)) == 0) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
         std::lock_guard<std::mutex> lock(mutex_);
         std::vector<WanRouteStatus> out;
         for (const auto& row : managed_rows_) {
+            if (!row_present_in_table(row)) {
+                continue;
+            }
             const auto guid_res =
                 win::luid_to_upper_guid_string(row.InterfaceLuid);
             if (!guid_res) {
@@ -256,8 +424,29 @@ public:
     }
 
 private:
+    struct SavedIfMetric {
+        NET_LUID luid{};
+        ADDRESS_FAMILY family = AF_UNSPEC;
+        BOOLEAN use_automatic_metric = TRUE;
+        ULONG metric = 0;
+    };
+
+    static void restore_if_metric(const SavedIfMetric& saved) noexcept {
+        MIB_IPINTERFACE_ROW if_row{};
+        ::InitializeIpInterfaceEntry(&if_row);
+        if_row.Family = saved.family;
+        if_row.InterfaceLuid = saved.luid;
+        if (::GetIpInterfaceEntry(&if_row) == NO_ERROR) {
+            if_row.UseAutomaticMetric = saved.use_automatic_metric;
+            if_row.Metric = saved.metric;
+            if_row.SitePrefixLength = 0;
+            (void)::SetIpInterfaceEntry(&if_row);
+        }
+    }
+
     std::mutex mutex_{};
     std::vector<MIB_IPFORWARD_ROW2> managed_rows_{};
+    std::vector<SavedIfMetric> saved_if_metrics_{};
 };
 
 }  // namespace

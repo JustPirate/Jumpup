@@ -234,6 +234,17 @@ struct PlatformCapabilities {
     std::string_view native_id,
     PlatformOs os = PlatformOs::Unknown) noexcept;
 
+// Validates a config [interfaces.<key>] policy key:
+// Accepts any valid native_id (1..15-char POSIX ifname or Windows {GUID}) OR
+// a sanitized OS adapter display name (e.g. "Ethernet 2",
+// "Local Area Connection* 10", "USB 10/100/1000 LAN",
+// "vEthernet (Default Switch)").
+[[nodiscard]] common::Result<void> validate_interface_policy_key(
+    std::string_view key);
+
+[[nodiscard]] bool is_valid_interface_policy_key(
+    std::string_view key) noexcept;
+
 // Usable WAN address validation / normalization (portable across Linux/macOS/Windows).
 // - IPv4: valid IPv4 literal via inet_pton, rejects 0.0.0.0 and empty/NUL.
 // - IPv6: strips optional %zone suffix, valid IPv6 via inet_pton, rejects ::,

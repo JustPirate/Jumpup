@@ -5,15 +5,15 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
+#include <charconv>
+#include <cstdlib>
+#include <crt_externs.h>
 #include <fcntl.h>
 #include <net/if.h>
-#include <poll.h>
 #include <spawn.h>
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
-
-extern char** environ;
 
 namespace jumpup::platform::detail::mac {
 
@@ -41,6 +41,26 @@ std::string parse_pf_token(std::string_view output) {
         ++end;
     }
     return std::string(rest.substr(0, end));
+}
+
+std::optional<uint32_t> parse_positive_uid_env(const char* name) noexcept {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr || raw[0] == '\0') {
+        return std::nullopt;
+    }
+    const std::string_view sv(raw);
+    for (const char ch : sv) {
+        if (ch < '0' || ch > '9') {
+            return std::nullopt;
+        }
+    }
+    uint32_t val = 0;
+    const auto [ptr, ec] =
+        std::from_chars(sv.data(), sv.data() + sv.size(), val, 10);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size() || val == 0u) {
+        return std::nullopt;
+    }
+    return val;
 }
 
 }  // namespace
@@ -109,8 +129,9 @@ common::Result<PfExecResult> run_pfctl(const std::vector<std::string>& args,
     argv_ptrs.push_back(nullptr);
 
     pid_t pid = -1;
+    char** envp = *::_NSGetEnviron();
     const int spawn_rc = ::posix_spawn(&pid, kPfctlPath, &actions, nullptr,
-                                       argv_ptrs.data(), environ);
+                                       argv_ptrs.data(), envp);
     ::posix_spawn_file_actions_destroy(&actions);
 
     ::close(in_pipe[0]);
@@ -199,36 +220,72 @@ common::Result<void> MacPfAnchorManager::ensure_pf_enabled_locked() {
     return common::Result<void>::ok();
 }
 
-std::string MacPfAnchorManager::render_rules_locked() const {
+std::optional<uint32_t> MacPfAnchorManager::resolve_effective_uid_locked()
+    const noexcept {
+    if (policy_.uid.has_value() && *policy_.uid > 0u) {
+        return *policy_.uid;
+    }
+    if (const auto env_uid = parse_positive_uid_env("JUMPUP_PF_UID")) {
+        return env_uid;
+    }
+    if (const auto sudo_uid = parse_positive_uid_env("SUDO_UID")) {
+        return sudo_uid;
+    }
+    const uid_t real_uid = ::getuid();
+    if (real_uid > 0) {
+        return static_cast<uint32_t>(real_uid);
+    }
+    for (const auto& rt : routes_) {
+        if (rt.uid.has_value() && *rt.uid > 0u) {
+            return *rt.uid;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string MacPfAnchorManager::render_rules_locked(uint32_t uid) const {
     std::ostringstream oss;
     oss << "# JumpUp macOS PF anti-leak & route-to anchor\n";
     oss << "pass out quick on lo0 all\n";
 
-    std::string uid_clause;
-    if (policy_.uid.has_value()) {
-        uid_clause = " user " + std::to_string(*policy_.uid);
-    }
+    const std::string uid_clause = " user " + std::to_string(uid);
 
     for (const auto& rt : routes_) {
-        if (rt.gateway_v4.has_value()) {
-            oss << "pass out quick inet" << uid_clause << " route-to ("
-                << rt.native_id << " " << *rt.gateway_v4 << ") all\n";
+        const bool is_denied =
+            std::find(policy_.denied_native_ids.begin(),
+                      policy_.denied_native_ids.end(),
+                      rt.native_id) != policy_.denied_native_ids.end();
+        if (is_denied) {
+            continue;
         }
-        if (rt.gateway_v6.has_value()) {
-            oss << "pass out quick inet6" << uid_clause << " route-to ("
-                << rt.native_id << " " << *rt.gateway_v6 << ") all\n";
+        if (rt.gateway_v4.has_value() && rt.ipv4_cidr.has_value()) {
+            std::string src_v4;
+            if (is_usable_wan_ipv4(rt.ipv4_cidr->address, &src_v4)) {
+                oss << "pass out quick route-to (" << rt.native_id << " "
+                    << *rt.gateway_v4 << ") inet from " << src_v4 << " to any"
+                    << uid_clause << "\n";
+            }
+        }
+        if (rt.gateway_v6.has_value() && rt.ipv6_cidr.has_value()) {
+            std::string src_v6;
+            if (is_usable_wan_ipv6(rt.ipv6_cidr->address, &src_v6)) {
+                oss << "pass out quick route-to (" << rt.native_id << " "
+                    << *rt.gateway_v6 << ") inet6 from " << src_v6
+                    << " to any" << uid_clause << "\n";
+            }
         }
     }
 
     for (const auto& allowed : policy_.allowed_wans) {
-        oss << "pass out quick on " << allowed.native_id << uid_clause
-            << " all\n";
+        oss << "pass out quick on " << allowed.native_id << " all"
+            << uid_clause << "\n";
     }
     for (const auto& denied : policy_.denied_native_ids) {
-        oss << "block drop out quick on " << denied << uid_clause << " all\n";
+        oss << "block drop out quick on " << denied << " all" << uid_clause
+            << "\n";
     }
     if (policy_.strict_unmarked) {
-        oss << "block drop out quick" << uid_clause << " all\n";
+        oss << "block drop out quick all" << uid_clause << "\n";
     }
     return oss.str();
 }
@@ -239,10 +296,16 @@ common::Result<void> MacPfAnchorManager::commit_rules_locked() {
             EPERM,
             "macOS pf anti-leak/routing requires root privileges (geteuid() != 0)");
     }
+    const auto uid = resolve_effective_uid_locked();
+    if (!uid.has_value() || *uid == 0u) {
+        return common::Result<void>::err(
+            EINVAL,
+            "macOS pf rules require a non-zero UID (set policy.uid, JUMPUP_PF_UID, or SUDO_UID); refusing unscoped host-wide rules");
+    }
     if (const auto en = ensure_pf_enabled_locked(); !en) {
         return en;
     }
-    const std::string rules = render_rules_locked();
+    const std::string rules = render_rules_locked(*uid);
     const auto res = run_pfctl({"-a", kPfAnchorName, "-f", "-"}, rules);
     if (!res) {
         return common::Result<void>::err(res.error());
@@ -274,12 +337,14 @@ common::Result<WanRouteStatus> MacPfAnchorManager::apply_route(
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    auto prev_routes = routes_;
     std::erase_if(routes_, [&](const WanRouteSpec& r) {
         return r.native_id == spec.native_id;
     });
     routes_.push_back(spec);
 
     if (const auto res = commit_rules_locked(); !res) {
+        routes_ = std::move(prev_routes);
         return common::Result<WanRouteStatus>::err(res.error());
     }
 
@@ -356,8 +421,10 @@ common::Result<AntileakStatus> MacPfAnchorManager::sync_antileak(
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    auto prev_policy = policy_;
     policy_ = policy;
     if (const auto res = commit_rules_locked(); !res) {
+        policy_ = std::move(prev_policy);
         return common::Result<AntileakStatus>::err(res.error());
     }
     antileak_active_ = true;
@@ -383,6 +450,11 @@ common::Result<void> MacPfAnchorManager::disable_interface(
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    auto prev_policy = policy_;
+    auto prev_routes = routes_;
+    std::erase_if(routes_, [&](const WanRouteSpec& r) {
+        return r.native_id == iface_native_id;
+    });
     std::erase_if(policy_.allowed_wans, [&](const AllowedWanBinding& b) {
         return b.native_id == iface_native_id;
     });
@@ -391,7 +463,12 @@ common::Result<void> MacPfAnchorManager::disable_interface(
                   iface_native_id) == policy_.denied_native_ids.end()) {
         policy_.denied_native_ids.emplace_back(iface_native_id);
     }
-    return commit_rules_locked();
+    const auto res = commit_rules_locked();
+    if (!res) {
+        policy_ = std::move(prev_policy);
+        routes_ = std::move(prev_routes);
+    }
+    return res;
 }
 
 common::Result<AntileakStatus> MacPfAnchorManager::antileak_status() {

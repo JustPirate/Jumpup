@@ -1,3 +1,12 @@
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+
 #include "jumpup/bw_meter/bw_meter.hpp"
 #include "jumpup/common/crypto.hpp"
 #include "jumpup/common/types.hpp"
@@ -31,6 +40,7 @@
 #include "jumpup/steer/steer_policy_bridge.hpp"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -55,16 +65,11 @@
 #include <vector>
 
 #if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <io.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <arpa/inet.h>
 #include <csignal>
@@ -76,6 +81,12 @@
 #include <unistd.h>
 #endif
 
+#if defined(__APPLE__)
+namespace jumpup::platform::detail {
+bool pump_macos_tray_events(int timeout_ms) noexcept;
+}
+#endif
+
 namespace jumpup::app {
 
 struct CliOptions {
@@ -85,6 +96,7 @@ struct CliOptions {
     bool non_interactive = false;
     std::optional<std::filesystem::path> nethelper_socket_path{};
     bool no_pkexec = false;
+    std::optional<uint32_t> pf_uid{};
 };
 
 struct CliParseResult {
@@ -111,6 +123,9 @@ struct DaemonRuntimeOptions {
     std::optional<std::filesystem::path> nethelper_socket_path{};
     bool allow_pkexec_fallback = true;
     std::optional<std::string> xdg_runtime_dir_override{};
+    std::optional<std::string> win_appdata_override{};
+    std::optional<std::string> win_local_appdata_override{};
+    std::optional<uint32_t> pf_uid{};
 };
 
 inline constexpr uint64_t kDiskCriticalFreeBytes = 64ULL * 1024ULL * 1024ULL;
@@ -353,6 +368,17 @@ inline void open_url_in_browser(const std::string& url) noexcept {
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
+#elif defined(_WIN32)
+    const int needed = ::MultiByteToWideChar(
+        CP_UTF8, 0, url.data(), static_cast<int>(url.size()), nullptr, 0);
+    if (needed <= 0) {
+        return;
+    }
+    std::wstring wurl(static_cast<std::size_t>(needed), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, url.data(), static_cast<int>(url.size()),
+                          wurl.data(), needed);
+    (void)::ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr,
+                          SW_SHOWNORMAL);
 #else
     (void)url;
 #endif
@@ -393,9 +419,171 @@ std::string format_help_text(std::string_view prog) {
         << "  --non-interactive        Disable interactive first-run onboarding prompt\n"
         << "  --nethelper-sock <path>  Connect to jumpup-nethelper UNIX socket at <path>\n"
         << "  --no-pkexec              Disable interactive Polkit/pkexec helper fallback\n"
+#if defined(__APPLE__)
+        << "  --pf-uid <uid>           Non-root user ID for elevated macOS pf rules\n"
+#endif
         << "  -v, --version            Print version and exit\n"
         << "  -h, --help               Print this help message and exit\n";
     return oss.str();
+}
+
+[[nodiscard]] inline common::Result<uint32_t> parse_strict_uid(
+    std::string_view s) {
+    if (s.empty()) {
+        return common::Result<uint32_t>::err(EINVAL, "uid must not be empty");
+    }
+    for (const char ch : s) {
+        if (ch < '0' || ch > '9') {
+            return common::Result<uint32_t>::err(
+                EINVAL, "invalid uid '" + std::string(s) + "'");
+        }
+    }
+    if (s.size() > 1u && s.front() == '0') {
+        return common::Result<uint32_t>::err(
+            EINVAL, "invalid uid '" + std::string(s) + "'");
+    }
+    uint32_t value = 0;
+    const char* begin = s.data();
+    const char* end = s.data() + s.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value, 10);
+    if (ec != std::errc{} || ptr != end || value == 0u) {
+        return common::Result<uint32_t>::err(
+            EINVAL,
+            "uid must be a non-zero unsigned integer: '" + std::string(s) +
+                "'");
+    }
+    return common::Result<uint32_t>::ok(value);
+}
+
+[[nodiscard]] inline std::optional<uint32_t> resolve_pf_uid(
+    std::optional<uint32_t> explicit_uid,
+    std::optional<std::string_view> jumpup_pf_uid_env,
+    std::optional<std::string_view> sudo_uid_env,
+    uint32_t process_uid) {
+    if (explicit_uid.has_value() && *explicit_uid > 0u) {
+        return *explicit_uid;
+    }
+    if (jumpup_pf_uid_env.has_value()) {
+        if (const auto parsed = parse_strict_uid(*jumpup_pf_uid_env);
+            parsed.has_value()) {
+            return parsed.value();
+        }
+    }
+    if (sudo_uid_env.has_value()) {
+        if (const auto parsed = parse_strict_uid(*sudo_uid_env);
+            parsed.has_value()) {
+            return parsed.value();
+        }
+    }
+    if (process_uid > 0u) {
+        return process_uid;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] inline bool should_enable_platform_route_antileak(
+    bool requested,
+    platform::PlatformOs os,
+    bool has_elevation,
+    bool has_nethelper_client) noexcept {
+    if (!requested) {
+        return false;
+    }
+    if (os == platform::PlatformOs::Linux) {
+        return !has_nethelper_client;
+    }
+    return has_elevation;
+}
+
+[[nodiscard]] inline std::string resolve_executable_path(
+    const std::string& hint) {
+#if defined(_WIN32)
+    if (!hint.empty()) {
+        const std::filesystem::path p(hint);
+        if (p.is_absolute()) {
+            return hint;
+        }
+    }
+    std::wstring buf(32768u, L'\0');
+    const DWORD len = ::GetModuleFileNameW(
+        nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len > 0 && len < buf.size()) {
+        const int needed = ::WideCharToMultiByte(
+            CP_UTF8, 0, buf.data(), static_cast<int>(len), nullptr, 0, nullptr,
+            nullptr);
+        if (needed > 0) {
+            std::string out(static_cast<std::size_t>(needed), '\0');
+            ::WideCharToMultiByte(
+                CP_UTF8, 0, buf.data(), static_cast<int>(len), out.data(),
+                needed, nullptr, nullptr);
+            return out;
+        }
+    }
+    return hint;
+#else
+    return hint;
+#endif
+}
+
+[[nodiscard]] inline std::vector<std::filesystem::path>
+resolve_token_dir_candidates(
+    platform::PlatformOs os,
+    const std::optional<std::filesystem::path>& config_save_path,
+    const std::optional<std::string>& xdg_runtime_dir_override,
+    const std::optional<std::string>& win_appdata_override = std::nullopt,
+    const std::optional<std::string>& win_local_appdata_override =
+        std::nullopt) {
+    std::vector<std::filesystem::path> candidates;
+    auto push_unique = [&candidates](const std::filesystem::path& p) {
+        if (p.empty()) {
+            return;
+        }
+        for (const auto& existing : candidates) {
+            if (existing == p) {
+                return;
+            }
+        }
+        candidates.push_back(p);
+    };
+
+    std::string xdg_rt;
+    if (xdg_runtime_dir_override.has_value()) {
+        xdg_rt = *xdg_runtime_dir_override;
+    } else if (const char* env_rt = std::getenv("XDG_RUNTIME_DIR");
+               env_rt != nullptr) {
+        xdg_rt = env_rt;
+    }
+    if (!xdg_rt.empty()) {
+        push_unique(std::filesystem::path(xdg_rt) / "jumpup");
+    }
+
+    if (config_save_path.has_value() &&
+        !config_save_path->parent_path().empty()) {
+        push_unique(config_save_path->parent_path());
+    } else if (os == platform::PlatformOs::Windows) {
+        std::string appdata;
+        if (win_appdata_override.has_value()) {
+            appdata = *win_appdata_override;
+        } else if (const char* env_ad = std::getenv("APPDATA");
+                   env_ad != nullptr) {
+            appdata = env_ad;
+        }
+        if (!appdata.empty()) {
+            push_unique(std::filesystem::path(appdata) / "jumpup");
+        }
+
+        std::string local_appdata;
+        if (win_local_appdata_override.has_value()) {
+            local_appdata = *win_local_appdata_override;
+        } else if (const char* env_lad = std::getenv("LOCALAPPDATA");
+                   env_lad != nullptr) {
+            local_appdata = env_lad;
+        }
+        if (!local_appdata.empty()) {
+            push_unique(std::filesystem::path(local_appdata) / "jumpup");
+        }
+    }
+    return candidates;
 }
 
 bool is_valid_bind_ip(std::string_view addr) {
@@ -560,6 +748,25 @@ common::Result<CliParseResult> parse_cli_args(int argc, const char* const* argv)
                 std::filesystem::path(val.value());
             continue;
         }
+
+#if defined(__APPLE__)
+        if (arg == "--pf-uid" || arg.rfind("--pf-uid=", 0) == 0) {
+            const bool has_inline = arg.size() > 9u && arg[8] == '=';
+            const auto val = consume_value(
+                "--pf-uid",
+                has_inline ? arg.substr(9u) : std::string_view{},
+                has_inline || arg == "--pf-uid=");
+            if (!val) {
+                return common::Result<CliParseResult>::err(val.error());
+            }
+            const auto uid_res = parse_strict_uid(val.value());
+            if (!uid_res) {
+                return common::Result<CliParseResult>::err(uid_res.error());
+            }
+            out.options.pf_uid = uid_res.value();
+            continue;
+        }
+#endif
 
         return common::Result<CliParseResult>::err(
             EINVAL, "unknown command-line argument '" + std::string(arg) + "'");
@@ -1309,14 +1516,51 @@ public:
         platform::PlatformOptions plat_opts{};
 #if defined(__linux__)
         const bool use_direct_route_antileak =
-            opts_.enable_platform_route_antileak && !nethelper_client_;
+            should_enable_platform_route_antileak(
+                opts_.enable_platform_route_antileak,
+                caps.os,
+                caps.has_elevation,
+                static_cast<bool>(nethelper_client_));
 #else
         const bool use_direct_route_antileak =
-            opts_.enable_platform_route_antileak;
+            should_enable_platform_route_antileak(
+                opts_.enable_platform_route_antileak,
+                caps.os,
+                caps.has_elevation,
+                false);
+        if (opts_.enable_platform_route_antileak && !caps.has_elevation &&
+            logger_) {
+#if defined(_WIN32)
+            logger_->info(
+                "daemon",
+                "Running in standard unprivileged consumer mode: per-socket "
+                "WAN steering enabled (IP_UNICAST_IF/IPV6_UNICAST_IF); "
+                "elevated WFP anti-leak and route mutation disabled.");
+#elif defined(__APPLE__)
+            logger_->info(
+                "daemon",
+                "Running in standard unprivileged consumer mode: per-socket "
+                "WAN steering enabled (IP_BOUND_IF); elevated pf anti-leak "
+                "and route-to rules disabled.");
+#else
+            logger_->info(
+                "daemon",
+                "Running in unprivileged consumer mode: per-socket steering "
+                "enabled; elevated route and anti-leak controllers disabled.");
+#endif
+        }
 #endif
         plat_opts.enable_route_controller = use_direct_route_antileak;
         plat_opts.enable_antileak_controller = use_direct_route_antileak;
-        plat_opts.app_executable_path = opts_.executable_path;
+        plat_opts.app_executable_path =
+            resolve_executable_path(opts_.executable_path);
+
+#if defined(__APPLE__)
+        if (opts_.pf_uid.has_value() && *opts_.pf_uid > 0u) {
+            const std::string uid_str = std::to_string(*opts_.pf_uid);
+            (void)::setenv("JUMPUP_PF_UID", uid_str.c_str(), 1);
+        }
+#endif
 
         auto plat_res = platform::create_platform_backend(plat_opts);
         if (!plat_res) {
@@ -1377,6 +1621,51 @@ public:
                 return common::Result<void>::err(err);
             }
         }
+#elif defined(__APPLE__)
+        if (use_direct_route_antileak && backend_.antileak_controller) {
+            const char* env_pf_uid = std::getenv("JUMPUP_PF_UID");
+            const char* env_sudo_uid = std::getenv("SUDO_UID");
+            const auto resolved_uid = resolve_pf_uid(
+                opts_.pf_uid,
+                env_pf_uid != nullptr ? std::optional<std::string_view>(env_pf_uid)
+                                      : std::nullopt,
+                env_sudo_uid != nullptr
+                    ? std::optional<std::string_view>(env_sudo_uid)
+                    : std::nullopt,
+                static_cast<uint32_t>(::getuid()));
+            if (!resolved_uid.has_value()) {
+                if (logger_) {
+                    logger_->warn(
+                        "daemon",
+                        "Elevated macOS pf anti-leak requires --pf-uid <uid>, "
+                        "JUMPUP_PF_UID, or SUDO_UID to scope rules safely; "
+                        "degrading to per-socket steering.");
+                }
+                backend_.antileak_controller.reset();
+                backend_.route_controller.reset();
+            } else {
+                const std::string uid_str = std::to_string(*resolved_uid);
+                (void)::setenv("JUMPUP_PF_UID", uid_str.c_str(), 1);
+                platform::AntileakPolicy init_anti{};
+                init_anti.strict_unmarked =
+                    initial_cfg.general.strict_unmarked && caps.has_elevation;
+                init_anti.block_dns_leaks = initial_cfg.general.block_dns_leaks;
+                init_anti.uid = resolved_uid;
+                const auto anti_res =
+                    backend_.antileak_controller->sync_antileak(init_anti);
+                if (!anti_res) {
+                    if (logger_) {
+                        logger_->warn(
+                            "daemon",
+                            "Initial macOS pf antileak sync failed (" +
+                                anti_res.error().message +
+                                "); degrading to per-socket steering.");
+                    }
+                    backend_.antileak_controller.reset();
+                    backend_.route_controller.reset();
+                }
+            }
+        }
 #endif
 
         net_discover_ = std::make_unique<net_discover::NetDiscover>(
@@ -1421,13 +1710,15 @@ public:
 
         mptcp::MptcpOptions mptcp_opts{};
         mptcp_opts.allow_unpriv_fallback = !caps.has_elevation;
-        mptcp_opts.on_fwmark_rules_changed = [this]() {
 #if JUMPUP_HAS_ENGINE
+        mptcp_opts.on_fwmark_rules_changed = [this]() {
             if (engine_) {
                 engine_->sync_wan_network_policy();
             }
-#endif
         };
+#else
+        mptcp_opts.on_fwmark_rules_changed = []() {};
+#endif
         std::unique_ptr<mptcp::IMptcpNetlinkOps> mptcp_ops;
 #if defined(__linux__)
         if (nethelper_client_) {
@@ -1892,8 +2183,25 @@ public:
                    !stop_requested.load(std::memory_order_acquire) &&
                    !stop_requested_.load(std::memory_order_acquire)) {
                 const auto step = std::min(kSlice, interval - waited);
+#if defined(__APPLE__)
+                const auto slice_start = std::chrono::steady_clock::now();
+                const bool pumped =
+                    is_tray_running() &&
+                    platform::detail::pump_macos_tray_events(
+                        static_cast<int>(step.count()));
+                if (pumped) {
+                    const auto elapsed =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - slice_start);
+                    waited += std::max(std::chrono::milliseconds(1), elapsed);
+                } else {
+                    std::this_thread::sleep_for(step);
+                    waited += step;
+                }
+#else
                 std::this_thread::sleep_for(step);
                 waited += step;
+#endif
             }
         }
     }
@@ -2036,6 +2344,18 @@ public:
         return notifier_ && notifier_->is_enabled();
     }
 
+    [[nodiscard]] bool has_route_controller() const noexcept {
+        return static_cast<bool>(backend_.route_controller);
+    }
+
+    [[nodiscard]] bool has_antileak_controller() const noexcept {
+        return static_cast<bool>(backend_.antileak_controller);
+    }
+
+    [[nodiscard]] bool has_socket_binder() const noexcept {
+        return static_cast<bool>(backend_.socket_binder);
+    }
+
     [[nodiscard]] ui::DiskStatusSnapshot current_disk_status() const {
         const auto gcfg = cfg_mgr_ ? cfg_mgr_->snapshot().general
                                    : config::GeneralConfig{};
@@ -2062,24 +2382,12 @@ private:
         std::string_view local_ipc_token,
         std::string_view effective_auth_token,
         bool generated_ephemeral_ui_token) {
-        std::vector<std::filesystem::path> candidates;
-        std::string xdg_rt;
-        if (opts_.xdg_runtime_dir_override.has_value()) {
-            xdg_rt = *opts_.xdg_runtime_dir_override;
-        } else if (const char* env_rt = std::getenv("XDG_RUNTIME_DIR");
-                   env_rt != nullptr) {
-            xdg_rt = env_rt;
-        }
-        if (!xdg_rt.empty()) {
-            candidates.push_back(std::filesystem::path(xdg_rt) / "jumpup");
-        }
-        if (opts_.config_save_path.has_value() &&
-            !opts_.config_save_path->parent_path().empty()) {
-            const auto cfg_dir = opts_.config_save_path->parent_path();
-            if (candidates.empty() || candidates.front() != cfg_dir) {
-                candidates.push_back(cfg_dir);
-            }
-        }
+        const auto candidates = resolve_token_dir_candidates(
+            platform::current_platform_os(),
+            opts_.config_save_path,
+            opts_.xdg_runtime_dir_override,
+            opts_.win_appdata_override,
+            opts_.win_local_appdata_override);
 
         if (candidates.empty()) {
             if (generated_ephemeral_ui_token &&
@@ -2506,6 +2814,7 @@ int main(int argc, char** argv) {
     rt_opts.enable_state_persistence = true;
     rt_opts.nethelper_socket_path = cli_res.value().options.nethelper_socket_path;
     rt_opts.allow_pkexec_fallback = !cli_res.value().options.no_pkexec;
+    rt_opts.pf_uid = cli_res.value().options.pf_uid;
 
     jumpup::app::DaemonRunner runner(std::move(rt_opts));
     const auto start_res =

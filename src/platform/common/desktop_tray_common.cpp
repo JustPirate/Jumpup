@@ -4,6 +4,7 @@
 
 namespace jumpup::platform {
 
+#if !defined(__linux__) && !defined(_WIN32) && !defined(__APPLE__)
 namespace {
 
 class NoopTrayIndicator final : public ITrayIndicator {
@@ -32,5 +33,6 @@ private:
 std::unique_ptr<ITrayIndicator> create_tray_indicator(TrayCallbacks callbacks) {
     return std::make_unique<NoopTrayIndicator>(std::move(callbacks));
 }
+#endif
 
 }  // namespace jumpup::platform

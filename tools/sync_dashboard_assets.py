@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Synchronize src/ui/assets/{index.html,dashboard.css,dashboard.js} into
-src/ui/dashboard_assets.hpp as MSVC-safe (<14,000 byte) raw string literal chunks.
+Synchronize src/ui/assets/{index.html,dashboard.css,dashboard.js,manifest.webmanifest}
+and packaging/icons/jumpup.svg into src/ui/dashboard_assets.hpp as MSVC-safe
+(<14,000 byte) raw string literal chunks.
 
 Usage:
   python3 tools/sync_dashboard_assets.py          # regenerate dashboard_assets.hpp
@@ -11,12 +12,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import re
 import sys
 
 MAX_CHUNK_BYTES = 13500
 RAW_DELIM = "JUMPUP_HTML"
+SVG_RAW_DELIM = "JUMPUP_SVG"
+MANIFEST_RAW_DELIM = "JUMPUP_MANIFEST"
 LINK_TAG = '<link rel="stylesheet" href="dashboard.css">'
 SCRIPT_TAG = '<script src="dashboard.js"></script>'
 
@@ -53,7 +57,20 @@ def assemble_html(assets_dir: pathlib.Path) -> str:
     return assembled
 
 
-def split_utf8_chunks(text: str, max_bytes: int = MAX_CHUNK_BYTES) -> list[str]:
+def load_raw_asset(path: pathlib.Path, raw_delim: str, validate_json: bool = False) -> str:
+    if not path.exists():
+        raise FileNotFoundError(f"Required asset file does not exist: {path}")
+    text = path.read_text(encoding="utf-8")
+    if validate_json:
+        json.loads(text)
+    if f"){raw_delim}" in text:
+        raise ValueError(f"{path} contains forbidden raw literal terminator ){raw_delim}")
+    return text
+
+
+def split_utf8_chunks(
+    text: str, max_bytes: int = MAX_CHUNK_BYTES, raw_delim: str = RAW_DELIM
+) -> list[str]:
     chunks: list[str] = []
     current_parts: list[str] = []
     current_bytes = 0
@@ -93,20 +110,40 @@ def split_utf8_chunks(text: str, max_bytes: int = MAX_CHUNK_BYTES) -> list[str]:
     if current_parts:
         chunks.append("".join(current_parts))
 
+    if not chunks:
+        chunks.append("")
+
     for i, chunk in enumerate(chunks):
         byte_len = len(chunk.encode("utf-8"))
         if byte_len >= 14000:
             raise AssertionError(f"Chunk {i} exceeds 14,000-byte MSVC limit ({byte_len} bytes)")
-        if f"){RAW_DELIM}" in chunk:
-            raise AssertionError(f"Chunk {i} contains ){RAW_DELIM}")
+        if f"){raw_delim}" in chunk:
+            raise AssertionError(f"Chunk {i} contains ){raw_delim}")
 
     return chunks
 
 
-def render_hpp(chunks: list[str]) -> str:
+def append_chunk_array(
+    lines: list[str], array_name: str, chunks: list[str], raw_delim: str
+) -> None:
+    lines.append(
+        f"inline constexpr std::array<std::string_view, {len(chunks)}> {array_name} = {{"
+    )
+    for idx, chunk in enumerate(chunks):
+        comma = "," if idx + 1 < len(chunks) else ""
+        lines.append(f'    // Chunk {idx} ({len(chunk.encode("utf-8"))} bytes)')
+        lines.append(f'    R"{raw_delim}({chunk}){raw_delim}"{comma}')
+    lines.append("};")
+
+
+def render_hpp(
+    html_chunks: list[str],
+    svg_chunks: list[str],
+    manifest_chunks: list[str],
+) -> str:
     lines: list[str] = [
         "// GENERATED FILE — DO NOT EDIT DIRECTLY.",
-        "// Source: src/ui/assets/{index.html,dashboard.css,dashboard.js}",
+        "// Source: src/ui/assets/{index.html,dashboard.css,dashboard.js,manifest.webmanifest}, packaging/icons/jumpup.svg",
         "// Sync command: python3 tools/sync_dashboard_assets.py",
         "#pragma once",
         "",
@@ -119,31 +156,46 @@ def render_hpp(chunks: list[str]) -> str:
         "",
         "namespace detail {",
         "",
-        f"inline constexpr std::array<std::string_view, {len(chunks)}> kDashboardHtmlChunks = {{",
     ]
-    for idx, chunk in enumerate(chunks):
-        comma = "," if idx + 1 < len(chunks) else ""
-        lines.append(f'    // Chunk {idx} ({len(chunk.encode("utf-8"))} bytes)')
-        lines.append(f'    R"{RAW_DELIM}({chunk}){RAW_DELIM}"{comma}')
+    append_chunk_array(lines, "kDashboardHtmlChunks", html_chunks, RAW_DELIM)
+    lines.append("")
+    append_chunk_array(lines, "kFaviconSvgChunks", svg_chunks, SVG_RAW_DELIM)
+    lines.append("")
+    append_chunk_array(
+        lines, "kManifestWebmanifestChunks", manifest_chunks, MANIFEST_RAW_DELIM
+    )
     lines.extend(
         [
-            "};",
+            "",
+            "template <std::size_t N>",
+            "[[nodiscard]] inline std::string join_chunks(",
+            "    const std::array<std::string_view, N>& chunks) {",
+            "    std::size_t total = 0;",
+            "    for (const auto chunk : chunks) {",
+            "        total += chunk.size();",
+            "    }",
+            "    std::string out;",
+            "    out.reserve(total);",
+            "    for (const auto chunk : chunks) {",
+            "        out.append(chunk);",
+            "    }",
+            "    return out;",
+            "}",
             "",
             "}  // namespace detail",
             "",
             "[[nodiscard]] inline std::string_view dashboard_html() {",
-            "    static const std::string assembled = [] {",
-            "        std::size_t total = 0;",
-            "        for (const auto chunk : detail::kDashboardHtmlChunks) {",
-            "            total += chunk.size();",
-            "        }",
-            "        std::string out;",
-            "        out.reserve(total);",
-            "        for (const auto chunk : detail::kDashboardHtmlChunks) {",
-            "            out.append(chunk);",
-            "        }",
-            "        return out;",
-            "    }();",
+            "    static const std::string assembled = detail::join_chunks(detail::kDashboardHtmlChunks);",
+            "    return assembled;",
+            "}",
+            "",
+            "[[nodiscard]] inline std::string_view favicon_svg() {",
+            "    static const std::string assembled = detail::join_chunks(detail::kFaviconSvgChunks);",
+            "    return assembled;",
+            "}",
+            "",
+            "[[nodiscard]] inline std::string_view manifest_webmanifest() {",
+            "    static const std::string assembled = detail::join_chunks(detail::kManifestWebmanifestChunks);",
             "    return assembled;",
             "}",
             "",
@@ -161,11 +213,26 @@ def main() -> int:
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     assets_dir = repo_root / "src" / "ui" / "assets"
+    svg_path = repo_root / "packaging" / "icons" / "jumpup.svg"
+    manifest_path = assets_dir / "manifest.webmanifest"
     hpp_path = repo_root / "src" / "ui" / "dashboard_assets.hpp"
 
-    assembled = assemble_html(assets_dir)
-    chunks = split_utf8_chunks(assembled)
-    expected = render_hpp(chunks)
+    assembled_html = assemble_html(assets_dir)
+    svg_text = load_raw_asset(svg_path, SVG_RAW_DELIM)
+    manifest_text = load_raw_asset(manifest_path, MANIFEST_RAW_DELIM, validate_json=True)
+
+    html_chunks = split_utf8_chunks(assembled_html, raw_delim=RAW_DELIM)
+    svg_chunks = split_utf8_chunks(svg_text, raw_delim=SVG_RAW_DELIM)
+    manifest_chunks = split_utf8_chunks(manifest_text, raw_delim=MANIFEST_RAW_DELIM)
+
+    expected = render_hpp(html_chunks, svg_chunks, manifest_chunks)
+
+    total_chunks = len(html_chunks) + len(svg_chunks) + len(manifest_chunks)
+    total_bytes = (
+        len(assembled_html.encode("utf-8"))
+        + len(svg_text.encode("utf-8"))
+        + len(manifest_text.encode("utf-8"))
+    )
 
     if args.check:
         if not hpp_path.exists():
@@ -174,18 +241,18 @@ def main() -> int:
         actual = hpp_path.read_text(encoding="utf-8")
         if actual != expected:
             print(
-                f"ERROR: {hpp_path} is out of sync with {assets_dir}. Run python3 tools/sync_dashboard_assets.py.",
+                f"ERROR: {hpp_path} is out of sync with {assets_dir} / {svg_path}. Run python3 tools/sync_dashboard_assets.py.",
                 file=sys.stderr,
             )
             return 1
         print(
-            f"OK: {hpp_path} is in sync ({len(chunks)} chunks, {len(assembled.encode('utf-8'))} total UTF-8 bytes)."
+            f"OK: {hpp_path} is in sync (5 source files; {total_chunks} chunks, {total_bytes} total UTF-8 bytes)."
         )
         return 0
 
     hpp_path.write_text(expected, encoding="utf-8")
     print(
-        f"Synced {hpp_path} ({len(chunks)} chunks, {len(assembled.encode('utf-8'))} total UTF-8 bytes)."
+        f"Synced {hpp_path} (5 source files; {total_chunks} chunks, {total_bytes} total UTF-8 bytes)."
     )
     return 0
 

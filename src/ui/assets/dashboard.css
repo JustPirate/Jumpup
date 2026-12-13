@@ -169,13 +169,6 @@ body {
   color: var(--text-primary);
 }
 
-.cap-pills {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
 .cmd-nav {
   display: flex;
   align-items: center;
@@ -540,26 +533,17 @@ body {
 /* Central Telemetry Stage (Open Canvas Band, Non-Card Focal Point) */
 .telemetry-stage {
   display: grid;
-  grid-template-columns: 7fr 5fr;
+  grid-template-columns: 1fr;
   border-bottom: 1px solid var(--border);
   padding-bottom: 14px;
 }
 
-.stage-chart-pane,
-.stage-flow-pane {
-  padding: 6px 16px 6px 0;
+.stage-chart-pane {
+  padding: 6px 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.stage-flow-pane {
-  padding: 6px 0 6px 16px;
-}
-
-.stage-chart-pane {
-  border-right: 1px solid var(--border);
 }
 
 .pane-hdr {
@@ -664,7 +648,9 @@ body {
 
 .flow-svg {
   width: 100%;
+  max-width: 720px;
   height: 236px;
+  margin: 0 auto;
   display: block;
 }
 
@@ -824,12 +810,38 @@ body {
 .wan-node-id {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
-.wan-node-name {
+.iface-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.24;
+}
+
+.iface-friendly {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iface-sub {
   font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wan-node-name {
+  font-family: var(--font-sans);
   font-weight: 700;
   font-size: 0.86rem;
   color: var(--text-primary);
@@ -952,7 +964,7 @@ body {
   border: 1px solid var(--border);
   background: var(--bg-well);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   font-size: 0.73rem;
   font-weight: 600;
@@ -1281,7 +1293,7 @@ tbody tr.torrent-row.selected-row {
 
 .wan-matrix-row {
   display: grid;
-  grid-template-columns: 28px minmax(120px, 1.15fr) 84px 162px 94px 94px 112px 62px 54px 68px 92px 128px 80px;
+  grid-template-columns: 28px minmax(145px, 1.2fr) minmax(108px, auto) 118px 88px 88px 106px 58px 50px 64px 86px 120px 78px;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -1411,20 +1423,18 @@ tbody tr.torrent-row.selected-row {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--bg-well);
   border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
   margin-bottom: 20px;
 }
 
 .diag-cell {
   padding: 11px 14px;
   border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 3px;
-}
-
-.diag-cell:last-child {
-  border-right: none;
+  min-width: 0;
 }
 
 /* Forms */
@@ -1866,13 +1876,13 @@ select:focus {
 }
 
 /* Responsive Breakpoints */
-@media (max-width: 1320px) {
+@media (max-width: 1360px) {
   .wans-matrix {
     overflow-x: auto;
   }
   .wan-matrix-item,
   .wan-matrix-hdr {
-    min-width: 1240px;
+    min-width: 1290px;
   }
 }
 
@@ -1903,21 +1913,13 @@ select:focus {
     grid-template-columns: 1fr;
   }
   .stage-chart-pane {
-    padding: 6px 0 12px;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-  .stage-flow-pane {
-    padding: 12px 0 6px;
+    padding: 6px 0;
   }
   .wan-drawer-cols {
     grid-template-columns: 1fr;
   }
   .diag-hud-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .diag-cell {
-    border-bottom: 1px solid var(--border);
   }
 }
 

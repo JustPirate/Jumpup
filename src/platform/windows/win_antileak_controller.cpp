@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -46,6 +47,11 @@ public:
         }
 
         const std::wstring wide_app = resolve_app_path_wide(policy);
+        if (wide_app.empty()) {
+            return common::Result<AntileakStatus>::err(
+                ENOENT,
+                "unable to resolve absolute executable path for WFP anti-leak");
+        }
         FWP_BYTE_BLOB* app_blob = nullptr;
         DWORD st = ::FwpmGetAppIdFromFileName0(wide_app.c_str(), &app_blob);
         if (st != ERROR_SUCCESS || app_blob == nullptr) {
@@ -356,16 +362,37 @@ private:
     }
 
     std::wstring resolve_app_path_wide(const AntileakPolicy& policy) const {
-        if (!policy.app_executable_path.empty()) {
-            return win::utf8_to_wide(policy.app_executable_path);
+        const auto try_abs_utf8 = [](std::string_view utf8) -> std::wstring {
+            if (utf8.empty()) {
+                return {};
+            }
+            std::wstring w = win::utf8_to_wide(utf8);
+            if (!w.empty() && std::filesystem::path(w).is_absolute()) {
+                return w;
+            }
+            return {};
+        };
+
+        if (std::wstring w = try_abs_utf8(policy.app_executable_path);
+            !w.empty()) {
+            return w;
         }
-        if (!app_path_.empty()) {
-            return win::utf8_to_wide(app_path_);
+        if (std::wstring w = try_abs_utf8(app_path_); !w.empty()) {
+            return w;
         }
-        wchar_t mod_path[MAX_PATH]{};
-        const DWORD n = ::GetModuleFileNameW(nullptr, mod_path, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) {
-            return std::wstring(mod_path, n);
+
+        std::wstring buf(1024u, L'\0');
+        while (buf.size() <= 32768u) {
+            const DWORD n = ::GetModuleFileNameW(
+                nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+            if (n == 0u) {
+                return L"";
+            }
+            if (n < buf.size()) {
+                buf.resize(n);
+                return buf;
+            }
+            buf.resize(buf.size() * 2u, L'\0');
         }
         return L"";
     }

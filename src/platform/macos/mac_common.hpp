@@ -51,7 +51,8 @@ public:
 private:
     common::Result<void> commit_rules_locked();
     common::Result<void> ensure_pf_enabled_locked();
-    std::string render_rules_locked() const;
+    [[nodiscard]] std::optional<uint32_t> resolve_effective_uid_locked() const noexcept;
+    std::string render_rules_locked(uint32_t uid) const;
 
     std::mutex mutex_{};
     std::vector<WanRouteSpec> routes_{};

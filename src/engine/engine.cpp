@@ -25,6 +25,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -34,6 +35,10 @@
 #include <sstream>
 #include <tuple>
 #include <utility>
+
+#if defined(__APPLE__)
+#include <unistd.h>
+#endif
 
 namespace jumpup::engine {
 
@@ -665,6 +670,41 @@ struct RouteAntileakWanSpec {
     bool active = false;
 };
 
+#if defined(__APPLE__)
+std::optional<uint32_t> parse_positive_uid_env(const char* name) noexcept {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr || raw[0] == '\0') {
+        return std::nullopt;
+    }
+    const std::string_view sv(raw);
+    for (const char ch : sv) {
+        if (ch < '0' || ch > '9') {
+            return std::nullopt;
+        }
+    }
+    uint32_t val = 0;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val, 10);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size() || val == 0u) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+std::optional<uint32_t> resolve_apple_pf_uid() noexcept {
+    if (const auto u = parse_positive_uid_env("JUMPUP_PF_UID")) {
+        return u;
+    }
+    if (const auto u = parse_positive_uid_env("SUDO_UID")) {
+        return u;
+    }
+    const uid_t uid = ::getuid();
+    if (uid > 0) {
+        return static_cast<uint32_t>(uid);
+    }
+    return std::nullopt;
+}
+#endif
+
 void sync_routes_and_antileak_impl(
     const EngineDependencies& deps,
     const config::GeneralConfig& general_cfg,
@@ -680,6 +720,9 @@ void sync_routes_and_antileak_impl(
             mptcp_mark = *m;
         }
     }
+#if defined(__APPLE__)
+    const std::optional<uint32_t> apple_pf_uid = resolve_apple_pf_uid();
+#endif
 
     auto has_usable_ipv4 = [](const std::vector<platform::IpPrefix>& addrs) {
         std::string norm;
@@ -749,6 +792,9 @@ void sync_routes_and_antileak_impl(
             if (mptcp_mark.has_value()) {
                 spec.preserve_fwmarks.push_back(*mptcp_mark);
             }
+#if defined(__APPLE__)
+            spec.uid = apple_pf_uid;
+#endif
 
             std::vector<std::string> warnings;
             const auto res = deps.route_ctrl->apply_wan_route(spec, &warnings);
@@ -800,6 +846,9 @@ void sync_routes_and_antileak_impl(
         platform::AntileakPolicy anti{};
         anti.strict_unmarked = effective_strict_unmarked;
         anti.block_dns_leaks = general_cfg.block_dns_leaks;
+#if defined(__APPLE__)
+        anti.uid = apple_pf_uid;
+#endif
         for (const auto& w : wans) {
             if (w.native_id.empty()) {
                 continue;
@@ -3585,8 +3634,37 @@ std::string TorrentEngine::format_wan_listen_endpoints(
     const EffectiveWanInfo& wan,
     uint16_t port) const {
     const std::string port_s = std::to_string(port);
-    std::vector<std::string> eps;
+    bool has_usable_v4 = false;
+    for (const auto& p : wan.platform_info.ipv4_addrs) {
+        std::string norm;
+        if (is_usable_ipv4(p.address, norm)) {
+            has_usable_v4 = true;
+            break;
+        }
+    }
 
+    std::string dev;
+    bool emit_device_id = false;
+    if (deps_.socket_binder != nullptr) {
+        const auto caps = deps_.socket_binder->capabilities();
+        if (!caps.pbr_supported && caps.socket_bind_supported) {
+            dev = deps_.socket_binder->format_libtorrent_device_id(
+                wan.platform_info);
+            if (dev.empty()) {
+                dev = !wan.native_id.empty() ? wan.native_id : wan.ifname;
+            }
+            if (!dev.empty()) {
+                emit_device_id = (caps.os == platform::PlatformOs::MacOs)
+                                     ? has_usable_v4
+                                     : true;
+            }
+        }
+    }
+    if (emit_device_id) {
+        return dev + ":" + port_s;
+    }
+
+    std::vector<std::string> eps;
     for (const auto& p : wan.platform_info.ipv4_addrs) {
         std::string norm;
         if (is_usable_ipv4(p.address, norm)) {
@@ -3600,8 +3678,7 @@ std::string TorrentEngine::format_wan_listen_endpoints(
         }
     }
     if (eps.empty()) {
-        std::string dev;
-        if (deps_.socket_binder != nullptr) {
+        if (dev.empty() && deps_.socket_binder != nullptr) {
             dev = deps_.socket_binder->format_libtorrent_device_id(
                 wan.platform_info);
         }
@@ -3617,6 +3694,36 @@ std::string TorrentEngine::format_wan_listen_endpoints(
 
 std::vector<std::string> TorrentEngine::format_wan_outgoing_endpoints(
     const EffectiveWanInfo& wan) const {
+    bool has_usable_v4 = false;
+    for (const auto& p : wan.platform_info.ipv4_addrs) {
+        std::string norm;
+        if (is_usable_ipv4(p.address, norm)) {
+            has_usable_v4 = true;
+            break;
+        }
+    }
+
+    std::string dev;
+    bool emit_device_id = false;
+    if (deps_.socket_binder != nullptr) {
+        const auto caps = deps_.socket_binder->capabilities();
+        if (!caps.pbr_supported && caps.socket_bind_supported) {
+            dev = deps_.socket_binder->format_libtorrent_device_id(
+                wan.platform_info);
+            if (dev.empty()) {
+                dev = !wan.native_id.empty() ? wan.native_id : wan.ifname;
+            }
+            if (!dev.empty()) {
+                emit_device_id = (caps.os == platform::PlatformOs::MacOs)
+                                     ? has_usable_v4
+                                     : true;
+            }
+        }
+    }
+    if (emit_device_id) {
+        return {std::move(dev)};
+    }
+
     std::vector<std::string> eps;
     for (const auto& p : wan.platform_info.ipv4_addrs) {
         std::string norm;
@@ -3631,8 +3738,7 @@ std::vector<std::string> TorrentEngine::format_wan_outgoing_endpoints(
         }
     }
     if (eps.empty()) {
-        std::string dev;
-        if (deps_.socket_binder != nullptr) {
+        if (dev.empty() && deps_.socket_binder != nullptr) {
             dev = deps_.socket_binder->format_libtorrent_device_id(
                 wan.platform_info);
         }

@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JumpUp — Multi-WAN Mission Control</title>
+<title>JumpUp</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="dashboard.css">
 </head>
 <body>
@@ -20,14 +22,13 @@
         <circle cx="14" cy="24" r="1.5" fill="currentColor" stroke="none"></circle>
       </svg>
       <h1 class="brand-title">JumpUp</h1>
-      <span id="ws-badge" class="pill pill-warn"><span class="dot"></span><span id="ws-status-text">CONNECTING</span></span>
-      <div id="cap-pills" class="cap-pills" aria-label="Platform capabilities"></div>
+      <span id="ws-badge" class="pill pill-warn"><span class="dot"></span><span id="ws-status-text">Connecting…</span></span>
     </div>
 
     <nav class="cmd-nav" aria-label="Dashboard sections">
-      <button id="tab-btn-torrents" type="button" class="tab-btn active" data-tab="torrents">Mission Control</button>
-      <button id="tab-btn-wans" type="button" class="tab-btn" data-tab="wans">WAN Interfaces</button>
-      <button id="tab-btn-settings" type="button" class="tab-btn" data-tab="settings">Settings &amp; MPTCP</button>
+      <button id="tab-btn-torrents" type="button" class="tab-btn active" data-tab="torrents">Downloads</button>
+      <button id="tab-btn-wans" type="button" class="tab-btn" data-tab="wans">Connections</button>
+      <button id="tab-btn-settings" type="button" class="tab-btn" data-tab="settings">Settings</button>
       <button id="tab-btn-alerts" type="button" class="tab-btn" data-tab="alerts">Log <span id="alerts-count" class="nav-badge">0</span></button>
       <button id="tab-btn-diag" type="button" class="tab-btn" data-tab="diagnostics">Diagnostics</button>
     </nav>
@@ -81,21 +82,21 @@
       <div class="hud-row">
         <strong id="kpi-peers" class="hud-val">0</strong>
       </div>
-      <div id="kpi-wans-summary" class="hud-meta">0 / 0 WANs healthy</div>
+      <div id="kpi-wans-summary" class="hud-meta">0 / 0 connections online</div>
     </div>
     <div class="hud-cell">
       <div class="hud-lbl">Verified Data</div>
       <div class="hud-row">
         <strong id="kpi-verified" class="hud-val">0 B</strong>
       </div>
-      <div class="hud-meta">SHA-1 / SHA-256</div>
+      <div class="hud-meta">Integrity checked</div>
     </div>
     <div class="hud-cell">
-      <div class="hud-lbl">MPTCP Tunnel</div>
+      <div class="hud-lbl">Free Disk Space</div>
       <div class="hud-row">
-        <strong id="kpi-mptcp" class="hud-val">Standby</strong>
+        <strong id="kpi-disk-free" class="hud-val">--</strong>
       </div>
-      <div id="kpi-mptcp-sub" class="hud-meta">Direct PBR mode</div>
+      <div id="kpi-disk-sub" class="hud-meta">Download folder</div>
     </div>
   </div>
 </header>
@@ -127,30 +128,30 @@
   <section id="panel-torrents">
     <div class="mc-grid">
       <div class="mc-main">
-        <section class="telemetry-stage" aria-label="Multi-WAN live telemetry and traffic flow">
+        <section class="telemetry-stage" aria-label="Live throughput telemetry">
           <div class="stage-chart-pane">
             <div class="pane-hdr">
               <div class="pane-title-group">
-                <h2>Multi-WAN Throughput</h2>
-                <span class="pane-sub">Rolling 60s · bits/s</span>
+                <h2>Combined Throughput</h2>
+                <span class="pane-sub">Rolling 60s</span>
               </div>
               <div class="pane-controls">
                 <div class="seg-group" role="group" aria-label="Chart direction">
                   <button id="mc-mode-dl" type="button" class="seg-btn active">Download</button>
                   <button id="mc-mode-ul" type="button" class="seg-btn">Upload</button>
                 </div>
-                <span class="pane-stat">Total <strong id="mc-chart-total" class="mono">0 bit/s</strong></span>
-                <span class="pane-stat">Peak <strong id="mc-chart-peak" class="mono">0 bit/s</strong></span>
+                <span class="pane-stat">Total <strong id="mc-chart-total" class="mono">0 B/s</strong></span>
+                <span class="pane-stat">Peak <strong id="mc-chart-peak" class="mono">0 B/s</strong></span>
               </div>
             </div>
             <div class="chart-well">
-              <svg id="mc-chart-svg" class="stage-svg" viewBox="0 0 680 210" preserveAspectRatio="none" role="img" aria-label="Live Multi-WAN stacked throughput chart">
+              <svg id="mc-chart-svg" class="stage-svg" viewBox="0 0 680 210" preserveAspectRatio="none" role="img" aria-label="Live combined stacked throughput chart">
                 <line x1="64" y1="16" x2="668" y2="16" stroke="var(--border)" stroke-dasharray="3 3"></line>
                 <line x1="64" y1="98" x2="668" y2="98" stroke="var(--border)" stroke-dasharray="3 3"></line>
                 <line x1="64" y1="180" x2="668" y2="180" stroke="var(--border)"></line>
-                <text id="mc-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 Mbit/s</text>
-                <text id="mc-y-mid" x="4" y="102" fill="var(--text-secondary)" font-size="11">500 kbit/s</text>
-                <text x="4" y="183" fill="var(--text-secondary)" font-size="11">0 bit/s</text>
+                <text id="mc-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 MiB/s</text>
+                <text id="mc-y-mid" x="4" y="102" fill="var(--text-secondary)" font-size="11">512 KiB/s</text>
+                <text x="4" y="183" fill="var(--text-secondary)" font-size="11">0 B/s</text>
                 <text x="64" y="200" fill="var(--text-secondary)" font-size="11">-60s</text>
                 <text x="358" y="200" fill="var(--text-secondary)" font-size="11">-30s</text>
                 <text x="646" y="200" fill="var(--text-secondary)" font-size="11">now</text>
@@ -162,18 +163,6 @@
               <div id="mc-chart-tooltip" class="chart-tooltip hidden"></div>
             </div>
             <div id="mc-chart-legend" class="chart-legend"></div>
-          </div>
-
-          <div class="stage-flow-pane">
-            <div class="pane-hdr">
-              <div class="pane-title-group">
-                <h2>Live Traffic Flow</h2>
-                <span id="flow-summary" class="pane-sub">Swarm → WAN Gates → Engine</span>
-              </div>
-            </div>
-            <div class="flow-well">
-              <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live Multi-WAN traffic flow topology"></svg>
-            </div>
           </div>
         </section>
 
@@ -193,7 +182,7 @@
             </div>
 
             <div class="deck-subbar">
-              <div id="wan-filter-chips" class="wan-filter-chips" aria-label="Filter transfers by WAN interface"></div>
+              <div id="wan-filter-chips" class="wan-filter-chips" aria-label="Filter transfers by connection"></div>
               <div class="bulk-actions">
                 <span id="selection-count" class="hud-meta hidden">0 selected</span>
                 <button id="btn-bulk-resume" type="button" class="btn btn-sm">Resume Selected</button>
@@ -219,7 +208,7 @@
                   <th class="sortable" data-sort="dl">Down Speed <span id="sort-dl"></span></th>
                   <th class="sortable" data-sort="ul">Up Speed <span id="sort-ul"></span></th>
                   <th class="sortable" data-sort="eta">ETA <span id="sort-eta"></span></th>
-                  <th>WAN split</th>
+                  <th>Connections</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -238,7 +227,7 @@
               <div class="insp-controls">
                 <div class="inspector-tabs">
                   <button id="insp-btn-general" type="button" class="insp-tab-btn active" data-insp="general">General</button>
-                  <button id="insp-btn-wan_peers" type="button" class="insp-tab-btn" data-insp="wan_peers">WAN peers</button>
+                  <button id="insp-btn-wan_peers" type="button" class="insp-tab-btn" data-insp="wan_peers">Connection Split</button>
                   <button id="insp-btn-speed" type="button" class="insp-tab-btn" data-insp="speed">Speed</button>
                   <button id="insp-btn-trackers" type="button" class="insp-tab-btn" data-insp="trackers">Trackers</button>
                   <button id="insp-btn-peers" type="button" class="insp-tab-btn" data-insp="peers">Peers</button>
@@ -254,11 +243,11 @@
             <div id="insp-pane-wan_peers" class="hidden table-wrap">
               <table>
                 <thead>
-                  <tr><th>WAN</th><th>Type</th><th>State</th><th>Peers</th><th>Share of this torrent</th><th>Link down</th><th>Link up</th></tr>
+                  <tr><th>Connection</th><th>Type</th><th>State</th><th>Peers</th><th>Share of this torrent</th><th>Link down</th><th>Link up</th></tr>
                 </thead>
                 <tbody id="insp-wan-peers-tbody"></tbody>
               </table>
-              <p class="insp-note">Peer counts come from the engine; link rates are the whole interface, including other torrents and background traffic.</p>
+              <p class="insp-note">Peer counts come from the engine; link rates reflect the whole connection, including other downloads and background traffic.</p>
             </div>
 
             <div id="insp-pane-speed" class="hidden">
@@ -272,7 +261,7 @@
                   <line x1="60" y1="14" x2="668" y2="14" stroke="var(--border)" stroke-dasharray="3 3"></line>
                   <line x1="60" y1="78" x2="668" y2="78" stroke="var(--border)" stroke-dasharray="3 3"></line>
                   <line x1="60" y1="142" x2="668" y2="142" stroke="var(--border)"></line>
-                  <text id="insp-speed-ymax" x="4" y="18" fill="var(--text-secondary)" font-size="11">1 KB/s</text>
+                  <text id="insp-speed-ymax" x="4" y="18" fill="var(--text-secondary)" font-size="11">1 KiB/s</text>
                   <text id="insp-speed-ymid" x="4" y="82" fill="var(--text-secondary)" font-size="11">512 B/s</text>
                   <text x="4" y="145" fill="var(--text-secondary)" font-size="11">0 B/s</text>
                   <text x="60" y="159" fill="var(--text-secondary)" font-size="11">-60s</text>
@@ -294,7 +283,7 @@
 
             <div id="insp-pane-peers" class="hidden table-wrap">
               <table>
-                <thead><tr><th>Remote</th><th>Local</th><th>WAN Interface</th><th>Proto</th><th>Client</th><th>Flags</th><th>DL</th><th>UL</th><th>Progress</th></tr></thead>
+                <thead><tr><th>Remote</th><th>Local</th><th>Connection</th><th>Proto</th><th>Client</th><th>Flags</th><th>DL</th><th>UL</th><th>Progress</th></tr></thead>
                 <tbody id="insp-peers-tbody"></tbody>
               </table>
             </div>
@@ -309,13 +298,13 @@
         </section>
       </div>
 
-      <aside id="wan-rail" class="wan-rail" aria-label="WAN link telemetry rail">
+      <aside id="wan-rail" class="wan-rail" aria-label="Connections telemetry rail">
         <div class="rail-hdr">
-          <h2>WAN Links</h2>
-          <span id="rail-summary" class="pane-sub">0 healthy</span>
+          <h2>Connections</h2>
+          <span id="rail-summary" class="pane-sub">0 online</span>
         </div>
         <div id="wan-rail-list" class="wan-rail-list">
-          <div class="wan-rail-empty">Discovering WAN interfaces...</div>
+          <div class="wan-rail-empty">Discovering connections...</div>
         </div>
       </aside>
     </div>
@@ -325,23 +314,23 @@
     <div class="surface-block">
       <div class="pane-hdr">
         <div class="pane-title-group">
-          <h2>Throughput by WAN</h2>
-          <div class="seg-group" role="group" aria-label="WAN chart direction">
+          <h2>Throughput by Connection</h2>
+          <div class="seg-group" role="group" aria-label="Connection chart direction">
             <button id="wans-mode-dl" type="button" class="seg-btn active">Download</button>
             <button id="wans-mode-ul" type="button" class="seg-btn">Upload</button>
           </div>
-          <span class="pane-stat">Total <strong id="wans-chart-total" class="mono">0 bit/s</strong></span>
+          <span class="pane-stat">Total <strong id="wans-chart-total" class="mono">0 B/s</strong></span>
         </div>
-        <span class="pane-sub">Interface rates come from kernel byte counters, shown in bits per second.</span>
+        <span class="pane-sub">Combined connection speed over the last 2 minutes.</span>
       </div>
       <div class="chart-well">
-        <svg id="wans-chart-svg" class="wans-svg" viewBox="0 0 960 220" preserveAspectRatio="none" role="img" aria-label="Throughput by WAN stacked chart">
+        <svg id="wans-chart-svg" class="wans-svg" viewBox="0 0 960 220" preserveAspectRatio="none" role="img" aria-label="Throughput by connection stacked chart">
           <line x1="68" y1="16" x2="946" y2="16" stroke="var(--border)" stroke-dasharray="3 3"></line>
           <line x1="68" y1="102" x2="946" y2="102" stroke="var(--border)" stroke-dasharray="3 3"></line>
           <line x1="68" y1="188" x2="946" y2="188" stroke="var(--border)"></line>
-          <text id="wans-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 Mbit/s</text>
-          <text id="wans-y-mid" x="4" y="106" fill="var(--text-secondary)" font-size="11">500 kbit/s</text>
-          <text x="4" y="191" fill="var(--text-secondary)" font-size="11">0 bit/s</text>
+          <text id="wans-y-max" x="4" y="20" fill="var(--text-secondary)" font-size="11">1 MiB/s</text>
+          <text id="wans-y-mid" x="4" y="106" fill="var(--text-secondary)" font-size="11">512 KiB/s</text>
+          <text x="4" y="191" fill="var(--text-secondary)" font-size="11">0 B/s</text>
           <text x="68" y="209" fill="var(--text-secondary)" font-size="11">-2 min</text>
           <text x="500" y="209" fill="var(--text-secondary)" font-size="11">-1 min</text>
           <text x="922" y="209" fill="var(--text-secondary)" font-size="11">now</text>
@@ -355,15 +344,28 @@
       <div id="wans-chart-legend" class="chart-legend"></div>
     </div>
 
+    <section id="flow-section" class="surface-block" aria-label="Live traffic flow">
+      <div class="pane-hdr">
+        <div class="pane-title-group">
+          <h2>Live Traffic Flow</h2>
+          <span id="flow-summary" class="pane-sub">Swarm → Active Connections → JumpUp</span>
+        </div>
+        <button id="btn-toggle-flow" type="button" class="btn btn-sm" aria-expanded="true" aria-controls="flow-collapsible">Hide</button>
+      </div>
+      <div id="flow-collapsible" class="flow-well">
+        <svg id="flow-svg" class="flow-svg" viewBox="0 0 500 246" role="img" aria-label="Live multi-connection traffic flow"></svg>
+      </div>
+    </section>
+
     <div class="section-hdr">
-      <h2>WAN Interfaces</h2>
+      <h2>Connections</h2>
       <div class="toolbar-group">
-        <span id="iface-summary" class="pane-sub">0 interfaces active</span>
+        <span id="iface-summary" class="pane-sub">0 online</span>
         <button id="btn-toggle-inactive-wans" type="button" class="btn btn-sm hidden">Show inactive</button>
       </div>
     </div>
     <div id="interfaces-grid" class="wans-matrix">
-      <div class="empty-cell">Loading network interfaces...</div>
+      <div class="empty-cell">Loading connections...</div>
     </div>
   </section>
 
@@ -371,7 +373,7 @@
     <div class="surface-block">
       <div class="section-hdr" style="margin-top:0;">
         <div class="pane-title-group">
-          <h2>MPTCP &amp; Optional VPS Tunnel</h2>
+          <h2>Optional Single-Stream Bonding (MPTCP / VPS)</h2>
           <span id="mptcp-optional-badge" class="pill pill-info">Optional Advanced Feature</span>
         </div>
         <span id="mptcp-status-pill" class="pill">Checking...</span>
@@ -482,8 +484,8 @@
             <option value="ERROR">ERROR</option>
             <option value="CRITICAL">CRITICAL</option>
           </select>
-          <select id="alert-iface-filter" aria-label="Filter log by interface" style="width:auto;">
-            <option value="ALL">All Interfaces</option>
+          <select id="alert-iface-filter" aria-label="Filter log by connection" style="width:auto;">
+            <option value="ALL">All Connections</option>
           </select>
           <button id="btn-refresh-alerts" type="button" class="btn btn-sm">Refresh Log</button>
         </div>
@@ -656,7 +658,7 @@
       </div>
       <div class="onb-steps" aria-label="Setup steps">
         <span id="onb-step-ind-1" class="pill pill-info">1. Storage</span>
-        <span id="onb-step-ind-2" class="pill">2. WANs</span>
+        <span id="onb-step-ind-2" class="pill">2. Connections</span>
         <span id="onb-step-ind-3" class="pill">3. Finish</span>
       </div>
     </div>
@@ -678,7 +680,7 @@
     </div>
 
     <div id="onb-step-2" class="onb-step-pane hidden">
-      <p class="pane-sub" style="margin:0 0 10px;">Enable or disable detected WAN links and mark cellular/capped connections as metered.</p>
+      <p class="pane-sub" style="margin:0 0 10px;">Enable or disable detected connections and mark cellular or capped links as metered.</p>
       <div id="onb-wan-list" class="onb-wan-list"></div>
     </div>
 

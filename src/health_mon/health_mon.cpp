@@ -12,8 +12,22 @@ namespace jumpup::health_mon {
 
 namespace {
 
-std::string policy_lookup_key(const platform::PlatformInterfaceInfo& info) {
-    return !info.name.empty() ? info.name : info.native_id;
+config::InterfacePolicyConfig find_interface_policy(
+    const config::JumpUpConfig& cfg,
+    const platform::PlatformInterfaceInfo& info) {
+    if (!info.name.empty()) {
+        if (const auto it = cfg.interfaces.find(info.name);
+            it != cfg.interfaces.end()) {
+            return it->second;
+        }
+    }
+    if (!info.native_id.empty()) {
+        if (const auto it = cfg.interfaces.find(info.native_id);
+            it != cfg.interfaces.end()) {
+            return it->second;
+        }
+    }
+    return config::InterfacePolicyConfig{};
 }
 
 bool has_usable_ip(const platform::PlatformInterfaceInfo& info) noexcept {
@@ -277,12 +291,8 @@ void HealthMonitor::on_interfaces_updated(
             if (key.empty()) {
                 continue;
             }
-            const std::string pkey = policy_lookup_key(info);
-            config::InterfacePolicyConfig policy{};
-            if (const auto pit = cached_config_.interfaces.find(pkey);
-                pit != cached_config_.interfaces.end()) {
-                policy = pit->second;
-            }
+            const config::InterfacePolicyConfig policy =
+                find_interface_policy(cached_config_, info);
 
             auto old_it = tracks_.find(key);
             InterfaceTrack track{};
@@ -789,12 +799,8 @@ void HealthMonitor::handle_config_event(const config::ConfigChangeEvent& ev) {
 
         for (auto& [key, track] : tracks_) {
             (void)key;
-            const std::string pkey = policy_lookup_key(track.info);
-            config::InterfacePolicyConfig next_policy{};
-            if (const auto pit = cached_config_.interfaces.find(pkey);
-                pit != cached_config_.interfaces.end()) {
-                next_policy = pit->second;
-            }
+            const config::InterfacePolicyConfig next_policy =
+                find_interface_policy(cached_config_, track.info);
             track.policy = next_policy;
 
             if (!next_policy.enabled &&

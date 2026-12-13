@@ -41,8 +41,22 @@ std::string to_lower_copy(std::string_view sv) {
     return out;
 }
 
-std::string policy_lookup_key(const platform::PlatformInterfaceInfo& info) {
-    return !info.name.empty() ? info.name : info.native_id;
+config::InterfacePolicyConfig find_interface_policy(
+    const config::JumpUpConfig& cfg,
+    const platform::PlatformInterfaceInfo& info) {
+    if (!info.name.empty()) {
+        if (const auto it = cfg.interfaces.find(info.name);
+            it != cfg.interfaces.end()) {
+            return it->second;
+        }
+    }
+    if (!info.native_id.empty()) {
+        if (const auto it = cfg.interfaces.find(info.native_id);
+            it != cfg.interfaces.end()) {
+            return it->second;
+        }
+    }
+    return config::InterfacePolicyConfig{};
 }
 
 bool platform_info_differs(const platform::PlatformInterfaceInfo& a,
@@ -680,12 +694,8 @@ void NetDiscover::handle_platform_event(
             return;
         }
         apply_gateway_cache_locked(key, info);
-        const std::string pkey = policy_lookup_key(info);
-        config::InterfacePolicyConfig policy{};
-        if (const auto pit = cached_config_.interfaces.find(pkey);
-            pit != cached_config_.interfaces.end()) {
-            policy = pit->second;
-        }
+        const config::InterfacePolicyConfig policy =
+            find_interface_policy(cached_config_, info);
 
         DiscoveredInterface updated{};
         updated.platform_info = info;
@@ -749,12 +759,8 @@ void NetDiscover::handle_config_event(const config::ConfigChangeEvent& ev) {
 
         const auto now = std::chrono::steady_clock::now();
         for (auto& [key, entry] : interfaces_) {
-            const std::string pkey = policy_lookup_key(entry.platform_info);
-            config::InterfacePolicyConfig next_policy{};
-            if (const auto pit = cached_config_.interfaces.find(pkey);
-                pit != cached_config_.interfaces.end()) {
-                next_policy = pit->second;
-            }
+            const config::InterfacePolicyConfig next_policy =
+                find_interface_policy(cached_config_, entry.platform_info);
             const uint32_t next_mark =
                 resolve_effective_fwmark(entry.platform_info, next_policy);
             const common::RouteTableId next_table =
@@ -1253,12 +1259,8 @@ NetDiscover::reconcile_snapshot_locked(
         platform::PlatformInterfaceInfo info = raw_info;
         apply_gateway_cache_locked(key, info);
 
-        const std::string pkey = policy_lookup_key(info);
-        config::InterfacePolicyConfig policy{};
-        if (const auto pit = cached_config_.interfaces.find(pkey);
-            pit != cached_config_.interfaces.end()) {
-            policy = pit->second;
-        }
+        const config::InterfacePolicyConfig policy =
+            find_interface_policy(cached_config_, info);
 
         DiscoveredInterface entry{};
         entry.platform_info = info;

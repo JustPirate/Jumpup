@@ -63,6 +63,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(WIN32)
+    set(_jumpup_win_icon "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/jumpup.ico")
+    set(_jumpup_win_manifest "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/jumpup.manifest")
+    set(JUMPUP_WIN_ICON_PATH "${_jumpup_win_icon}")
+    set(JUMPUP_RC_DESCRIPTION "JumpUp Multi-WAN BitTorrent Daemon")
+    set(JUMPUP_RC_INTERNAL_NAME "jumpup")
+    set(JUMPUP_RC_ORIGINAL_FILENAME "jumpup.exe")
+    if(MINGW)
+        set(JUMPUP_RC_MANIFEST_DIRECTIVE "1 24 \"${_jumpup_win_manifest}\"")
+    else()
+        set(JUMPUP_RC_MANIFEST_DIRECTIVE "")
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/packaging/windows")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/jumpup.rc.in"
+        "${CMAKE_BINARY_DIR}/packaging/windows/jumpup.rc"
+        @ONLY
+    )
+    target_sources(jumpup PRIVATE "${CMAKE_BINARY_DIR}/packaging/windows/jumpup.rc")
+    if(MSVC)
+        target_sources(jumpup PRIVATE "${_jumpup_win_manifest}")
+    endif()
     target_compile_definitions(jumpup PRIVATE _WIN32_WINNT=0x0601)
     target_link_libraries(jumpup PRIVATE ws2_32)
 endif()

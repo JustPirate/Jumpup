@@ -5,6 +5,7 @@
 #include "jumpup/common/types.hpp"
 #include "jumpup/config/config.hpp"
 #include "jumpup/diag/error_formatter.hpp"
+#include "jumpup/platform/types.hpp"
 #include "jumpup/stats/json.hpp"
 #include "jumpup/stats/websocket.hpp"
 
@@ -44,6 +45,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <objbase.h>
+#include <shobjidl.h>
 #include <io.h>
 #else
 #include <arpa/inet.h>
@@ -52,7 +55,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <signal.h>
 #include <sys/wait.h>
 #endif
@@ -688,6 +691,189 @@ struct BrowseShortcut {
     std::string path;
 };
 
+struct NativePickerResult {
+    bool ok = false;
+    bool cancelled = false;
+    int err_no = 0;
+    std::string error{};
+    std::string path{};
+};
+
+#if defined(_WIN32)
+std::wstring utf8_to_wide(std::string_view utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const int len = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+        static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(len), L'\0');
+    const int written = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+        static_cast<int>(utf8.size()), out.data(), len);
+    if (written <= 0) {
+        return {};
+    }
+    return out;
+}
+
+std::string wide_to_utf8(std::wstring_view wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int len = ::WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(),
+        static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(len), '\0');
+    const int written = ::WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(),
+        static_cast<int>(wide.size()), out.data(), len, nullptr, nullptr);
+    if (written <= 0) {
+        return {};
+    }
+    return out;
+}
+
+std::vector<std::string> collect_windows_drive_roots() {
+    std::vector<std::string> roots;
+    const DWORD needed = ::GetLogicalDriveStringsW(0, nullptr);
+    if (needed == 0u) {
+        return roots;
+    }
+    std::vector<wchar_t> buf(static_cast<std::size_t>(needed) + 1u, L'\0');
+    const DWORD got = ::GetLogicalDriveStringsW(needed, buf.data());
+    if (got == 0u) {
+        return roots;
+    }
+
+    DWORD prev_err_mode = 0;
+    const BOOL restored_ok =
+        ::SetThreadErrorMode(SEM_FAILCRITICALERRORS, &prev_err_mode);
+
+    const wchar_t* cur = buf.data();
+    const wchar_t* const end = buf.data() + std::min<std::size_t>(got, buf.size());
+    while (cur < end && *cur != L'\0') {
+        const std::size_t len = std::wcslen(cur);
+        const UINT dtype = ::GetDriveTypeW(cur);
+        if (dtype != DRIVE_UNKNOWN && dtype != DRIVE_NO_ROOT_DIR) {
+            const DWORD attrs = ::GetFileAttributesW(cur);
+            if (attrs != INVALID_FILE_ATTRIBUTES &&
+                (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+                std::string utf8 = wide_to_utf8(std::wstring_view(cur, len));
+                if (!utf8.empty()) {
+                    roots.push_back(std::move(utf8));
+                }
+            }
+        }
+        cur += len + 1u;
+    }
+
+    if (restored_ok) {
+        (void)::SetThreadErrorMode(prev_err_mode, nullptr);
+    }
+    return roots;
+}
+
+NativePickerResult run_windows_dir_picker(const std::string& initial_path) {
+    NativePickerResult out{};
+    std::thread picker_thread([&]() {
+        const HRESULT hr_init = ::CoInitializeEx(
+            nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const bool should_uninit = SUCCEEDED(hr_init);
+        if (FAILED(hr_init) && hr_init != RPC_E_CHANGED_MODE) {
+            out.err_no = EIO;
+            out.error = "CoInitializeEx failed";
+            return;
+        }
+
+        IFileOpenDialog* dlg = nullptr;
+        HRESULT hr = ::CoCreateInstance(
+            CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&dlg));
+        if (FAILED(hr) || dlg == nullptr) {
+            if (should_uninit) {
+                ::CoUninitialize();
+            }
+            out.err_no = EIO;
+            out.error = "Failed to create Windows folder picker dialog";
+            return;
+        }
+
+        DWORD options = 0;
+        if (SUCCEEDED(dlg->GetOptions(&options))) {
+            (void)dlg->SetOptions(options | FOS_PICKFOLDERS |
+                                  FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        } else {
+            (void)dlg->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                                  FOS_PATHMUSTEXIST);
+        }
+        (void)dlg->SetTitle(L"Select JumpUp Download Folder");
+
+        if (!initial_path.empty()) {
+            const std::wstring winit = utf8_to_wide(initial_path);
+            if (!winit.empty()) {
+                IShellItem* init_item = nullptr;
+                if (SUCCEEDED(::SHCreateItemFromParsingName(
+                        winit.c_str(), nullptr, IID_PPV_ARGS(&init_item))) &&
+                    init_item != nullptr) {
+                    (void)dlg->SetFolder(init_item);
+                    init_item->Release();
+                }
+            }
+        }
+
+        hr = dlg->Show(nullptr);
+        if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            out.ok = true;
+            out.cancelled = true;
+        } else if (FAILED(hr)) {
+            out.err_no = EIO;
+            out.error = "Windows folder picker dialog failed";
+        } else {
+            IShellItem* item = nullptr;
+            hr = dlg->GetResult(&item);
+            if (SUCCEEDED(hr) && item != nullptr) {
+                PWSTR psz_path = nullptr;
+                hr = item->GetDisplayName(SIGDN_FILESYSPATH, &psz_path);
+                if (SUCCEEDED(hr) && psz_path != nullptr) {
+                    std::string utf8 = wide_to_utf8(psz_path);
+                    ::CoTaskMemFree(psz_path);
+                    if (utf8.empty()) {
+                        out.err_no = EIO;
+                        out.error =
+                            "Selected folder path could not be converted to UTF-8";
+                    } else {
+                        out.ok = true;
+                        out.cancelled = false;
+                        out.path = std::move(utf8);
+                    }
+                } else {
+                    out.err_no = EIO;
+                    out.error = "Failed to read selected folder path";
+                }
+                item->Release();
+            } else {
+                out.err_no = EIO;
+                out.error = "Failed to retrieve selected folder";
+            }
+        }
+
+        dlg->Release();
+        if (should_uninit) {
+            ::CoUninitialize();
+        }
+    });
+    picker_thread.join();
+    return out;
+}
+#endif
+
 std::vector<BrowseShortcut> collect_browse_shortcuts() {
     std::vector<BrowseShortcut> out;
     std::set<std::string> seen;
@@ -729,7 +915,15 @@ std::vector<BrowseShortcut> collect_browse_shortcuts() {
         try_add("Videos", home / "Videos");
     }
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    for (const auto& drive : collect_windows_drive_roots()) {
+        const std::wstring wdrive = utf8_to_wide(drive);
+        const std::filesystem::path dp =
+            wdrive.empty() ? std::filesystem::path(drive)
+                           : std::filesystem::path(wdrive);
+        try_add(drive, dp);
+    }
+#else
     std::vector<std::filesystem::path> mount_roots = {
         std::filesystem::path("/media"),
         std::filesystem::path("/mnt"),
@@ -764,86 +958,34 @@ std::vector<BrowseShortcut> collect_browse_shortcuts() {
     return out;
 }
 
-#if defined(__linux__)
-struct NativePickerBinary {
-    std::string tool;
-    std::string path;
-};
-
-std::optional<NativePickerBinary> find_native_picker_binary() {
-    if (getenv_nonempty_str("DISPLAY").empty() &&
-        getenv_nonempty_str("WAYLAND_DISPLAY").empty()) {
-        return std::nullopt;
-    }
-    const std::string path_env = getenv_nonempty_str("PATH");
-    if (path_env.empty()) {
-        return std::nullopt;
-    }
-    for (const char* tool : {"zenity", "kdialog"}) {
-        std::size_t pos = 0;
-        while (pos <= path_env.size()) {
-            const std::size_t colon = path_env.find(':', pos);
-            const std::size_t end =
-                (colon == std::string::npos) ? path_env.size() : colon;
-            const std::string_view dir(path_env.data() + pos, end - pos);
-            if (!dir.empty()) {
-                const std::filesystem::path cand =
-                    std::filesystem::path(dir) / tool;
-                std::error_code ec;
-                if (std::filesystem::exists(cand, ec) && !ec &&
-                    !std::filesystem::is_directory(cand, ec) && !ec &&
-                    ::access(cand.c_str(), X_OK) == 0) {
-                    return NativePickerBinary{tool, cand.string()};
-                }
-            }
-            if (colon == std::string::npos) {
-                break;
-            }
-            pos = colon + 1u;
-        }
-    }
-    return std::nullopt;
-}
-
-struct NativePickerResult {
-    bool ok = false;
-    bool cancelled = false;
-    int err_no = 0;
-    std::string error{};
-    std::string path{};
-};
-
-NativePickerResult run_native_dir_picker(
-    const NativePickerBinary& picker,
-    const std::string& initial_path,
-    const std::atomic<bool>& stop_requested) {
+#if defined(__linux__) || defined(__APPLE__)
+NativePickerResult run_posix_picker_command(
+    std::vector<std::string> args,
+    const std::atomic<bool>& stop_requested,
+    std::chrono::seconds timeout = std::chrono::seconds(90)) {
     NativePickerResult out{};
+    if (args.empty()) {
+        out.err_no = EINVAL;
+        out.error = "empty picker command";
+        return out;
+    }
+
     int pipefds[2]{-1, -1};
+#if defined(__linux__)
     if (::pipe2(pipefds, O_CLOEXEC) != 0) {
         out.err_no = errno;
         out.error = "failed to create native picker pipe";
         return out;
     }
-
-    std::vector<std::string> args;
-    args.push_back(picker.path);
-    if (picker.tool == "zenity") {
-        args.emplace_back("--file-selection");
-        args.emplace_back("--directory");
-        args.emplace_back("--title=Select JumpUp Download Folder");
-        if (!initial_path.empty()) {
-            std::string fn = initial_path;
-            if (fn.back() != '/') {
-                fn.push_back('/');
-            }
-            args.emplace_back("--filename=" + fn);
-        }
-    } else {
-        args.emplace_back("--getexistingdirectory");
-        args.emplace_back(initial_path.empty() ? "/" : initial_path);
-        args.emplace_back("--title");
-        args.emplace_back("Select JumpUp Download Folder");
+#else
+    if (::pipe(pipefds) != 0) {
+        out.err_no = errno;
+        out.error = "failed to create native picker pipe";
+        return out;
     }
+    (void)set_cloexec(pipefds[0]);
+    (void)set_cloexec(pipefds[1]);
+#endif
 
     std::vector<char*> c_args;
     c_args.reserve(args.size() + 1u);
@@ -877,7 +1019,7 @@ NativePickerResult run_native_dir_picker(
         } else {
             (void)::fcntl(STDOUT_FILENO, F_SETFD, 0);
         }
-        ::execvp(c_args[0], c_args.data());
+        ::execv(c_args[0], c_args.data());
         ::_exit(127);
     }
 
@@ -888,8 +1030,7 @@ NativePickerResult run_native_dir_picker(
     }
 
     std::string stdout_buf;
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(90);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     bool child_done = false;
     int child_status = 0;
 
@@ -976,6 +1117,140 @@ NativePickerResult run_native_dir_picker(
     out.cancelled = false;
     out.path = std::move(stdout_buf);
     return out;
+}
+#endif
+
+#if defined(__linux__)
+struct NativePickerBinary {
+    std::string tool;
+    std::string path;
+};
+
+std::optional<NativePickerBinary> find_native_picker_binary() {
+    if (getenv_nonempty_str("DISPLAY").empty() &&
+        getenv_nonempty_str("WAYLAND_DISPLAY").empty()) {
+        return std::nullopt;
+    }
+    const std::string path_env = getenv_nonempty_str("PATH");
+    if (path_env.empty()) {
+        return std::nullopt;
+    }
+    for (const char* tool : {"zenity", "kdialog"}) {
+        std::size_t pos = 0;
+        while (pos <= path_env.size()) {
+            const std::size_t colon = path_env.find(':', pos);
+            const std::size_t end =
+                (colon == std::string::npos) ? path_env.size() : colon;
+            const std::string_view dir(path_env.data() + pos, end - pos);
+            if (!dir.empty()) {
+                const std::filesystem::path cand =
+                    std::filesystem::path(dir) / tool;
+                std::error_code ec;
+                if (std::filesystem::exists(cand, ec) && !ec &&
+                    !std::filesystem::is_directory(cand, ec) && !ec &&
+                    ::access(cand.c_str(), X_OK) == 0) {
+                    return NativePickerBinary{tool, cand.string()};
+                }
+            }
+            if (colon == std::string::npos) {
+                break;
+            }
+            pos = colon + 1u;
+        }
+    }
+    return std::nullopt;
+}
+
+NativePickerResult run_native_dir_picker(
+    const NativePickerBinary& picker,
+    const std::string& initial_path,
+    const std::atomic<bool>& stop_requested) {
+    std::vector<std::string> args;
+    args.push_back(picker.path);
+    if (picker.tool == "zenity") {
+        args.emplace_back("--file-selection");
+        args.emplace_back("--directory");
+        args.emplace_back("--title=Select JumpUp Download Folder");
+        if (!initial_path.empty()) {
+            std::string fn = initial_path;
+            if (fn.back() != '/') {
+                fn.push_back('/');
+            }
+            args.emplace_back("--filename=" + fn);
+        }
+    } else {
+        args.emplace_back("--getexistingdirectory");
+        args.emplace_back(initial_path.empty() ? "/" : initial_path);
+        args.emplace_back("--title");
+        args.emplace_back("Select JumpUp Download Folder");
+    }
+    return run_posix_picker_command(std::move(args), stop_requested);
+}
+#elif defined(__APPLE__)
+bool is_macos_gui_session_available() {
+    if (::access("/usr/bin/osascript", X_OK) != 0) {
+        return false;
+    }
+    if (!getenv_nonempty_str("SSH_CONNECTION").empty() ||
+        !getenv_nonempty_str("SSH_TTY").empty()) {
+        return false;
+    }
+    const std::atomic<bool> never_stop{false};
+    const NativePickerResult mgr = run_posix_picker_command(
+        {"/bin/launchctl", "managername"}, never_stop,
+        std::chrono::seconds(1));
+    if (mgr.ok && !mgr.cancelled) {
+        std::string trimmed = mgr.path;
+        while (!trimmed.empty() &&
+               (trimmed.back() == ' ' || trimmed.back() == '\t')) {
+            trimmed.pop_back();
+        }
+        return trimmed == "Aqua";
+    }
+    return !getenv_nonempty_str("SECURITYSESSIONID").empty() ||
+           !getenv_nonempty_str("__CFBundleIdentifier").empty() ||
+           !getenv_nonempty_str("TERM_PROGRAM").empty();
+}
+
+std::optional<std::string> escape_applescript_string(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size() + 8u);
+    for (const unsigned char ch : sv) {
+        if (ch < 0x20u || ch == 0x7Fu) {
+            return std::nullopt;
+        }
+        if (ch == '\\' || ch == '"') {
+            out.push_back('\\');
+        }
+        out.push_back(static_cast<char>(ch));
+    }
+    return out;
+}
+
+NativePickerResult run_macos_dir_picker(
+    const std::string& initial_path,
+    const std::atomic<bool>& stop_requested) {
+    std::string script;
+    const auto escaped_init = initial_path.empty()
+                                  ? std::nullopt
+                                  : escape_applescript_string(initial_path);
+    if (escaped_init.has_value()) {
+        script =
+            "try\n"
+            "return POSIX path of (choose folder with prompt \"Select Download Folder\" "
+            "default location (POSIX file \"" +
+            *escaped_init +
+            "\"))\n"
+            "on error errMsg number errNum\n"
+            "if errNum is -128 then error errMsg number errNum\n"
+            "return POSIX path of (choose folder with prompt \"Select Download Folder\")\n"
+            "end try";
+    } else {
+        script =
+            "POSIX path of (choose folder with prompt \"Select Download Folder\")";
+    }
+    return run_posix_picker_command(
+        {"/usr/bin/osascript", "-e", std::move(script)}, stop_requested);
 }
 #endif
 
@@ -1480,7 +1755,11 @@ std::optional<ParsedOrigin> parse_origin(std::string_view raw) {
 }
 
 bool is_loopback_host_lower(std::string_view host_lower) noexcept {
-    if (host_lower == "localhost" || host_lower == "::1") {
+    if (host_lower == "localhost" || host_lower == "::1" ||
+        host_lower == "jumpup.localhost") {
+        return true;
+    }
+    if (host_lower.size() > 10u && host_lower.ends_with(".localhost")) {
         return true;
     }
     return is_valid_ipv4_literal_sv(host_lower) &&
@@ -2240,10 +2519,17 @@ private:
                 deps.config_mgr->interface_policy(snap->native_id).has_value()) {
                 return snap->native_id;
             }
+            if (!snap->native_id.empty() &&
+                platform::is_valid_native_id(snap->native_id)) {
+                return snap->native_id;
+            }
             if (!snap->ifname.empty()) {
                 return snap->ifname;
             }
-            return snap->native_id;
+            if (!snap->native_id.empty()) {
+                return snap->native_id;
+            }
+            return std::nullopt;
         }
         if (deps.config_mgr->interface_policy(name).has_value()) {
             return std::string(name);
@@ -2532,6 +2818,30 @@ private:
             r.status_code = 204;
             r.status_text = "No Content";
             r.omit_content_type = true;
+            return r;
+        }
+
+        if (raw_path == "/favicon.svg") {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            HttpResponse r{};
+            r.status_code = 200;
+            r.status_text = "OK";
+            r.content_type = "image/svg+xml; charset=utf-8";
+            r.body = std::string(favicon_svg());
+            return r;
+        }
+
+        if (raw_path == "/manifest.webmanifest") {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            HttpResponse r{};
+            r.status_code = 200;
+            r.status_text = "OK";
+            r.content_type = "application/manifest+json; charset=utf-8";
+            r.body = std::string(manifest_webmanifest());
             return r;
         }
 
@@ -4103,11 +4413,67 @@ private:
                     show_hidden = (it->second == "1" || it->second == "true");
                 }
 
+                bool native_picker_avail = false;
+#if defined(__linux__)
+                if (auth_ctx.is_loopback &&
+                    find_native_picker_binary().has_value()) {
+                    native_picker_avail = true;
+                }
+#elif defined(__APPLE__)
+                if (auth_ctx.is_loopback &&
+                    is_macos_gui_session_available()) {
+                    native_picker_avail = true;
+                }
+#elif defined(_WIN32)
+                if (auth_ctx.is_loopback) {
+                    native_picker_avail = true;
+                }
+#endif
+
                 std::string requested_path;
                 if (const auto it = qparams->find("path");
                     it != qparams->end()) {
                     requested_path = trim_ascii(it->second);
                 }
+
+#if defined(_WIN32)
+                if (requested_path == "__drives__") {
+                    stats::JsonArray shortcuts_arr;
+                    for (const auto& sc : collect_browse_shortcuts()) {
+                        stats::JsonObject o;
+                        o.emplace("label", sc.label);
+                        o.emplace("path", sc.path);
+                        shortcuts_arr.emplace_back(std::move(o));
+                    }
+
+                    stats::JsonArray dirs_arr;
+                    for (const auto& drive : collect_windows_drive_roots()) {
+                        const std::wstring wdrive = utf8_to_wide(drive);
+                        const std::filesystem::path dp =
+                            wdrive.empty() ? std::filesystem::path(drive)
+                                           : std::filesystem::path(wdrive);
+                        stats::JsonObject o;
+                        o.emplace("name", drive);
+                        o.emplace("path", drive);
+                        o.emplace("writable", is_dir_writable(dp));
+                        dirs_arr.emplace_back(std::move(o));
+                    }
+
+                    stats::JsonObject res_obj;
+                    res_obj.emplace("current_path", "__drives__");
+                    res_obj.emplace("parent_path", "");
+                    res_obj.emplace("writable", false);
+                    res_obj.emplace("available_bytes", uint64_t{0});
+                    res_obj.emplace("total_bytes", uint64_t{0});
+                    res_obj.emplace("native_picker_available",
+                                    native_picker_avail);
+                    res_obj.emplace("shortcuts", std::move(shortcuts_arr));
+                    res_obj.emplace("directories", std::move(dirs_arr));
+                    return HttpResponse::json(
+                        200, "OK",
+                        stats::dump_json(stats::JsonValue(std::move(res_obj))));
+                }
+#endif
 
                 std::filesystem::path target_dir;
                 if (!requested_path.empty()) {
@@ -4164,6 +4530,12 @@ private:
                             getenv_nonempty_str("USERPROFILE");
                         !prof.empty()) {
                         candidates.emplace_back(prof);
+                    }
+                    for (const auto& drive : collect_windows_drive_roots()) {
+                        const std::wstring wdrive = utf8_to_wide(drive);
+                        candidates.push_back(
+                            wdrive.empty() ? std::filesystem::path(drive)
+                                           : std::filesystem::path(wdrive));
                     }
                     candidates.emplace_back("C:\\");
 #else
@@ -4232,6 +4604,11 @@ private:
                 if (!parent.empty() && parent != target_dir) {
                     parent_str = parent.string();
                 }
+#if defined(_WIN32)
+                else if (target_dir == target_dir.root_path()) {
+                    parent_str = "__drives__";
+                }
+#endif
 
                 uint64_t avail_bytes = 0;
                 uint64_t total_bytes = 0;
@@ -4243,13 +4620,6 @@ private:
                         total_bytes = si.capacity;
                     }
                 }
-
-                bool native_picker_avail = false;
-#if defined(__linux__)
-                if (auth_ctx.is_loopback && find_native_picker_binary().has_value()) {
-                    native_picker_avail = true;
-                }
-#endif
 
                 stats::JsonArray shortcuts_arr;
                 for (const auto& sc : collect_browse_shortcuts()) {
@@ -4371,6 +4741,7 @@ private:
                         403, "Forbidden",
                         "System folder picker is only available from local loopback");
                 }
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 #if defined(__linux__)
                 const auto picker = find_native_picker_binary();
                 if (!picker.has_value()) {
@@ -4378,6 +4749,13 @@ private:
                         501, "Not Implemented",
                         "No desktop folder dialog tool (zenity/kdialog) is available");
                 }
+#elif defined(__APPLE__)
+                if (!is_macos_gui_session_available()) {
+                    return HttpResponse::json_error(
+                        501, "Not Implemented",
+                        "No macOS desktop GUI session is available for the folder dialog");
+                }
+#endif
 
                 std::string initial_path =
                     deps.config_mgr->snapshot().general.save_dir;
@@ -4388,7 +4766,8 @@ private:
                                 parsed.value().as_object()->find("initial_path");
                             it != parsed.value().as_object()->end()) {
                             if (const auto* s = it->second.as_string();
-                                s != nullptr && !s->empty()) {
+                                s != nullptr && !s->empty() &&
+                                *s != "__drives__") {
                                 if (auto exp = expand_browse_path(*s);
                                     exp.has_value() && exp->is_absolute()) {
                                     std::error_code ec;
@@ -4407,6 +4786,11 @@ private:
                         !std::filesystem::is_directory(initial_path, ec) ||
                         ec) {
                         initial_path = getenv_nonempty_str("HOME");
+#if defined(_WIN32)
+                        if (initial_path.empty()) {
+                            initial_path = getenv_nonempty_str("USERPROFILE");
+                        }
+#endif
                     }
                 }
 
@@ -4424,8 +4808,15 @@ private:
                     }
                 } guard{native_picker_active};
 
+#if defined(__linux__)
                 const auto res = run_native_dir_picker(
                     *picker, initial_path, stop_requested);
+#elif defined(__APPLE__)
+                const auto res =
+                    run_macos_dir_picker(initial_path, stop_requested);
+#elif defined(_WIN32)
+                const auto res = run_windows_dir_picker(initial_path);
+#endif
                 if (!res.ok) {
                     return HttpResponse::friendly_errno_error(
                         500, "Internal Server Error", res.err_no, res.error);

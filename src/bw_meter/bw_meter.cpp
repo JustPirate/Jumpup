@@ -13,6 +13,8 @@ namespace {
 bool is_loopback_counter(const platform::InterfaceCounters& c) {
 #if defined(__linux__)
     return c.native_id == "lo";
+#elif defined(__APPLE__)
+    return c.native_id == "lo0";
 #else
     (void)c;
     return false;
@@ -491,12 +493,20 @@ std::string BwMeter::resolve_track_key_locked(
 }
 
 void BwMeter::apply_policy_to_track_locked(InterfaceTrack& track) const {
-    const std::string pkey =
-        !track.bw.ifname.empty() ? track.bw.ifname : track.bw.native_id;
     config::InterfacePolicyConfig policy{};
-    if (const auto it = cached_config_.interfaces.find(pkey);
-        it != cached_config_.interfaces.end()) {
-        policy = it->second;
+    bool found = false;
+    if (!track.bw.ifname.empty()) {
+        if (const auto it = cached_config_.interfaces.find(track.bw.ifname);
+            it != cached_config_.interfaces.end()) {
+            policy = it->second;
+            found = true;
+        }
+    }
+    if (!found && !track.bw.native_id.empty()) {
+        if (const auto it = cached_config_.interfaces.find(track.bw.native_id);
+            it != cached_config_.interfaces.end()) {
+            policy = it->second;
+        }
     }
     track.bw.is_metered = policy.is_metered;
     track.bw.metered_limit_bytes = policy.metered_limit_bytes;

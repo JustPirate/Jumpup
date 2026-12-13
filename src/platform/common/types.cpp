@@ -230,6 +230,71 @@ bool is_valid_native_id(std::string_view native_id, PlatformOs os) noexcept {
     return validate_native_id(native_id, os).has_value();
 }
 
+common::Result<void> validate_interface_policy_key(std::string_view key) {
+    if (key.find("..") != std::string_view::npos) {
+        return common::Result<void>::err(
+            EINVAL,
+            "interface policy key must not contain '..'");
+    }
+    if (is_valid_native_id(key, PlatformOs::Unknown)) {
+        return common::Result<void>::ok();
+    }
+    if (key.empty() || key.size() > 256u) {
+        return common::Result<void>::err(
+            EINVAL,
+            "interface policy key must be 1..256 bytes");
+    }
+    if (key.front() == '/') {
+        return common::Result<void>::err(
+            EINVAL,
+            "interface policy key must not start with '/'");
+    }
+
+    bool all_ws = true;
+    bool has_ascii_letter = false;
+    bool has_display_char = false;
+
+    for (const char raw_ch : key) {
+        const unsigned char ch = static_cast<unsigned char>(raw_ch);
+        if (ch < 0x20u || ch == 0x7Fu || raw_ch == '\\' || raw_ch == ';') {
+            return common::Result<void>::err(
+                EINVAL,
+                "interface policy key contains disallowed or control characters");
+        }
+        if (std::isspace(ch) == 0) {
+            all_ws = false;
+        }
+        if ((raw_ch >= 'A' && raw_ch <= 'Z') ||
+            (raw_ch >= 'a' && raw_ch <= 'z')) {
+            has_ascii_letter = true;
+        }
+        const bool is_posix_ifchar =
+            (raw_ch >= 'A' && raw_ch <= 'Z') ||
+            (raw_ch >= 'a' && raw_ch <= 'z') ||
+            (raw_ch >= '0' && raw_ch <= '9') ||
+            raw_ch == '.' || raw_ch == '_' || raw_ch == '-';
+        if (!is_posix_ifchar) {
+            has_display_char = true;
+        }
+    }
+
+    if (all_ws) {
+        return common::Result<void>::err(
+            EINVAL,
+            "interface policy key must not be whitespace-only");
+    }
+    if (!has_ascii_letter || !has_display_char) {
+        return common::Result<void>::err(
+            EINVAL,
+            "interface policy key must be a valid native_id (1..15 POSIX chars or {GUID}) or adapter display name");
+    }
+    return common::Result<void>::ok();
+}
+
+bool is_valid_interface_policy_key(std::string_view key) noexcept {
+    return validate_interface_policy_key(key).has_value();
+}
+
 bool is_usable_wan_ipv4(std::string_view ip_str,
                         std::string* out_norm) noexcept {
     if (ip_str.empty() || ip_str.find('\0') != std::string_view::npos) {

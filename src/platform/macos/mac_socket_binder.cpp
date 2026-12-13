@@ -61,8 +61,7 @@ public:
                 }
             }
 
-            if (effective_family == AddressFamily::IPv4 ||
-                effective_family == AddressFamily::Any) {
+            if (effective_family == AddressFamily::IPv4) {
                 if (::setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &opt_idx,
                                  sizeof(opt_idx)) != 0) {
                     return common::Result<void>::err(common::Error::from_errno(
@@ -73,6 +72,45 @@ public:
                                  sizeof(opt_idx)) != 0) {
                     return common::Result<void>::err(common::Error::from_errno(
                         errno, "setsockopt(IPV6_BOUND_IF)"));
+                }
+            } else {
+                bool v4_ok = false;
+                bool v6_ok = false;
+                int last_err = 0;
+
+                if (::setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &opt_idx,
+                                 sizeof(opt_idx)) == 0) {
+                    v4_ok = true;
+                } else {
+                    const int err = errno;
+                    if (err != EAFNOSUPPORT && err != EINVAL &&
+                        err != ENOPROTOOPT) {
+                        return common::Result<void>::err(
+                            common::Error::from_errno(
+                                err, "setsockopt(IP_BOUND_IF)"));
+                    }
+                    last_err = err;
+                }
+
+                if (::setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &opt_idx,
+                                 sizeof(opt_idx)) == 0) {
+                    v6_ok = true;
+                } else {
+                    const int err = errno;
+                    if (err != EAFNOSUPPORT && err != EINVAL &&
+                        err != ENOPROTOOPT) {
+                        return common::Result<void>::err(
+                            common::Error::from_errno(
+                                err, "setsockopt(IPV6_BOUND_IF)"));
+                    }
+                    last_err = err;
+                }
+
+                if (!v4_ok && !v6_ok) {
+                    return common::Result<void>::err(
+                        common::Error::from_errno(
+                            last_err != 0 ? last_err : EINVAL,
+                            "setsockopt(IP_BOUND_IF/IPV6_BOUND_IF)"));
                 }
             }
         }
