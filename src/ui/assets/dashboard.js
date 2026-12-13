@@ -3,10 +3,11 @@
 
   var API_BASE = "/api/v1/";
   var WAN_PALETTE_DARK = ["#83B69A", "#C5A46D", "#7FA4BA", "#CF8580", "#A99AC8", "#95A87D"];
-  var WAN_PALETTE_LIGHT = ["#397653", "#876B3D", "#3B6B85", "#A3423D", "#705A99", "#5B7542"];
+  var WAN_PALETTE_LIGHT = ["#275E3E", "#7A5F33", "#2E5B73", "#94322D", "#5D4886", "#4B6434"];
 
   var state = {
     theme: "dark",
+    mcChartCollapsed: false,
     tabSettingsDirty: false,
     modSettingsDirty: false,
     mptcpDirty: false,
@@ -36,6 +37,7 @@
     wansChartMode: "dl",
     mcHoverIdx: -1,
     wansHoverIdx: -1,
+    addTorrentMode: "magnet",
     selectedBase64: "",
     selectedFileName: "",
     addingTorrent: false,
@@ -43,6 +45,7 @@
     filterStatus: "all",
     filterWan: "ALL",
     filterQuery: "",
+    moreFiltersOpen: false,
     sortKey: "name",
     sortAsc: true,
     selectedIds: Object.create(null),
@@ -50,6 +53,7 @@
     inspectorTab: "general",
     inspectorData: null,
     pendingRemoveIds: [],
+    focusStack: [],
     ws: null,
     wsConnected: false,
     wsReconnecting: false,
@@ -99,6 +103,25 @@
     return el;
   }
 
+  function makeFolderSvg() {
+    var svg = makeSvgEl("svg", {
+      class: "ico dir-folder-ico",
+      width: "15",
+      height: "15",
+      viewBox: "0 0 16 16",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.6",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true"
+    });
+    svg.appendChild(makeSvgEl("path", {
+      d: "M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.4 1.5H13A1.2 1.2 0 0 1 14.2 5.7v6.1A1.2 1.2 0 0 1 13 13H3a1.2 1.2 0 0 1-1.2-1.2V4.2Z"
+    }));
+    return svg;
+  }
+
   function fmtBytes(b) {
     var v = Number(b) || 0;
     if (v < 1024) return v.toFixed(0) + " B";
@@ -113,6 +136,181 @@
 
   function fmtRate(bps) {
     return fmtBytes(bps) + "/s";
+  }
+
+  function fmtSpeedPreview(kib) {
+    var n = Number(kib) || 0;
+    if (n <= 0) return "Unlimited";
+    return "= " + fmtRate(n * 1024);
+  }
+
+  function fmtLocalTime(al) {
+    var raw = (al && (al.timestamp || al.timestamp_ms)) || "";
+    if (!raw) return "--";
+    var dt = new Date(al.timestamp_ms != null ? Number(al.timestamp_ms) : raw);
+    if (isNaN(dt.getTime())) return String(raw);
+    var hh = String(dt.getHours()).padStart(2, "0");
+    var mm = String(dt.getMinutes()).padStart(2, "0");
+    var ss = String(dt.getSeconds()).padStart(2, "0");
+    return hh + ":" + mm + ":" + ss;
+  }
+
+  function copyTextSafely(text, successMsg) {
+    var val = String(text || "");
+    if (!val) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(val).then(function() {
+        toast(successMsg || "Copied to clipboard", "success");
+      }).catch(function() {
+        toast("Unable to copy automatically — select text to copy", "warn");
+      });
+    } else {
+      toast("Clipboard unavailable in this browser context", "warn");
+    }
+  }
+
+  function isConnectedToDom(el) {
+    if (!el) return false;
+    if (typeof el.isConnected === "boolean") return el.isConnected;
+    if (typeof document === "undefined") return false;
+    var cur = el;
+    while (cur) {
+      if (cur === document.documentElement || cur === document.body) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function isElementHidden(el) {
+    if (!el) return true;
+    if (el.classList && typeof el.classList.contains === "function" && el.classList.contains("hidden")) {
+      return true;
+    }
+    return Boolean(el.hidden);
+  }
+
+  function isAnyModalOrInspectorOpen() {
+    var ids = [
+      "auth-login-modal",
+      "onboarding-modal",
+      "add-torrent-modal",
+      "confirm-remove-modal",
+      "settings-modal",
+      "confirm-quit-modal",
+      "dir-picker-modal",
+      "torrent-inspector"
+    ];
+    for (var i = 0; i < ids.length; i++) {
+      var el = $(ids[i]);
+      if (el && !isElementHidden(el)) return true;
+    }
+    return false;
+  }
+
+  function captureFocusDescriptor(el) {
+    if (!el) return null;
+    var tid = "";
+    var role = "";
+    var cur = el;
+    while (cur) {
+      if (!tid && cur.tagName && cur.tagName.toUpperCase() === "TR" && typeof cur.getAttribute === "function") {
+        var attrTid = cur.getAttribute("data-torrent-id");
+        if (attrTid) {
+          tid = attrTid;
+          break;
+        }
+      }
+      cur = cur.parentNode;
+    }
+    if (tid) {
+      if (el.tagName && el.tagName.toUpperCase() === "TR") role = "row";
+      else if (typeof el.getAttribute === "function") role = el.getAttribute("data-focus-role") || "";
+    }
+    return { el: el, tid: tid, role: role, id: el.id || "" };
+  }
+
+  function pushFocus() {
+    if (typeof document === "undefined" || !document.activeElement) return;
+    var active = document.activeElement;
+    if (active === document.body || active === document.documentElement) return;
+    var desc = captureFocusDescriptor(active);
+    if (desc) state.focusStack.push(desc);
+  }
+
+  function discardTopFocusIf(el) {
+    if (!state.focusStack.length) return;
+    var top = state.focusStack[state.focusStack.length - 1];
+    if (top && top.el === el) state.focusStack.pop();
+  }
+
+  function focusElementSafely(el, opts) {
+    if (el && typeof el.focus === "function") {
+      try {
+        if (opts && opts.preventScroll) el.focus({ preventScroll: true });
+        else el.focus();
+      } catch (_e) {
+        try {
+          el.focus();
+        } catch (_e2) {}
+      }
+    }
+  }
+
+  function findTorrentFocusTarget(tid, role) {
+    var tbody = $("torrents-tbody");
+    if (!tbody || !tid) return null;
+    var rows = typeof tbody.querySelectorAll === "function" ? tbody.querySelectorAll("tr.torrent-row") : [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r.getAttribute && r.getAttribute("data-torrent-id") === tid) {
+        if (!role || role === "row") return r;
+        var btns = typeof r.querySelectorAll === "function" ? r.querySelectorAll("input, button") : [];
+        for (var j = 0; j < btns.length; j++) {
+          if (btns[j].getAttribute && btns[j].getAttribute("data-focus-role") === role) {
+            return btns[j];
+          }
+        }
+        return r;
+      }
+    }
+    return null;
+  }
+
+  function popFocus(fallbackEl) {
+    while (state.focusStack.length > 0) {
+      var item = state.focusStack.pop();
+      if (!item || !item.el) continue;
+      if (typeof item.el.focus === "function" && isConnectedToDom(item.el)) {
+        focusElementSafely(item.el);
+        return true;
+      }
+      if (item.tid) {
+        var rowTarget = findTorrentFocusTarget(item.tid, item.role);
+        if (rowTarget && isConnectedToDom(rowTarget)) {
+          focusElementSafely(rowTarget);
+          return true;
+        }
+      }
+      if (item.id === "btn-empty-add-torrent") {
+        var emptyCta = $("btn-empty-add-torrent") || $("btn-open-new-modal");
+        if (emptyCta && isConnectedToDom(emptyCta)) {
+          focusElementSafely(emptyCta);
+          return true;
+        }
+      }
+      if (item.id === "btn-reset-filters") {
+        var resetCta = $("btn-reset-filters") || $("filter-query");
+        if (resetCta && isConnectedToDom(resetCta)) {
+          focusElementSafely(resetCta);
+          return true;
+        }
+      }
+    }
+    if (fallbackEl && isConnectedToDom(fallbackEl)) {
+      focusElementSafely(fallbackEl);
+      return true;
+    }
+    return false;
   }
 
   function updateDocumentTitle() {
@@ -166,6 +364,13 @@
     return "Connection";
   }
 
+  function shortIfaceLabel(iface, ifname) {
+    var full = friendlyIfaceLabel(iface || ifname);
+    if (full === "USB Tethering") return "USB";
+    if (full === "Virtual Network") return "VPN";
+    return full;
+  }
+
   function friendlyIfaceLabel(iface) {
     if (!iface) return "Connection";
     var name = typeof iface === "string" ? iface : (iface.ifname || iface.name || "");
@@ -190,6 +395,21 @@
     return { label: "Offline", cls: "pill pill-err" };
   }
 
+  function isConnectionActive(inf) {
+    if (!inf) return false;
+    var st = String(inf.state || "DOWN").toUpperCase();
+    return inf.enabled !== false && st !== "DISABLED_BY_USER" && st !== "DOWN";
+  }
+
+  function countActiveConnections(list) {
+    var arr = Array.isArray(list) ? list : [];
+    var active = 0;
+    for (var i = 0; i < arr.length; i++) {
+      if (isConnectionActive(arr[i])) active++;
+    }
+    return active;
+  }
+
   function updateHeaderStatusBadge() {
     var badge = $("ws-badge");
     var txt = $("ws-status-text");
@@ -202,16 +422,7 @@
     if (state.wsConnected) {
       var st = state.status || {};
       var caps = st.capabilities || {};
-      var ifaces = state.interfaces || [];
-      var activeConns = 0;
-      for (var i = 0; i < ifaces.length; i++) {
-        var inf = ifaces[i];
-        if (!inf) continue;
-        var infSt = String(inf.state || "DOWN").toUpperCase();
-        if (inf.enabled !== false && infSt !== "DISABLED_BY_USER" && infSt !== "DOWN") {
-          activeConns++;
-        }
-      }
+      var activeConns = countActiveConnections(state.interfaces);
       var connWord = activeConns === 1 ? "Connection" : "Connections";
       if (st.all_wans_down_paused) {
         badge.className = "pill pill-warn";
@@ -229,7 +440,7 @@
 
   function fmtEta(sec) {
     var s = Number(sec);
-    if (!isFinite(s) || s < 0) return "∞";
+    if (!isFinite(s) || s < 0) return "\u2014";
     if (s < 60) return Math.round(s) + "s";
     var m = Math.floor(s / 60);
     var rem = Math.round(s % 60);
@@ -308,7 +519,7 @@
       var msg = obj.error || obj.message || obj.error_code || "Request failed";
       var hint = obj.error_hint || obj.hint || "";
       if (hint && String(msg).indexOf(hint) === -1) {
-        return String(msg) + " — " + String(hint);
+        return String(msg) + " \u2014 " + String(hint);
       }
       return String(msg);
     }
@@ -329,8 +540,13 @@
     var t = theme === "light" ? "light" : "dark";
     state.theme = t;
     document.documentElement.setAttribute("data-theme", t);
-    var btn = $("btn-theme-toggle");
-    if (btn) btn.textContent = t === "dark" ? "Light Theme" : "Dark Theme";
+    var lbl = $("theme-toggle-label");
+    var sunIco = $("theme-icon-sun");
+    var moonIco = $("theme-icon-moon");
+    if (lbl) lbl.textContent = t === "dark" ? "Light Theme" : "Dark Theme";
+    else if ($("btn-theme-toggle")) $("btn-theme-toggle").textContent = t === "dark" ? "Light Theme" : "Dark Theme";
+    if (sunIco) sunIco.classList.toggle("hidden", t !== "dark");
+    if (moonIco) moonIco.classList.toggle("hidden", t !== "light");
     if (typeof localStorage !== "undefined") {
       try {
         localStorage.setItem("jumpup_theme", t);
@@ -342,17 +558,6 @@
     renderTrafficFlow();
     if (state.inspectorId && state.inspectorTab === "speed") {
       renderInspectorSpeedChart(state.inspectorId);
-    }
-
-    if (state.interfaces.length > 0) {
-      var actNow = getActiveInterfaces(state.interfaces);
-      var sigParts = [];
-      for (var ai = 0; ai < actNow.length; ai++) {
-        sigParts.push(actNow[ai].ifname || actNow[ai].name || ("iface" + ai));
-      }
-      if (sigParts.join("|") !== state.lastActiveIfaceSig) {
-        syncActiveInterfaceViews();
-      }
     }
   }
 
@@ -369,6 +574,33 @@
       } catch (_e) {}
     }
     applyTheme(saved || "dark");
+  }
+
+  function setMcChartCollapsed(collapsed) {
+    state.mcChartCollapsed = Boolean(collapsed);
+    var box = $("mc-chart-collapsible");
+    var btn = $("btn-toggle-mc-chart");
+    if (box) box.classList.toggle("hidden", state.mcChartCollapsed);
+    if (btn) {
+      btn.setAttribute("aria-expanded", state.mcChartCollapsed ? "false" : "true");
+      btn.textContent = state.mcChartCollapsed ? "Show chart" : "Hide chart";
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem("jumpup_mc_chart_collapsed", state.mcChartCollapsed ? "1" : "0");
+      } catch (_e) {}
+    }
+    if (!state.mcChartCollapsed) updateStackedCharts();
+  }
+
+  function initMcChartCollapse() {
+    var saved = false;
+    if (typeof localStorage !== "undefined") {
+      try {
+        saved = localStorage.getItem("jumpup_mc_chart_collapsed") === "1";
+      } catch (_e) {}
+    }
+    setMcChartCollapsed(saved);
   }
 
   function setFlowCollapsed(collapsed) {
@@ -399,6 +631,7 @@
   }
 
   function switchTab(tab) {
+    if (state.moreFiltersOpen) setMoreFiltersOpen(false);
     state.activeTab = tab;
     var tabs = [
       { id: "torrents", btn: "tab-btn-torrents", panel: "panel-torrents" },
@@ -410,8 +643,12 @@
     for (var i = 0; i < tabs.length; i++) {
       var p = $(tabs[i].panel);
       var b = $(tabs[i].btn);
-      if (p) p.classList.toggle("hidden", tabs[i].id !== tab);
-      if (b) b.classList.toggle("active", tabs[i].id === tab);
+      var active = tabs[i].id === tab;
+      if (p) p.classList.toggle("hidden", !active);
+      if (b) {
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      }
     }
     if (tab === "wans") {
       updateStackedCharts();
@@ -471,7 +708,7 @@
   }
 
   // ============================================================================
-  // Multi-WAN Stacked Throughput Charts (Mission Control + WAN Interfaces)
+  // Multi-WAN Stacked Throughput Charts
   // ============================================================================
 
   function pushWanHistorySample(ifaces) {
@@ -519,11 +756,8 @@
     var torrentUsed = [];
     for (var i = 0; i < list.length; i++) {
       var inf = list[i];
-      if (!inf) continue;
+      if (!isConnectionActive(inf)) continue;
       var name = inf.ifname || inf.name || ("iface" + i);
-      var st = String(inf.state || "DOWN").toUpperCase();
-      var isDownOrDisabled = inf.enabled === false || st === "DISABLED_BY_USER" || st === "DOWN";
-      if (isDownOrDisabled) continue;
       enabledUp.push(inf);
       var hasUsage = (Number(inf.active_peers) || 0) > 0 ||
         (Number(inf.connecting_peers) || 0) > 0 ||
@@ -658,6 +892,7 @@
         var lLabel = friendlyIfaceLabel(inf);
         var rate = isDl ? (Number(inf.rx_bps) || 0) : (Number(inf.tx_bps) || 0);
         var item = makeEl("span", "legend-item");
+        item.title = lLabel + " (" + lName + ")";
         var sw = makeEl("span", "swatch");
         sw.style.background = wanColor(lName, l);
         item.appendChild(sw);
@@ -717,25 +952,27 @@
   }
 
   function updateStackedCharts() {
-    renderStackedChartInto({
-      svgId: "mc-chart-svg",
-      layersId: "mc-stacked-layers",
-      totalLineId: "mc-total-line",
-      legendId: "mc-chart-legend",
-      yMaxId: "mc-y-max",
-      yMidId: "mc-y-mid",
-      totalId: "mc-chart-total",
-      peakId: "mc-chart-peak",
-      crosshairId: "mc-crosshair",
-      tooltipId: "mc-chart-tooltip",
-      hoverIdx: state.mcHoverIdx,
-      mode: state.mcChartMode,
-      windowSamples: 60,
-      x0: 64,
-      w: 604,
-      yBot: 180,
-      h: 164
-    });
+    if (!state.mcChartCollapsed) {
+      renderStackedChartInto({
+        svgId: "mc-chart-svg",
+        layersId: "mc-stacked-layers",
+        totalLineId: "mc-total-line",
+        legendId: "mc-chart-legend",
+        yMaxId: "mc-y-max",
+        yMidId: "mc-y-mid",
+        totalId: "mc-chart-total",
+        peakId: "mc-chart-peak",
+        crosshairId: "mc-crosshair",
+        tooltipId: "mc-chart-tooltip",
+        hoverIdx: state.mcHoverIdx,
+        mode: state.mcChartMode,
+        windowSamples: 60,
+        x0: 64,
+        w: 604,
+        yBot: 146,
+        h: 132
+      });
+    }
 
     if (state.activeTab === "wans") {
       renderStackedChartInto({
@@ -809,7 +1046,6 @@
       else sumEl.textContent = "Swarm \u2192 Active Connections \u2192 JumpUp";
     }
 
-    // Column headers
     var hSwarm = makeSvgEl("text", { x: 10, y: 16, fill: "var(--text-secondary)", "font-size": "10.5", "font-weight": "700" });
     hSwarm.textContent = "SWARM PEERS";
     svg.appendChild(hSwarm);
@@ -820,7 +1056,6 @@
     hEng.textContent = "JUMPUP ENGINE";
     svg.appendChild(hEng);
 
-    // Left: Swarm Peers node
     var swarmY = 66;
     var swarmH = 114;
     svg.appendChild(makeSvgEl("rect", {
@@ -837,10 +1072,9 @@
     swPeers.textContent = String(st.active_peers || 0) + " peers";
     svg.appendChild(swPeers);
     var swRate = makeSvgEl("text", { x: 58, y: swarmY + 92, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "10.8", "font-weight": "600", "font-family": "var(--font-mono)" });
-    swRate.textContent = "↓ " + fmtRate(st.dl_rate || 0);
+    swRate.textContent = "\u2193 " + fmtRate(st.dl_rate || 0);
     svg.appendChild(swRate);
 
-    // Right: JumpUp Engine & Verified Storage node
     var engX = 368;
     var engY = 58;
     var engW = 124;
@@ -858,10 +1092,10 @@
     eTor.textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0) + " active";
     svg.appendChild(eTor);
     var eDl = makeSvgEl("text", { x: engX + engW / 2, y: engY + 68, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "11.5", "font-weight": "700", "font-family": "var(--font-mono)" });
-    eDl.textContent = "↓ " + fmtRate(st.dl_rate || 0);
+    eDl.textContent = "\u2193 " + fmtRate(st.dl_rate || 0);
     svg.appendChild(eDl);
     var eUl = makeSvgEl("text", { x: engX + engW / 2, y: engY + 86, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "11.5", "font-weight": "600", "font-family": "var(--font-mono)" });
-    eUl.textContent = "↑ " + fmtRate(st.ul_rate || 0);
+    eUl.textContent = "\u2191 " + fmtRate(st.ul_rate || 0);
     svg.appendChild(eUl);
     var eVer = makeSvgEl("text", { x: engX + engW / 2, y: engY + 110, "text-anchor": "middle", fill: "var(--text-primary)", "fill-opacity": "0.85", "font-size": "10.2", "font-family": "var(--font-mono)" });
     eVer.textContent = "Verified " + fmtBytes(st.verified_bytes || 0);
@@ -942,7 +1176,6 @@
       svg.appendChild(pLeft);
       svg.appendChild(pRight);
 
-      // Gate pill node
       var gateStroke = down ? (wanSt === "DOWN" ? "var(--err)" : "var(--border)") : (degraded ? "var(--warn)" : col);
       svg.appendChild(makeSvgEl("rect", {
         x: 144, y: by.toFixed(1), width: 184, height: boxH.toFixed(1), rx: 6,
@@ -993,6 +1226,53 @@
   // Global Status & Settings Rendering
   // ============================================================================
 
+  function updateSpeedPreviews() {
+    if ($("tab-dl-preview") && $("tab-max-dl-kib")) {
+      $("tab-dl-preview").textContent = fmtSpeedPreview($("tab-max-dl-kib").value);
+    }
+    if ($("tab-ul-preview") && $("tab-max-ul-kib")) {
+      $("tab-ul-preview").textContent = fmtSpeedPreview($("tab-max-ul-kib").value);
+    }
+    var presetGroups = document.querySelectorAll(".preset-chips");
+    for (var i = 0; i < presetGroups.length; i++) {
+      var targetId = presetGroups[i].getAttribute("data-target");
+      var inp = targetId ? $(targetId) : null;
+      var curVal = inp ? String(Math.floor(Number(inp.value) || 0)) : "";
+      var chips = presetGroups[i].querySelectorAll(".preset-chip");
+      for (var c = 0; c < chips.length; c++) {
+        chips[c].classList.toggle("active", chips[c].getAttribute("data-kib") === curVal);
+      }
+    }
+  }
+
+  function updateSettingsDirtyBadge() {
+    var pill = $("tab-settings-dirty-pill");
+    if (pill) pill.classList.toggle("hidden", !state.tabSettingsDirty);
+  }
+
+  function updateSaveDirHints() {
+    var g = state.general || {};
+    var d = state.disk || {};
+    var hasFree = d && d.status && String(d.status).toLowerCase() !== "unknown";
+    var freeStr = hasFree ? fmtBytes(d.available_bytes || 0) + " free" : "";
+    if ($("tab-save-dir-free")) {
+      $("tab-save-dir-free").textContent = freeStr
+        ? ("Available space: " + freeStr + (d.total_bytes ? (" of " + fmtBytes(d.total_bytes) + " total") : ""))
+        : "Available disk space will appear when connected.";
+    }
+    if ($("add-save-dir-hint")) {
+      var defDir = g.save_dir || "";
+      if (defDir) {
+        $("add-save-dir-hint").textContent = "Defaults to " + defDir + (freeStr ? (" (" + freeStr + ")") : "");
+      } else {
+        $("add-save-dir-hint").textContent = "Uses your default download folder.";
+      }
+    }
+    if ($("onb-save-dir-free")) {
+      $("onb-save-dir-free").textContent = freeStr ? ("Available disk space: " + freeStr) : "";
+    }
+  }
+
   function renderGeneralSettings(g) {
     if (!g) return;
     state.general = g;
@@ -1004,11 +1284,11 @@
     var dlPill = $("btn-dl-cap-pill");
     var ulPill = $("btn-ul-cap-pill");
     if (dlPill) {
-      dlPill.textContent = dlBps > 0 ? ("DL Cap: " + fmtRate(dlBps)) : "DL Cap: Unlimited";
+      dlPill.textContent = dlBps > 0 ? ("Limit: " + fmtRate(dlBps)) : "Limit: None";
       dlPill.className = dlBps > 0 ? "pill pill-btn pill-warn" : "pill pill-btn";
     }
     if (ulPill) {
-      ulPill.textContent = ulBps > 0 ? ("UL Cap: " + fmtRate(ulBps)) : "UL Cap: Unlimited";
+      ulPill.textContent = ulBps > 0 ? ("Limit: " + fmtRate(ulBps)) : "Limit: None";
       ulPill.className = ulBps > 0 ? "pill pill-btn pill-warn" : "pill pill-btn";
     }
     var fillForm = function(prefix) {
@@ -1046,6 +1326,9 @@
     };
     if (!state.tabSettingsDirty) fillForm("tab");
     if (!state.modSettingsDirty) fillForm("mod");
+    updateSettingsDirtyBadge();
+    updateSpeedPreviews();
+    updateSaveDirHints();
   }
 
   function updateAllDownBanner() {
@@ -1054,20 +1337,12 @@
     if (!banner) return;
     var st = state.status || {};
     var ifaces = state.interfaces || [];
-    var usableWans = 0;
-    for (var i = 0; i < ifaces.length; i++) {
-      var inf = ifaces[i];
-      if (!inf) continue;
-      var wanSt = String(inf.state || "DOWN").toUpperCase();
-      if (inf.enabled !== false && wanSt !== "DISABLED_BY_USER" && wanSt !== "DOWN") {
-        usableWans++;
-      }
-    }
+    var usableWans = countActiveConnections(ifaces);
     if (state.interfacesLoaded && ifaces.length === 0) {
-      if (msgEl) msgEl.textContent = "No WAN interfaces detected — downloads paused to prevent leaks";
+      if (msgEl) msgEl.textContent = "No WAN interfaces detected \u2014 downloads paused to prevent leaks";
       banner.classList.remove("hidden");
     } else if ((state.interfacesLoaded && usableWans === 0) || Boolean(st.all_wans_down_paused)) {
-      if (msgEl) msgEl.textContent = "All WAN interfaces are disabled or offline";
+      if (msgEl) msgEl.textContent = "All internet connections are paused or offline \u2014 downloads paused";
       banner.classList.remove("hidden");
     } else {
       banner.classList.add("hidden");
@@ -1096,7 +1371,7 @@
         pill.textContent = "DISK FULL";
       }
       if (msg) {
-        msg.textContent = "Disk full (" + fmtBytes(disk.available_bytes || 0) + " free" + (disk.path ? (" on " + disk.path) : "") + ") — active downloads paused.";
+        msg.textContent = "Disk full (" + fmtBytes(disk.available_bytes || 0) + " free" + (disk.path ? (" on " + disk.path) : "") + ") \u2014 active downloads paused.";
       }
     } else {
       banner.className = "banner banner-warn hidden";
@@ -1126,6 +1401,7 @@
       if (valEl) valEl.textContent = "--";
       if (subEl) subEl.textContent = "Download folder";
     }
+    updateSaveDirHints();
   }
 
   function renderStatus(st) {
@@ -1139,10 +1415,13 @@
     renderDiskKpi(state.disk);
     if ($("kpi-dl-rate")) $("kpi-dl-rate").textContent = fmtRate(st.dl_rate || 0);
     if ($("kpi-ul-rate")) $("kpi-ul-rate").textContent = fmtRate(st.ul_rate || 0);
-    if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Rx: " + fmtBytes(st.total_rx_bytes || 0);
-    if ($("kpi-tx-total")) $("kpi-tx-total").textContent = "Tx: " + fmtBytes(st.total_tx_bytes || 0);
+    if ($("kpi-rx-total")) $("kpi-rx-total").textContent = "Downloaded: " + fmtBytes(st.total_rx_bytes || 0);
+    if ($("kpi-tx-total")) $("kpi-tx-total").textContent = "Uploaded: " + fmtBytes(st.total_tx_bytes || 0);
     if ($("kpi-torrents")) $("kpi-torrents").textContent = (st.active_torrents || 0) + " / " + (st.total_torrents || 0);
-    if ($("kpi-peers")) $("kpi-peers").textContent = String(st.active_peers || 0);
+    if ($("kpi-peers")) {
+      var pCount = Number(st.active_peers) || 0;
+      $("kpi-peers").textContent = pCount + (pCount === 1 ? " peer" : " peers");
+    }
     if ($("kpi-verified")) $("kpi-verified").textContent = fmtBytes(st.verified_bytes || 0);
     if (st.general) renderGeneralSettings(st.general);
 
@@ -1166,7 +1445,7 @@
   }
 
   // ============================================================================
-  // WAN Interfaces: Right Rail (Mission Control) + Telemetry Matrix (#panel-wans)
+  // Connections Rail & Responsive 7-Column Connections View (#panel-wans)
   // ============================================================================
 
   function updateSparkline(svgEl, hist) {
@@ -1204,6 +1483,12 @@
     var node = makeEl("div", "wan-node");
     node.setAttribute("data-iface", name);
 
+    var selectBtn = document.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "wan-node-select";
+    selectBtn.setAttribute("aria-label", "Filter downloads by " + name);
+    selectBtn.setAttribute("aria-pressed", "false");
+
     var top = makeEl("div", "wan-node-top");
     var idWrap = makeEl("div", "wan-node-id");
     var swatch = makeEl("span", "swatch");
@@ -1219,72 +1504,59 @@
     var stBadge = makeEl("span", hs0.cls, hs0.label);
     top.appendChild(idWrap);
     top.appendChild(stBadge);
-    node.appendChild(top);
+    selectBtn.appendChild(top);
 
     var rates = makeEl("div", "wan-node-rates");
     var rxEl = makeEl("span", "", "\u2193 0 B/s");
     var txEl = makeEl("span", "muted-text", "\u2191 0 B/s");
     rates.appendChild(rxEl);
     rates.appendChild(txEl);
-    node.appendChild(rates);
+    selectBtn.appendChild(rates);
 
-    var stats = makeEl("div", "wan-node-stats");
-    var rttEl = makeEl("span", "", "RTT --");
-    var scoreEl = makeEl("span", "", "Score --");
-    var peersEl = makeEl("span", "", "Peers 0/0");
-    stats.appendChild(rttEl);
-    stats.appendChild(scoreEl);
-    stats.appendChild(peersEl);
-    node.appendChild(stats);
+    var healthEl = makeEl("div", "wan-node-health", "--");
+    selectBtn.appendChild(healthEl);
 
     var mBar = makeEl("div", "bar-track hidden");
     var mFill = makeEl("div", "bar-fill bar-fill-warn");
     mBar.appendChild(mFill);
-    node.appendChild(mBar);
+    selectBtn.appendChild(mBar);
 
-    var actions = makeEl("div", "wan-node-actions");
-    var btnGroup = makeEl("div", "btn-group");
-
-    var btnFilter = makeEl("button", "btn btn-sm", "Filter");
-    btnFilter.type = "button";
-    btnFilter.setAttribute("aria-label", "Filter transfers by " + name);
-    btnFilter.addEventListener("click", function() {
+    selectBtn.addEventListener("click", function() {
       toggleWanFilter(name);
     });
+    node.appendChild(selectBtn);
 
-    var btnInspect = makeEl("button", "btn btn-sm", "Inspect");
-    btnInspect.type = "button";
-    btnInspect.setAttribute("aria-label", "Inspect " + name + " interface");
-    btnInspect.addEventListener("click", function() {
+    var actions = makeEl("div", "wan-node-actions");
+    var btnDetails = makeEl("button", "btn btn-sm", "Details");
+    btnDetails.type = "button";
+    btnDetails.setAttribute("aria-label", "Open details for " + name);
+    btnDetails.addEventListener("click", function() {
       state.expandedWans[name] = true;
       switchTab("wans");
       renderInterfaces(state.interfaces);
     });
 
-    btnGroup.appendChild(btnFilter);
-    btnGroup.appendChild(btnInspect);
-
-    var btnToggle = makeEl("button", "btn btn-sm", "Disable");
+    var btnToggle = makeEl("button", "btn btn-sm", "Pause");
     btnToggle.type = "button";
     btnToggle.setAttribute("data-iface", name);
     btnToggle.setAttribute("data-action", "disable");
     btnToggle.setAttribute("aria-label", "Disable " + name);
+
     var ref = {
       root: node,
       name: name,
       iface: iface,
+      selectBtn: selectBtn,
       swatch: swatch,
       friendlyEl: friendlyEl,
       subNameEl: subNameEl,
       stBadge: stBadge,
       rxEl: rxEl,
       txEl: txEl,
-      rttEl: rttEl,
-      scoreEl: scoreEl,
-      peersEl: peersEl,
+      healthEl: healthEl,
       mBar: mBar,
       mFill: mFill,
-      btnFilter: btnFilter,
+      btnDetails: btnDetails,
       btnToggle: btnToggle
     };
 
@@ -1292,7 +1564,7 @@
       handleToggleIface(ref.iface, btnToggle);
     });
 
-    actions.appendChild(btnGroup);
+    actions.appendChild(btnDetails);
     actions.appendChild(btnToggle);
     node.appendChild(actions);
 
@@ -1311,8 +1583,9 @@
     if (ref.subNameEl) ref.subNameEl.textContent = name;
     ref.stBadge.className = hs.cls;
     ref.stBadge.textContent = hs.label;
-    ref.root.classList.toggle("wan-node-filtered", state.filterWan === name);
-    ref.btnFilter.classList.toggle("btn-active-toggle", state.filterWan === name);
+    var isFiltered = state.filterWan === name;
+    ref.root.classList.toggle("wan-node-filtered", isFiltered);
+    ref.selectBtn.setAttribute("aria-pressed", isFiltered ? "true" : "false");
 
     var rx = Number(iface.rx_bps) || 0;
     var tx = Number(iface.tx_bps) || 0;
@@ -1320,10 +1593,11 @@
     ref.txEl.textContent = "\u2191 " + fmtRate(tx);
 
     var rtt = Number(iface.ewma_rtt_ms) || 0;
-    var loss = (Number(iface.ewma_loss) || 0) * 100;
-    ref.rttEl.textContent = isDisabled || st === "DOWN" ? "RTT --" : (rtt.toFixed(0) + "ms \u00b7 " + loss.toFixed(1) + "%");
-    ref.scoreEl.textContent = isDisabled || st === "DOWN" ? "Score --" : ("Score " + (Number(iface.score) || 0).toFixed(0));
-    ref.peersEl.textContent = (iface.active_peers || 0) + "/" + (iface.max_peers != null ? iface.max_peers : 64) + "p";
+    var activePeers = Number(iface.active_peers) || 0;
+    var peerTxt = activePeers + (activePeers === 1 ? " peer" : " peers");
+    ref.healthEl.textContent = isDisabled || st === "DOWN"
+      ? hs.label
+      : (rtt.toFixed(0) + " ms ping \u00b7 " + peerTxt);
 
     var isMetered = Boolean(iface.metered || iface.is_metered);
     var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
@@ -1340,7 +1614,7 @@
     var nextAction = isDisabled ? "enable" : "disable";
     ref.btnToggle.setAttribute("data-action", nextAction);
     ref.btnToggle.setAttribute("aria-label", (isDisabled ? "Enable " : "Disable ") + name);
-    ref.btnToggle.textContent = isDisabled ? "Enable" : "Disable";
+    ref.btnToggle.textContent = isDisabled ? "Enable" : "Pause";
     ref.btnToggle.className = isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
   }
 
@@ -1351,12 +1625,14 @@
 
     var row = makeEl("div", "wan-matrix-row");
 
+    // Col 1: Expand
     var btnExpand = makeEl("button", "wan-expand-btn", "\u25b8");
     btnExpand.type = "button";
     btnExpand.setAttribute("aria-expanded", "false");
     btnExpand.setAttribute("aria-label", "Expand details for " + name);
     row.appendChild(btnExpand);
 
+    // Col 2: Connection
     var nameCell = makeEl("div", "wan-node-id");
     var swatch = makeEl("span", "swatch");
     swatch.style.background = wanColor(name, idx);
@@ -1369,41 +1645,37 @@
     nameCell.appendChild(nameStack);
     row.appendChild(nameCell);
 
-    var typeEl = makeEl("span", "muted-text", friendlyTypeLabel(iface.type, name));
-    row.appendChild(typeEl);
-
+    // Col 3: Status
     var stWrap = makeEl("div", "");
     var hs0 = humanWanState(iface.state, iface.enabled);
     var stBadge = makeEl("span", hs0.cls, hs0.label);
     stWrap.appendChild(stBadge);
     row.appendChild(stWrap);
 
-    var dlEl = makeEl("span", "mono", "0 B/s");
-    var ulEl = makeEl("span", "mono", "0 B/s");
+    // Col 4: Speed (↓ / ↑)
+    var speedCell = makeEl("div", "wan-cell-stack mono");
+    var dlEl = makeEl("span", "", "\u2193 0 B/s");
+    var ulEl = makeEl("span", "muted-text", "\u2191 0 B/s");
+    speedCell.appendChild(dlEl);
+    speedCell.appendChild(ulEl);
+    row.appendChild(speedCell);
+
+    // Col 5: Ping & Peers
+    var healthCell = makeEl("div", "wan-cell-stack");
     var rttEl = makeEl("span", "mono", "--");
-    var lossEl = makeEl("span", "mono", "--");
-    var scoreEl = makeEl("span", "mono", "--");
-    var peersEl = makeEl("span", "mono", "0 / 0");
-    row.appendChild(dlEl);
-    row.appendChild(ulEl);
-    row.appendChild(rttEl);
-    row.appendChild(lossEl);
-    row.appendChild(scoreEl);
-    row.appendChild(peersEl);
+    var peersEl = makeEl("span", "muted-text", "0 peers");
+    healthCell.appendChild(rttEl);
+    healthCell.appendChild(peersEl);
+    row.appendChild(healthCell);
 
-    var useWrap = makeEl("div", "");
-    var useTrack = makeEl("div", "bar-track");
-    var useFill = makeEl("div", "bar-fill");
-    useTrack.appendChild(useFill);
-    useWrap.appendChild(useTrack);
-    row.appendChild(useWrap);
-
+    // Col 6: Last 2 min sparkline
     var spark = makeSvgEl("svg", { class: "spark-svg", viewBox: "0 0 132 28", preserveAspectRatio: "none" });
     spark.appendChild(makeSvgEl("polyline", { fill: "none", stroke: "var(--text-primary)", "stroke-opacity": "0.78", "stroke-width": "1.5" }));
     spark.appendChild(makeSvgEl("polyline", { fill: "none", stroke: "var(--ok)", "stroke-width": "1.2" }));
     row.appendChild(spark);
 
-    var btnToggle = makeEl("button", "btn btn-sm", "Disable");
+    // Col 7: Control
+    var btnToggle = makeEl("button", "btn btn-sm", "Pause");
     btnToggle.type = "button";
     btnToggle.setAttribute("data-iface", name);
     btnToggle.setAttribute("data-action", "disable");
@@ -1415,14 +1687,10 @@
     row.appendChild(btnToggle);
     wrap.appendChild(row);
 
-    // Expandable 3-column Drawer: Addressing & Routing | Traffic | Policy
+    // Expandable Drawer: Everyday Traffic & Preferences on top, Technical Details tucked below
     var drawer = makeEl("div", "wan-drawer hidden");
     var cols = makeEl("div", "wan-drawer-cols");
 
-    // Col 1: Addressing & Routing
-    var colAddr = makeEl("div", "drawer-col");
-    colAddr.appendChild(makeEl("h4", "", "Addressing & Routing"));
-    var addrTable = makeEl("div", "kv-table");
     var mkKv = function(parent, label) {
       var line = makeEl("div", "kv-line");
       line.appendChild(makeEl("span", "", label));
@@ -1431,30 +1699,19 @@
       parent.appendChild(line);
       return val;
     };
-    var kvIpv4 = mkKv(addrTable, "IPv4");
-    var kvIpv6 = mkKv(addrTable, "IPv6");
-    var kvGw = mkKv(addrTable, "Gateway");
-    var kvMark = mkKv(addrTable, "fwmark / table");
-    var kvMacMtu = mkKv(addrTable, "MAC / MTU");
-    var kvLink = mkKv(addrTable, "Link");
-    colAddr.appendChild(addrTable);
-    cols.appendChild(colAddr);
 
-    // Col 2: Traffic (incl. ewma_block_latency_ms & Metered Quota)
+    // Col 1: Traffic & Metered Quota
     var colTraf = makeEl("div", "drawer-col");
     colTraf.appendChild(makeEl("h4", "", "Traffic"));
     var trafTable = makeEl("div", "kv-table");
     var kvTorrentTraffic = mkKv(trafTable, "Torrent traffic");
-    var kvBgTraffic = mkKv(trafTable, "OS background");
+    var kvBgTraffic = mkKv(trafTable, "Other apps");
     var kvTotals = mkKv(trafTable, "Total since start");
-    var kvPeerBreakdown = mkKv(trafTable, "Peers");
-    var kvBlockLat = mkKv(trafTable, "Block latency");
-    var kvCapEst = mkKv(trafTable, "Capacity est.");
     colTraf.appendChild(trafTable);
 
     var quotaBox = makeEl("div", "quota-box");
     var quotaHdr = makeEl("div", "quota-hdr");
-    quotaHdr.appendChild(makeEl("span", "", "Metered quota"));
+    quotaHdr.appendChild(makeEl("span", "", "Metered data used"));
     var quotaTxt = makeEl("span", "mono", "Unmetered");
     quotaHdr.appendChild(quotaTxt);
     var quotaTrack = makeEl("div", "bar-track");
@@ -1465,28 +1722,41 @@
     colTraf.appendChild(quotaBox);
     cols.appendChild(colTraf);
 
-    // Col 3: Policy
+    // Col 2: Connection Preferences
     var colPol = makeEl("div", "drawer-col");
-    colPol.appendChild(makeEl("h4", "", "Policy"));
+    colPol.appendChild(makeEl("h4", "", "Connection Preferences"));
     var pForm = makeEl("form", "policy-form");
-    var mkInput = function(lbl, type, val, step) {
+    var mkInput = function(lbl, type, val, step, hint) {
       var wrapF = makeEl("div", "field");
+      if (type === "checkbox") {
+        var rowLbl = makeEl("label", "field-row");
+        var chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = Boolean(val);
+        rowLbl.appendChild(chk);
+        rowLbl.appendChild(document.createTextNode(lbl));
+        wrapF.appendChild(rowLbl);
+        if (hint) wrapF.appendChild(makeEl("span", "field-hint", hint));
+        pForm.appendChild(wrapF);
+        return chk;
+      }
       wrapF.appendChild(makeEl("span", "", lbl));
       var inp = document.createElement("input");
       inp.type = type;
-      if (type === "checkbox") inp.checked = Boolean(val);
-      else inp.value = String(val);
+      inp.value = String(val);
       if (step) inp.setAttribute("step", step);
       wrapF.appendChild(inp);
+      if (hint) wrapF.appendChild(makeEl("span", "field-hint", hint));
       pForm.appendChild(wrapF);
       return inp;
     };
-    var inpMetered = mkInput("Metered", "checkbox", iface.metered);
-    var inpCap = mkInput("Cap (MB, 0=none)", "number", iface.metered_cap_mb || 0);
-    var inpCost = mkInput("Cost weight (>= 1)", "number", iface.cost_weight || 1.0, "0.1");
+    var inpMetered = mkInput("Limit data usage (Metered)", "checkbox", iface.metered);
+    var inpCap = mkInput("Data cap (MB, 0 = none)", "number", iface.metered_cap_mb || 0);
+    var inpCost = mkInput("Priority weight (>= 1)", "number", iface.cost_weight || 1.0, "0.1", "Higher weight uses this connection less");
+    inpCost.setAttribute("data-field", "cost_weight");
     var inpMaxP = mkInput("Max peers", "number", iface.max_peers != null ? iface.max_peers : 64);
     var inpTgtP = mkInput("Target peers", "number", iface.target_peers != null ? iface.target_peers : 16);
-    var inpOut = mkInput("Outbound only", "checkbox", iface.outbound_only);
+    var inpOut = mkInput("Outbound only (behind carrier NAT)", "checkbox", iface.outbound_only);
     var btnSave = makeEl("button", "btn btn-primary btn-sm", "Save policy");
     btnSave.type = "button";
     pForm.appendChild(btnSave);
@@ -1494,6 +1764,36 @@
     cols.appendChild(colPol);
 
     drawer.appendChild(cols);
+
+    // Technical Network Details disclosure (collapsed by default)
+    var techDetails = document.createElement("details");
+    techDetails.className = "adv-disclosure";
+    var techSummary = document.createElement("summary");
+    techSummary.textContent = "Technical Network Details";
+    techDetails.appendChild(techSummary);
+
+    var techBody = makeEl("div", "adv-disclosure-body");
+    var techCols = makeEl("div", "wan-drawer-cols");
+    var addrTable = makeEl("div", "kv-table");
+    var kvIpv4 = mkKv(addrTable, "IPv4");
+    var kvIpv6 = mkKv(addrTable, "IPv6");
+    var kvGw = mkKv(addrTable, "Gateway");
+    var kvMark = mkKv(addrTable, "fwmark / table");
+    var kvMacMtu = mkKv(addrTable, "MAC / MTU");
+    var kvLink = mkKv(addrTable, "Link state");
+    techCols.appendChild(addrTable);
+
+    var techStatsTable = makeEl("div", "kv-table");
+    var kvPeerBreakdown = mkKv(techStatsTable, "Peer breakdown");
+    var kvBlockLat = mkKv(techStatsTable, "Block latency");
+    var kvCapEst = mkKv(techStatsTable, "Capacity estimate");
+    var kvScore = mkKv(techStatsTable, "Scheduler score");
+    techCols.appendChild(techStatsTable);
+
+    techBody.appendChild(techCols);
+    techDetails.appendChild(techBody);
+    drawer.appendChild(techDetails);
+
     wrap.appendChild(drawer);
 
     var ref = {
@@ -1504,15 +1804,11 @@
       friendlyEl: friendlyEl,
       subNameEl: subNameEl,
       btnExpand: btnExpand,
-      typeEl: typeEl,
       stBadge: stBadge,
       dlEl: dlEl,
       ulEl: ulEl,
       rttEl: rttEl,
-      lossEl: lossEl,
-      scoreEl: scoreEl,
       peersEl: peersEl,
-      useFill: useFill,
       spark: spark,
       btnToggle: btnToggle,
       drawer: drawer,
@@ -1528,6 +1824,7 @@
       kvPeerBreakdown: kvPeerBreakdown,
       kvBlockLat: kvBlockLat,
       kvCapEst: kvCapEst,
+      kvScore: kvScore,
       quotaTxt: quotaTxt,
       quotaFill: quotaFill,
       inpMetered: inpMetered,
@@ -1543,7 +1840,7 @@
       var nextOpen = !state.expandedWans[name];
       state.expandedWans[name] = nextOpen;
       ref.drawer.classList.toggle("hidden", !nextOpen);
-      ref.btnExpand.textContent = nextOpen ? "▾" : "▸";
+      ref.btnExpand.textContent = nextOpen ? "\u25be" : "\u25b8";
       ref.btnExpand.setAttribute("aria-expanded", nextOpen ? "true" : "false");
     };
     btnExpand.addEventListener("click", toggleExpand);
@@ -1569,27 +1866,25 @@
     ref.swatch.style.background = wanColor(name, idx);
     if (ref.friendlyEl) ref.friendlyEl.textContent = friendlyIfaceLabel(iface);
     if (ref.subNameEl) ref.subNameEl.textContent = name;
-    ref.typeEl.textContent = friendlyTypeLabel(iface.type, name);
     ref.stBadge.className = hs.cls;
     ref.stBadge.textContent = hs.label;
 
     var rx = Number(iface.rx_bps) || 0;
     var tx = Number(iface.tx_bps) || 0;
-    ref.dlEl.textContent = fmtRate(rx);
-    ref.ulEl.textContent = fmtRate(tx);
-    ref.rttEl.textContent = isDown ? "--" : ((Number(iface.ewma_rtt_ms) || 0).toFixed(1) + " / " + (Number(iface.ewma_jitter_ms) || 0).toFixed(1) + " ms");
-    ref.lossEl.textContent = isDown ? "--" : (((Number(iface.ewma_loss) || 0) * 100).toFixed(2) + "%");
-    ref.scoreEl.textContent = isDown ? "--" : (Number(iface.score) || 0).toFixed(1);
-    ref.peersEl.textContent = (iface.active_peers || 0) + " / " + (iface.max_peers != null ? iface.max_peers : 64);
+    ref.dlEl.textContent = "\u2193 " + fmtRate(rx);
+    ref.ulEl.textContent = "\u2191 " + fmtRate(tx);
 
-    var utilPct = Math.min(100, Math.max(0, (Number(iface.dl_utilization) || 0) * 100));
-    ref.useFill.style.width = utilPct.toFixed(1) + "%";
+    var rtt = Number(iface.ewma_rtt_ms) || 0;
+    var lossPct = (Number(iface.ewma_loss) || 0) * 100;
+    ref.rttEl.textContent = isDown ? "--" : (rtt.toFixed(0) + " ms \u00b7 " + lossPct.toFixed(1) + "% loss");
+    ref.peersEl.textContent = (iface.active_peers || 0) + " / " + (iface.max_peers != null ? iface.max_peers : 64) + " peers";
+
     updateSparkline(ref.spark, state.ifaceHistory[name] || []);
 
     var nextAction = isDisabled ? "enable" : "disable";
     ref.btnToggle.setAttribute("data-action", nextAction);
     ref.btnToggle.setAttribute("aria-label", (isDisabled ? "Enable " : "Disable ") + name);
-    ref.btnToggle.textContent = isDisabled ? "Enable" : "Disable";
+    ref.btnToggle.textContent = isDisabled ? "Enable" : "Pause";
     ref.btnToggle.className = isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
 
     var open = Boolean(state.expandedWans[name]);
@@ -1612,6 +1907,7 @@
     ref.kvPeerBreakdown.textContent = (iface.established_peers || 0) + " established, " + (iface.connecting_peers || 0) + " connecting";
     ref.kvBlockLat.textContent = (Number(iface.ewma_block_latency_ms) || 0).toFixed(0) + " ms";
     ref.kvCapEst.textContent = "\u2193 " + fmtRate((Number(iface.ewma_dl_capacity_mbps) || 0) * 125000) + " \u2191 " + fmtRate((Number(iface.ewma_ul_capacity_mbps) || 0) * 125000);
+    ref.kvScore.textContent = isDown ? "--" : (Number(iface.score) || 0).toFixed(1);
 
     var isMetered = Boolean(iface.metered || iface.is_metered);
     var limitBytes = Number(iface.metered_limit_bytes) || ((Number(iface.metered_cap_mb) || 0) * 1048576);
@@ -1645,6 +1941,13 @@
     var box = $("wan-filter-chips");
     if (!box) return;
     box.innerHTML = "";
+    var activeIfaces = getActiveInterfaces(state.interfaces);
+    if (activeIfaces.length < 2) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+
     var allBtn = makeEl("button", "wan-filter-btn" + (state.filterWan === "ALL" ? " active" : ""), "All Connections");
     allBtn.type = "button";
     allBtn.setAttribute("data-wan", "ALL");
@@ -1656,7 +1959,6 @@
     });
     box.appendChild(allBtn);
 
-    var activeIfaces = getActiveInterfaces(state.interfaces);
     for (var i = 0; i < activeIfaces.length; i++) {
       (function(inf, idx) {
         var name = inf.ifname || inf.name || ("iface" + idx);
@@ -1664,12 +1966,12 @@
         var btn = makeEl("button", "wan-filter-btn" + (state.filterWan === name ? " active" : ""));
         btn.type = "button";
         btn.setAttribute("data-wan", name);
+        btn.title = label + " (" + name + ")";
         var sw = makeEl("span", "swatch");
         sw.style.background = wanColor(name, idx);
         btn.appendChild(sw);
-        btn.appendChild(document.createTextNode(label + " "));
-        btn.appendChild(makeEl("span", "muted-text mono", name + " "));
-        btn.appendChild(makeEl("span", "muted-text mono", fmtRate(inf.rx_bps || 0)));
+        btn.appendChild(document.createTextNode(label + " \u00b7 "));
+        btn.appendChild(makeEl("span", "mono", fmtRate(inf.rx_bps || 0)));
         btn.addEventListener("click", function() {
           toggleWanFilter(name);
         });
@@ -1694,6 +1996,7 @@
     var toggleInactiveBtn = $("btn-toggle-inactive-wans");
 
     var activeList = getActiveInterfaces(state.interfaces);
+    var activeConnsCount = countActiveConnections(state.interfaces);
     var activeMap = Object.create(null);
     var activeSigParts = [];
     for (var a = 0; a < activeList.length; a++) {
@@ -1707,7 +2010,6 @@
       state.filterWan = "ALL";
     }
 
-    var healthyCount = 0;
     var inactiveCount = 0;
     var railSeen = Object.create(null);
     var matSeen = Object.create(null);
@@ -1715,17 +2017,17 @@
     if (state.interfaces.length === 0) {
       if (railList) {
         railList.innerHTML = "";
-        railList.appendChild(makeEl("div", "wan-rail-empty", "No active connections used by downloads."));
+        railList.appendChild(makeEl("div", "wan-rail-empty", "No active connections detected."));
       }
       if (grid) {
         grid.innerHTML = "";
-        grid.appendChild(makeEl("div", "empty-cell", "No active connections discovered."));
+        grid.appendChild(makeEl("div", "empty-cell", "No connections discovered."));
       }
       state.railNodes = Object.create(null);
       state.matrixRefs = Object.create(null);
-      if (summary) summary.textContent = "0 online";
-      if (railSummary) railSummary.textContent = "0 online";
-      if (wanKpiSub) wanKpiSub.textContent = "0 / 0 connections online";
+      if (summary) summary.textContent = "0 active";
+      if (railSummary) railSummary.textContent = "0 active";
+      if (wanKpiSub) wanKpiSub.textContent = "0 / 0 connections active";
       if (toggleInactiveBtn) toggleInactiveBtn.classList.add("hidden");
       renderWanFilterChips();
       updateStackedCharts();
@@ -1738,7 +2040,7 @@
     if (grid && !Object.keys(state.matrixRefs).length) {
       grid.innerHTML = "";
       var hdr = makeEl("div", "wan-matrix-row wan-matrix-hdr");
-      var hdrCols = ["", "Connection", "Type", "State", "Down", "Up", "RTT / Jitter", "Loss", "Score", "Peers", "Link use", "Last 2 min", "Control"];
+      var hdrCols = ["", "Connection", "Status", "Speed", "Ping & Peers", "Last 2 min", "Control"];
       for (var hc = 0; hc < hdrCols.length; hc++) {
         hdr.appendChild(makeEl("span", "", hdrCols[hc]));
       }
@@ -1750,7 +2052,6 @@
       var name = iface.ifname || iface.name || ("iface" + i);
       var isActivePort = Boolean(activeMap[name]);
       if (!isActivePort) inactiveCount++;
-      if (isActivePort && String(iface.state || "").toUpperCase() === "UP_HEALTHY") healthyCount++;
 
       if (railList && isActivePort) {
         railSeen[name] = true;
@@ -1796,13 +2097,13 @@
     }
 
     if (summary) {
-      summary.textContent = activeList.length + " online" + (inactiveCount > 0 ? (" \u00b7 " + inactiveCount + " inactive hidden") : "");
+      summary.textContent = activeList.length + " active" + (inactiveCount > 0 ? (" \u00b7 " + inactiveCount + " inactive hidden") : "");
     }
     if (railSummary) {
-      railSummary.textContent = activeList.length + " online";
+      railSummary.textContent = activeList.length + " active";
     }
     if (wanKpiSub) {
-      wanKpiSub.textContent = healthyCount + " / " + state.interfaces.length + " connections online";
+      wanKpiSub.textContent = activeConnsCount + " / " + state.interfaces.length + " connections active";
     }
     if (toggleInactiveBtn) {
       if (inactiveCount > 0) {
@@ -1835,16 +2136,16 @@
     }
   }
 
-  function ifaceRouteId(ifaceOrName) {
-    if (!ifaceOrName) return "";
-    if (typeof ifaceOrName === "string") return ifaceOrName;
-    return ifaceOrName.native_id || ifaceOrName.ifname || ifaceOrName.name || "";
+  function ifaceRouteId(iface) {
+    if (!iface) return "";
+    if (typeof iface === "string") return iface;
+    return iface.native_id || iface.ifname || iface.name || "";
   }
 
   async function handleToggleIface(ifaceOrName, btn) {
     var action = btn.getAttribute("data-action") === "enable" ? "enable" : "disable";
     var iface = (ifaceOrName && typeof ifaceOrName === "object") ? ifaceOrName : null;
-    var routeId = iface ? (iface.native_id || iface.ifname || iface.name || "") : String(ifaceOrName || "");
+    var routeId = ifaceRouteId(ifaceOrName);
     var name = iface ? (iface.ifname || iface.name || routeId) : routeId;
     btn.disabled = true;
     try {
@@ -1860,7 +2161,7 @@
         }
         renderInterfaces(state.interfaces);
       }
-      toast("Interface " + name + " " + action + "d", "success");
+      toast(friendlyIfaceLabel(iface || name) + " (" + name + ") " + (action === "enable" ? "enabled" : "paused"), "success");
     } catch (err) {
       toast("Failed to " + action + " " + name + ": " + humanizeError(err), "error");
     } finally {
@@ -1870,18 +2171,18 @@
 
   async function handleSavePolicy(ifaceOrName, ref) {
     var iface = (ifaceOrName && typeof ifaceOrName === "object") ? ifaceOrName : null;
-    var routeId = iface ? (iface.native_id || iface.ifname || iface.name || "") : String(ifaceOrName || "");
+    var routeId = ifaceRouteId(ifaceOrName);
     var name = iface ? (iface.ifname || iface.name || routeId) : routeId;
     var cost = Number(ref.inpCost.value);
     var cap = Number(ref.inpCap.value);
     var maxP = Number(ref.inpMaxP.value);
     var tgtP = Number(ref.inpTgtP.value);
     if (!isFinite(cost) || cost < 1.0) {
-      toast("cost_weight must be >= 1.0", "error");
+      toast("Priority weight must be at least 1.0", "error");
       return;
     }
     if (!isFinite(cap) || cap < 0) {
-      toast("metered_cap_mb must be >= 0", "error");
+      toast("Data cap must be 0 or greater", "error");
       return;
     }
     ref.btnSave.disabled = true;
@@ -1906,7 +2207,7 @@
         }
         renderInterfaces(state.interfaces);
       }
-      toast("Saved policy for " + name, "success");
+      toast("Saved preferences for " + friendlyIfaceLabel(iface || name), "success");
     } catch (err) {
       toast("Policy error on " + name + ": " + humanizeError(err), "error");
     } finally {
@@ -1915,7 +2216,7 @@
   }
 
   // ============================================================================
-  // Torrents: Classification, Filtering, Sorting, Table & Inspector
+  // Torrents: Classification, Filtering, Sorting, 8-Col Table & Slide-Over Drawer
   // ============================================================================
 
   function classifyTorrent(t) {
@@ -1928,7 +2229,7 @@
     var isChecking = !isPaused && (st === "checking" || st === "checking_files" || st === "checking_resume_data");
     var isErrored = st.indexOf("error") >= 0 || st.indexOf("fail") >= 0;
     var isCompleted = prog >= 0.9999 || st === "seeding" || st === "finished" || st === "completed";
-    var isSeeding = !isPaused && !isChecking && !isErrored && (st === "seeding" || (isCompleted && st === "finished"));
+    var isSeeding = !isPaused && !isChecking && !isErrored && st === "seeding";
     var isDownloading = !isPaused && !isChecking && !isSeeding && !isErrored && (st === "downloading" || st === "downloading_metadata" || st === "stalled" || !isCompleted);
     var isActive = dl > 0 || ul > 0;
     var isInactive = !isActive;
@@ -1951,7 +2252,7 @@
     } else if (isSeeding) {
       label = "Seeding";
       pillCls = "pill pill-live";
-    } else if (st === "finished" || st === "completed") {
+    } else if (st === "finished" || st === "completed" || isCompleted) {
       label = "Completed";
       pillCls = "pill pill-live";
     } else if (st === "stalled" || (st === "downloading" && dl === 0 && peers === 0)) {
@@ -1975,11 +2276,25 @@
   }
 
   function updateSortIndicators() {
-    var keys = ["name", "size", "progress", "state", "dl", "ul", "eta", "peers"];
+    var keys = ["name", "progress", "state", "dl", "eta", "peers"];
     for (var i = 0; i < keys.length; i++) {
       var el = $("sort-" + keys[i]);
-      if (!el) continue;
-      el.textContent = keys[i] === state.sortKey ? (state.sortAsc ? "▲" : "▼") : "";
+      if (el) el.textContent = keys[i] === state.sortKey ? (state.sortAsc ? "\u25b2" : "\u25bc") : "";
+      var th = el ? el.parentNode : null;
+      if (th && typeof th.setAttribute === "function") {
+        th.setAttribute("aria-sort", keys[i] === state.sortKey ? (state.sortAsc ? "ascending" : "descending") : "none");
+      }
+    }
+    var sel = $("torrent-sort-select");
+    if (sel) {
+      var val = state.sortKey + ":" + (state.sortAsc ? "asc" : "desc");
+      var opts = sel.options || (typeof sel.querySelectorAll === "function" ? sel.querySelectorAll("option") : []);
+      for (var o = 0; o < opts.length; o++) {
+        if (opts[o].value === val) {
+          sel.value = val;
+          break;
+        }
+      }
     }
   }
 
@@ -2016,10 +2331,8 @@
         vb = classifyTorrent(b).label.toLowerCase();
         return va < vb ? -dir : (va > vb ? dir : 0);
       }
-      if (key === "size") { va = Number(a.total_bytes) || 0; vb = Number(b.total_bytes) || 0; }
-      else if (key === "progress") { va = Number(a.progress) || 0; vb = Number(b.progress) || 0; }
+      if (key === "progress") { va = Number(a.progress) || 0; vb = Number(b.progress) || 0; }
       else if (key === "dl") { va = Number(a.dl_rate) || 0; vb = Number(b.dl_rate) || 0; }
-      else if (key === "ul") { va = Number(a.ul_rate) || 0; vb = Number(b.ul_rate) || 0; }
       else if (key === "eta") {
         va = Number(a.eta_sec); if (!isFinite(va) || va < 0) va = 1e15;
         vb = Number(b.eta_sec); if (!isFinite(vb) || vb < 0) vb = 1e15;
@@ -2034,10 +2347,83 @@
 
   function updateSelectionSummary() {
     var cnt = Object.keys(state.selectedIds).length;
+    var bar = $("selection-bar");
     var el = $("selection-count");
-    if (!el) return;
-    el.textContent = cnt + " selected";
-    el.classList.toggle("hidden", cnt === 0);
+    if (el) el.textContent = cnt + " selected";
+    if (bar) bar.classList.toggle("hidden", cnt === 0);
+  }
+
+  function updateMoreFiltersIndicator(counts) {
+    var secondary = ["checking", "active", "inactive", "hash_failures", "errored"];
+    var isSecActive = secondary.indexOf(state.filterStatus) >= 0;
+    var issues = (counts ? ((counts.hash_failures || 0) + (counts.errored || 0)) : 0);
+    var btn = $("btn-more-filters");
+    var badge = $("more-filters-badge");
+    if (btn) btn.classList.toggle("active", isSecActive);
+    if (badge) {
+      if (isSecActive && counts) {
+        badge.textContent = String(counts[state.filterStatus] || 0);
+        badge.classList.remove("hidden");
+      } else if (issues > 0) {
+        badge.textContent = String(issues);
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+  }
+
+  function setMoreFiltersOpen(open, restoreFocus) {
+    var nextOpen = Boolean(open);
+    var wasOpen = Boolean(state.moreFiltersOpen);
+    state.moreFiltersOpen = nextOpen;
+    var pop = $("more-filters-popover");
+    var btn = $("btn-more-filters");
+    if (nextOpen && !wasOpen) {
+      pushFocus();
+    }
+    if (pop) {
+      pop.classList.remove("align-right");
+      pop.style.left = "";
+      pop.classList.toggle("hidden", !state.moreFiltersOpen);
+      if (state.moreFiltersOpen && typeof pop.getBoundingClientRect === "function" && typeof window !== "undefined") {
+        var r = pop.getBoundingClientRect();
+        var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+        if (vw > 0 && r && r.right > vw - 10) {
+          pop.classList.add("align-right");
+          var r2 = pop.getBoundingClientRect();
+          if (r2 && r2.left < 10) {
+            pop.classList.remove("align-right");
+            pop.style.left = Math.round(vw - 10 - r.right) + "px";
+          }
+        }
+      }
+    }
+    if (btn) btn.setAttribute("aria-expanded", state.moreFiltersOpen ? "true" : "false");
+    if (!nextOpen && wasOpen) {
+      if (restoreFocus) {
+        popFocus(btn);
+      } else {
+        discardTopFocusIf(btn);
+      }
+    }
+  }
+
+  function resetAllFilters() {
+    state.filterStatus = "all";
+    state.filterWan = "ALL";
+    state.filterQuery = "";
+    if ($("filter-query")) $("filter-query").value = "";
+    if ($("btn-clear-filter")) $("btn-clear-filter").classList.add("hidden");
+    var fltBtns = document.querySelectorAll(".filter-btn");
+    for (var i = 0; i < fltBtns.length; i++) {
+      var df = fltBtns[i].getAttribute("data-filter");
+      if (df) fltBtns[i].classList.toggle("active", df === "all");
+    }
+    setMoreFiltersOpen(false);
+    renderWanFilterChips();
+    renderInterfaces(state.interfaces);
+    renderTorrents(state.torrents);
   }
 
   function recordTorrentHistories(list) {
@@ -2052,6 +2438,22 @@
       });
       if (state.torrentHistory[tid].length > 60) state.torrentHistory[tid].shift();
     }
+  }
+
+  function updateInspectorHeaderActions(t) {
+    var btnToggle = $("btn-insp-toggle-pause");
+    var btnRm = $("btn-insp-remove");
+    if (!t) {
+      if (btnToggle) btnToggle.classList.add("hidden");
+      if (btnRm) btnRm.classList.add("hidden");
+      return;
+    }
+    var cls = classifyTorrent(t);
+    if (btnToggle) {
+      btnToggle.classList.remove("hidden");
+      btnToggle.textContent = cls.paused ? "Resume" : "Pause";
+    }
+    if (btnRm) btnRm.classList.remove("hidden");
   }
 
   function renderTorrents(list) {
@@ -2071,10 +2473,14 @@
       errored: 0
     };
     var presentIds = Object.create(null);
+    var currentInspSummary = null;
     for (var c = 0; c < state.torrents.length; c++) {
       var ct = state.torrents[c];
       var cid = ct.id || ct.infohash || "";
-      if (cid) presentIds[cid] = true;
+      if (cid) {
+        presentIds[cid] = true;
+        if (cid === state.inspectorId) currentInspSummary = ct;
+      }
       var cl = classifyTorrent(ct);
       if (cl.downloading) counts.downloading++;
       if (cl.seeding) counts.seeding++;
@@ -2087,6 +2493,9 @@
       if (cl.errored) counts.errored++;
     }
 
+    if ($("btn-resume-all")) $("btn-resume-all").disabled = state.torrents.length === 0;
+    if ($("btn-pause-all")) $("btn-pause-all").disabled = state.torrents.length === 0;
+
     var selKeys = Object.keys(state.selectedIds);
     for (var s = 0; s < selKeys.length; s++) {
       if (!presentIds[selKeys[s]]) delete state.selectedIds[selKeys[s]];
@@ -2098,25 +2507,76 @@
       var cntEl = $("cnt-" + cntKeys[k]);
       if (cntEl) cntEl.textContent = String(counts[cntKeys[k]]);
     }
+    updateMoreFiltersIndicator(counts);
     updateSortIndicators();
+
+    if ($("btn-clear-filter")) {
+      $("btn-clear-filter").classList.toggle("hidden", !state.filterQuery.trim());
+    }
 
     var view = getFilteredSortedTorrents();
     var tbody = $("torrents-tbody");
     if (!tbody) return;
+    var focusedInfo = null;
+    var activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (activeEl && activeEl !== tbody) {
+      var insideTbody = false;
+      var curNode = activeEl;
+      while (curNode) {
+        if (curNode === tbody) {
+          insideTbody = true;
+          break;
+        }
+        curNode = curNode.parentNode;
+      }
+      if (insideTbody) {
+        if (activeEl.id === "btn-empty-add-torrent" || activeEl.id === "btn-reset-filters") {
+          focusedInfo = { kind: "id", id: activeEl.id };
+        } else {
+          var desc = captureFocusDescriptor(activeEl);
+          if (desc && desc.tid) {
+            focusedInfo = { kind: "torrent", tid: desc.tid, role: desc.role || "row" };
+          }
+        }
+      }
+    }
+
     tbody.innerHTML = "";
+    var restoreTarget = null;
     if (view.length === 0) {
       if ($("chk-select-all")) $("chk-select-all").checked = false;
       var emptyRow = document.createElement("tr");
-      var emptyTd = makeEl(
-        "td",
-        "empty-cell",
-        state.torrents.length === 0
-          ? "No active items. Click \"+ New Torrent\" to start."
-          : "No items match current filter."
-      );
-      emptyTd.setAttribute("colspan", "11");
+      emptyRow.className = "empty-row";
+      var emptyTd = makeEl("td", "empty-cell");
+      emptyTd.setAttribute("colspan", "8");
+      var box = makeEl("div", "empty-state-box");
+      if (state.torrents.length === 0) {
+        box.appendChild(makeEl("h3", "", "No downloads yet"));
+        box.appendChild(makeEl("p", "", "Paste a magnet link or drop a .torrent file to download faster across all your internet connections."));
+        var addCta = makeEl("button", "btn btn-primary btn-sm", "+ Add Torrent");
+        addCta.type = "button";
+        addCta.id = "btn-empty-add-torrent";
+        addCta.addEventListener("click", openAddModal);
+        box.appendChild(addCta);
+        if (focusedInfo && focusedInfo.kind === "id" && focusedInfo.id === "btn-empty-add-torrent") {
+          restoreTarget = addCta;
+        }
+      } else {
+        box.appendChild(makeEl("h3", "", "No downloads match your filters"));
+        box.appendChild(makeEl("p", "", "Try clearing your search or switching back to all downloads."));
+        var resetCta = makeEl("button", "btn btn-sm", "Reset filters");
+        resetCta.type = "button";
+        resetCta.id = "btn-reset-filters";
+        resetCta.addEventListener("click", resetAllFilters);
+        box.appendChild(resetCta);
+        if (focusedInfo && focusedInfo.kind === "id" && focusedInfo.id === "btn-reset-filters") {
+          restoreTarget = resetCta;
+        }
+      }
+      emptyTd.appendChild(box);
       emptyRow.appendChild(emptyTd);
       tbody.appendChild(emptyRow);
+      if (restoreTarget) focusElementSafely(restoreTarget, { preventScroll: true });
       return;
     }
 
@@ -2127,12 +2587,29 @@
         var cls = classifyTorrent(t);
         var tr = document.createElement("tr");
         tr.className = "torrent-row" + (state.inspectorId === tid ? " selected-row" : "");
-        tr.addEventListener("click", function() { openInspector(tid); });
+        tr.setAttribute("tabindex", "0");
+        tr.setAttribute("data-torrent-id", tid);
+        tr.addEventListener("click", function(ev) {
+          if (ev && ev.target && typeof ev.target.closest === "function" && ev.target.closest(".col-chk")) {
+            return;
+          }
+          openInspector(tid);
+        });
+        tr.addEventListener("keydown", function(ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            var tg = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+            if (tg === "INPUT" || tg === "BUTTON" || tg === "SELECT" || tg === "A") return;
+            ev.preventDefault();
+            openInspector(tid);
+          }
+        });
 
-        var tdChk = document.createElement("td");
+        // 1. Checkbox
+        var tdChk = makeEl("td", "col-chk");
         var chk = document.createElement("input");
         chk.type = "checkbox";
         chk.setAttribute("aria-label", "Select " + (t.name || tid));
+        chk.setAttribute("data-focus-role", "chk");
         chk.checked = Boolean(state.selectedIds[tid]);
         if (!chk.checked) allChecked = false;
         chk.addEventListener("click", function(ev) { ev.stopPropagation(); });
@@ -2141,42 +2618,78 @@
           else delete state.selectedIds[tid];
           updateSelectionSummary();
         });
+        tdChk.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          if (ev.target === tdChk) {
+            chk.click();
+          }
+        });
         tdChk.appendChild(chk);
         tr.appendChild(tdChk);
 
+        // 2. Name (2-line clamp, NO raw hex infohash underneath)
         var tdName = document.createElement("td");
-        tdName.appendChild(makeEl("div", "torrent-name", t.name || tid));
-        var subRow = makeEl("div", "torrent-sub");
-        subRow.appendChild(makeEl("span", "", (t.infohash || "").slice(0, 14)));
-        if (t.hash_fail_count) {
-          subRow.appendChild(makeEl("span", "pill pill-err", "hash fails: " + t.hash_fail_count));
+        var nameDiv = makeEl("div", "torrent-name", t.name || tid);
+        nameDiv.title = t.name || tid;
+        tdName.appendChild(nameDiv);
+        if (Number(t.hash_fail_count) > 0) {
+          var subRow = makeEl("div", "torrent-sub");
+          subRow.appendChild(makeEl("span", "pill pill-err", "Hash issues: " + t.hash_fail_count));
+          tdName.appendChild(subRow);
         }
-        tdName.appendChild(subRow);
         tr.appendChild(tdName);
 
-        tr.appendChild(makeEl("td", "mono num-cell", t.total_bytes ? fmtBytes(t.total_bytes) : "—"));
-
+        // 3. Progress + Size readout
         var tdProg = document.createElement("td");
         var pct = Math.min(100, Math.max(0, (Number(t.progress) || 0) * 100));
-        tdProg.appendChild(makeEl("div", "mono num-cell", pct.toFixed(1) + "%"));
+        var progHead = makeEl("div", "progress-head");
+        progHead.appendChild(makeEl("strong", "mono", pct.toFixed(1) + "%"));
+        tdProg.appendChild(progHead);
         var pTrack = makeEl("div", "bar-track");
         pTrack.style.marginTop = "3px";
         var pFill = makeEl("div", "bar-fill" + (cls.seeding || cls.completed ? " bar-fill-ok" : (cls.checking ? " bar-fill-warn" : "")));
         pFill.style.width = pct.toFixed(1) + "%";
         pTrack.appendChild(pFill);
         tdProg.appendChild(pTrack);
+        var totB = Number(t.total_bytes) || 0;
+        if (totB > 0) {
+          var doneB = (t.verified_bytes != null && Number(t.verified_bytes) > 0)
+            ? Number(t.verified_bytes)
+            : Math.round((Number(t.progress) || 0) * totB);
+          var szTxt = cls.completed || cls.seeding
+            ? fmtBytes(totB)
+            : (fmtBytes(doneB) + " / " + fmtBytes(totB));
+          tdProg.appendChild(makeEl("div", "progress-size mono", szTxt));
+        }
         tr.appendChild(tdProg);
 
+        // 4. Status
         var tdState = document.createElement("td");
         tdState.appendChild(makeEl("span", cls.pillCls, cls.label));
         tr.appendChild(tdState);
 
-        tr.appendChild(makeEl("td", "mono num-cell", String(t.active_peers || 0)));
-        tr.appendChild(makeEl("td", "mono num-cell", Number(t.dl_rate) > 0 ? fmtRate(t.dl_rate) : ""));
-        tr.appendChild(makeEl("td", "mono num-cell", Number(t.ul_rate) > 0 ? fmtRate(t.ul_rate) : ""));
-        tr.appendChild(makeEl("td", "mono num-cell", (cls.seeding || cls.paused) ? "" : fmtEta(t.eta_sec)));
+        // 5. Speed (↓ / ↑ stacked)
+        var tdSpeed = document.createElement("td");
+        var dl = Number(t.dl_rate) || 0;
+        var ul = Number(t.ul_rate) || 0;
+        var spStack = makeEl("div", "speed-stack mono num-cell");
+        if (dl > 0 || ul > 0) {
+          if (dl > 0) spStack.appendChild(makeEl("span", "", "\u2193 " + fmtRate(dl)));
+          if (ul > 0) spStack.appendChild(makeEl("span", dl > 0 ? "speed-ul-sub" : "", "\u2191 " + fmtRate(ul)));
+        } else {
+          spStack.appendChild(makeEl("span", "muted-text", "\u2014"));
+        }
+        tdSpeed.appendChild(spStack);
+        tr.appendChild(tdSpeed);
 
+        // 6. ETA
+        var etaTxt = (cls.seeding || cls.completed || cls.paused) ? "\u2014" : fmtEta(t.eta_sec);
+        tr.appendChild(makeEl("td", "mono num-cell", etaTxt));
+
+        // 7. Connections (peers + stacked bar + concise friendly chips)
         var tdWan = document.createElement("td");
+        var pCount = Number(t.active_peers) || 0;
+        tdWan.appendChild(makeEl("div", "mono num-cell", pCount + (pCount === 1 ? " peer" : " peers")));
         var pMap = t.peers_by_wan || {};
         var keys = Object.keys(pMap);
         var totalWanPeers = 0;
@@ -2194,46 +2707,69 @@
             seg.style.background = col;
             stack.appendChild(seg);
             var chip = makeEl("span", "wan-chip");
+            var wIface = findInterfaceByName(wk);
+            chip.title = friendlyIfaceLabel(wIface || wk) + " (" + wk + "): " + cnt + " peers";
             var dot = makeEl("span", "swatch");
             dot.style.width = "6px";
             dot.style.height = "6px";
             dot.style.background = col;
             chip.appendChild(dot);
-            var wIface = findInterfaceByName(wk);
-            chip.appendChild(document.createTextNode(friendlyIfaceLabel(wIface || wk) + " (" + wk + "): " + cnt));
+            chip.appendChild(document.createTextNode(shortIfaceLabel(wIface, wk) + " " + cnt));
             badges.appendChild(chip);
           }
           tdWan.appendChild(stack);
           tdWan.appendChild(badges);
-        } else {
-          tdWan.appendChild(makeEl("span", "muted-text", "—"));
         }
         tr.appendChild(tdWan);
 
+        // 8. Actions (Pause/Resume + Remove, never clipped)
         var tdAct = document.createElement("td");
-        tdAct.style.whiteSpace = "nowrap";
+        var actWrap = makeEl("div", "row-actions");
         var btnPR = makeEl("button", "btn btn-sm", cls.paused ? "Resume" : "Pause");
         btnPR.type = "button";
-        btnPR.style.marginRight = "4px";
+        btnPR.setAttribute("data-focus-role", "pause");
         btnPR.addEventListener("click", function(ev) {
           ev.stopPropagation();
           torrentAction(tid, cls.paused ? "resume" : "pause");
         });
         var btnRm = makeEl("button", "btn btn-sm btn-danger", "Remove");
         btnRm.type = "button";
+        btnRm.setAttribute("data-focus-role", "remove");
         btnRm.addEventListener("click", function(ev) {
           ev.stopPropagation();
           openConfirmRemove([tid], t.name || tid);
         });
-        tdAct.appendChild(btnPR);
-        tdAct.appendChild(btnRm);
+        var btnDet = makeEl("button", "btn btn-sm mobile-only-btn", "Details");
+        btnDet.type = "button";
+        btnDet.setAttribute("data-focus-role", "details");
+        btnDet.addEventListener("click", function(ev) {
+          ev.stopPropagation();
+          openInspector(tid);
+        });
+        actWrap.appendChild(btnPR);
+        actWrap.appendChild(btnRm);
+        actWrap.appendChild(btnDet);
+        tdAct.appendChild(actWrap);
         tr.appendChild(tdAct);
         tbody.appendChild(tr);
+        if (focusedInfo && focusedInfo.kind === "torrent" && focusedInfo.tid === tid) {
+          if (focusedInfo.role === "chk") restoreTarget = chk;
+          else if (focusedInfo.role === "pause") restoreTarget = btnPR;
+          else if (focusedInfo.role === "remove") restoreTarget = btnRm;
+          else if (focusedInfo.role === "details") restoreTarget = btnDet;
+          else restoreTarget = tr;
+        }
       })(view[i]);
+    }
+    if (restoreTarget) {
+      focusElementSafely(restoreTarget, { preventScroll: true });
     }
     var selAll = $("chk-select-all");
     if (selAll) selAll.checked = allChecked;
 
+    if (currentInspSummary) {
+      updateInspectorHeaderActions(currentInspSummary);
+    }
     if (state.inspectorId && state.inspectorTab === "speed") {
       renderInspectorSpeedChart(state.inspectorId);
     }
@@ -2246,7 +2782,7 @@
   async function torrentAction(id, action) {
     try {
       await apiJson("/api/v1/torrents/" + encodeURIComponent(id) + "/" + action, "POST", {});
-      toast("Item " + action + "d", "success");
+      toast("Download " + action + "d", "success");
       refreshTorrents();
       refreshStatusOnly();
       if (state.inspectorId === id) refreshInspector();
@@ -2258,7 +2794,7 @@
   async function runBulkAction(action, useAll, deleteFiles) {
     var ids = Object.keys(state.selectedIds);
     if (!useAll && ids.length === 0) {
-      toast("Select one or more rows first", "warn");
+      toast("Select one or more downloads first", "warn");
       return;
     }
     try {
@@ -2269,7 +2805,7 @@
         for (var i = 0; i < ids.length; i++) delete state.selectedIds[ids[i]];
         if (state.inspectorId && (useAll || ids.indexOf(state.inspectorId) >= 0)) closeInspector();
       }
-      toast("Bulk " + action + ": " + ((res && res.affected) || 0) + " updated", "success");
+      toast((action === "pause" ? "Paused " : (action === "resume" ? "Resumed " : "Updated ")) + ((res && res.affected) || 0) + " download(s)", "success");
       refreshTorrents();
       refreshStatusOnly();
     } catch (err) {
@@ -2279,9 +2815,11 @@
 
   function openConfirmRemove(ids, label) {
     if (!ids || !ids.length) {
-      toast("Select one or more rows to remove", "warn");
+      toast("Select one or more downloads to remove", "warn");
       return;
     }
+    var modal = $("confirm-remove-modal");
+    if (modal && isElementHidden(modal)) pushFocus();
     state.pendingRemoveIds = ids.slice();
     if ($("confirm-delete-files")) $("confirm-delete-files").checked = false;
     if ($("confirm-remove-msg")) {
@@ -2289,12 +2827,16 @@
         ? ("Remove \"" + (label || ids[0]) + "\" from JumpUp?")
         : ("Remove " + ids.length + " selected items from JumpUp?");
     }
-    $("confirm-remove-modal").classList.remove("hidden");
+    if (modal) modal.classList.remove("hidden");
+    focusElementSafely($("btn-cancel-remove"));
   }
 
   function closeConfirmRemove() {
     state.pendingRemoveIds = [];
-    $("confirm-remove-modal").classList.add("hidden");
+    var modal = $("confirm-remove-modal");
+    var wasOpen = modal && !isElementHidden(modal);
+    if (modal) modal.classList.add("hidden");
+    if (wasOpen) popFocus();
   }
 
   async function confirmPendingRemove() {
@@ -2319,7 +2861,7 @@
   }
 
   // ============================================================================
-  // Per-Torrent Inspector (General, WAN peers, Speed, Trackers, Peers, Content)
+  // Slide-Over Per-Torrent Inspector Drawer
   // ============================================================================
 
   function switchInspectorTab(tab) {
@@ -2327,8 +2869,12 @@
     var panes = ["general", "wan_peers", "speed", "trackers", "peers", "content"];
     for (var i = 0; i < panes.length; i++) {
       var p = panes[i];
-      if ($("insp-pane-" + p)) $("insp-pane-" + p).classList.toggle("hidden", p !== tab);
-      if ($("insp-btn-" + p)) $("insp-btn-" + p).classList.toggle("active", p === tab);
+      var active = p === tab;
+      if ($("insp-pane-" + p)) $("insp-pane-" + p).classList.toggle("hidden", !active);
+      if ($("insp-btn-" + p)) {
+        $("insp-btn-" + p).classList.toggle("active", active);
+        $("insp-btn-" + p).setAttribute("aria-selected", active ? "true" : "false");
+      }
     }
     if (tab === "speed" && state.inspectorId) {
       renderInspectorSpeedChart(state.inspectorId);
@@ -2339,17 +2885,26 @@
   }
 
   function closeInspector() {
+    var insp = $("torrent-inspector");
+    var wasOpen = Boolean(state.inspectorId) || (insp && !isElementHidden(insp));
     state.inspectorId = "";
     state.inspectorData = null;
-    $("torrent-inspector").classList.add("hidden");
+    if (insp) insp.classList.add("hidden");
+    if ($("inspector-backdrop")) $("inspector-backdrop").classList.add("hidden");
     renderTorrents(state.torrents);
+    if (wasOpen) popFocus();
   }
 
   async function openInspector(id) {
     if (!id) return;
+    if (state.moreFiltersOpen) setMoreFiltersOpen(false);
+    var insp = $("torrent-inspector");
+    if (insp && isElementHidden(insp)) pushFocus();
     state.inspectorId = id;
-    $("torrent-inspector").classList.remove("hidden");
+    if ($("inspector-backdrop")) $("inspector-backdrop").classList.remove("hidden");
+    if (insp) insp.classList.remove("hidden");
     renderTorrents(state.torrents);
+    focusElementSafely($("btn-insp-close"));
     await refreshInspector();
   }
 
@@ -2417,7 +2972,7 @@
       var shareTd = document.createElement("td");
       var pct = totalPeers > 0 ? (cnt / totalPeers) * 100 : 0;
       var track = makeEl("div", "bar-track");
-      track.style.width = "120px";
+      track.style.width = "100px";
       track.style.display = "inline-block";
       track.style.verticalAlign = "middle";
       track.style.marginRight = "8px";
@@ -2510,25 +3065,49 @@
     state.inspectorData = d;
     var sum = (d && d.summary) || {};
     var tid = sum.id || sum.infohash || state.inspectorId;
+    var fullHash = sum.infohash || "";
     if ($("insp-title")) $("insp-title").textContent = sum.name || state.inspectorId;
-    if ($("insp-subtitle")) $("insp-subtitle").textContent = sum.infohash || "";
+    if ($("insp-subtitle")) {
+      $("insp-subtitle").textContent = fullHash.length > 12 ? (fullHash.slice(0, 12) + "\u2026") : fullHash;
+      $("insp-subtitle").title = fullHash;
+    }
+    if ($("btn-insp-copy-hash")) {
+      $("btn-insp-copy-hash").classList.toggle("hidden", !fullHash);
+    }
+    updateInspectorHeaderActions(sum);
 
+    var cls = classifyTorrent(sum);
     var gen = $("insp-pane-general");
     if (gen) {
       gen.innerHTML = "";
       var grid = makeEl("div", "insp-grid");
-      var addKv = function(k, v) {
+      var addKv = function(k, v, copyValue, copyMsg) {
         var box = makeEl("div", "insp-kv");
         box.appendChild(makeEl("span", "", k));
-        box.appendChild(makeEl("strong", "", v));
+        if (copyValue) {
+          var row = makeEl("div", "insp-kv-row");
+          row.appendChild(makeEl("strong", "", v));
+          var cpBtn = makeEl("button", "btn btn-sm", "Copy");
+          cpBtn.type = "button";
+          cpBtn.addEventListener("click", function() {
+            copyTextSafely(copyValue, copyMsg || "Copied to clipboard");
+          });
+          row.appendChild(cpBtn);
+          box.appendChild(row);
+        } else {
+          box.appendChild(makeEl("strong", "", v));
+        }
         grid.appendChild(box);
       };
-      addKv("Infohash", sum.infohash || "--");
-      addKv("Save Directory", sum.save_dir || "--");
-      addKv("State", classifyTorrent(sum).label + " (" + (sum.state || "--") + ")");
-      addKv("Verified / Total", fmtBytes(sum.verified_bytes || 0) + " / " + fmtBytes(sum.total_bytes || 0));
-      addKv("Speeds (DL / UL)", fmtRate(sum.dl_rate || 0) + " / " + fmtRate(sum.ul_rate || 0));
-      addKv("Hash Fails / ETA", String(sum.hash_fail_count || 0) + " / " + fmtEta(sum.eta_sec));
+      addKv("Status", cls.label);
+      addKv("Downloaded", fmtBytes(sum.verified_bytes || 0) + " / " + fmtBytes(sum.total_bytes || 0));
+      addKv("Speed", "\u2193 " + fmtRate(sum.dl_rate || 0) + " \u00b7 \u2191 " + fmtRate(sum.ul_rate || 0));
+      addKv("Time Remaining", (cls.completed || cls.seeding || cls.paused) ? "\u2014" : fmtEta(sum.eta_sec));
+      addKv("Save Folder", sum.save_dir || "--", sum.save_dir || "", "Save folder copied");
+      if ((Number(sum.hash_fail_count) || 0) > 0) {
+        addKv("Hash Issues", String(sum.hash_fail_count));
+      }
+      addKv("Infohash", fullHash || "--");
       gen.appendChild(grid);
     }
 
@@ -2684,23 +3263,55 @@
   // Modals, Settings, MPTCP, Log & Diagnostics
   // ============================================================================
 
-  function openAddModal() {
-    $("add-torrent-modal").classList.remove("hidden");
+  function setAddTorrentMode(mode) {
+    state.addTorrentMode = mode === "file" ? "file" : "magnet";
+    var isMag = state.addTorrentMode === "magnet";
+    if ($("add-mode-magnet")) {
+      $("add-mode-magnet").classList.toggle("active", isMag);
+      $("add-mode-magnet").setAttribute("aria-selected", isMag ? "true" : "false");
+    }
+    if ($("add-mode-file")) {
+      $("add-mode-file").classList.toggle("active", !isMag);
+      $("add-mode-file").setAttribute("aria-selected", !isMag ? "true" : "false");
+    }
+    if ($("add-pane-magnet")) $("add-pane-magnet").classList.toggle("hidden", !isMag);
+    if ($("add-pane-file")) $("add-pane-file").classList.toggle("hidden", isMag);
+  }
+
+  function openAddModal(presetMode) {
+    if (state.moreFiltersOpen) setMoreFiltersOpen(false);
+    var modal = $("add-torrent-modal");
+    if (modal && isElementHidden(modal)) pushFocus();
+    updateSaveDirHints();
+    setAddTorrentMode(presetMode === "file" ? "file" : "magnet");
+    if (modal) modal.classList.remove("hidden");
+    if (state.addTorrentMode === "magnet") focusElementSafely($("magnet-input"));
+    else focusElementSafely($("file-picker") || $("add-mode-file") || $("btn-close-new-modal"));
   }
 
   function closeAddModal() {
-    $("add-torrent-modal").classList.add("hidden");
+    var modal = $("add-torrent-modal");
+    var wasOpen = modal && !isElementHidden(modal);
+    if (modal) modal.classList.add("hidden");
+    if (wasOpen) popFocus();
   }
 
   function openSettingsModal() {
+    if (state.moreFiltersOpen) setMoreFiltersOpen(false);
+    var modal = $("settings-modal");
+    if (modal && isElementHidden(modal)) pushFocus();
     state.modSettingsDirty = false;
     if (state.general) renderGeneralSettings(state.general);
-    $("settings-modal").classList.remove("hidden");
+    if (modal) modal.classList.remove("hidden");
+    focusElementSafely($("mod-max-dl-kib"));
   }
 
   function closeSettingsModal() {
     state.modSettingsDirty = false;
-    $("settings-modal").classList.add("hidden");
+    var modal = $("settings-modal");
+    var wasOpen = modal && !isElementHidden(modal);
+    if (modal) modal.classList.add("hidden");
+    if (wasOpen) popFocus();
   }
 
   function handleSelectedFile(file) {
@@ -2708,6 +3319,8 @@
       clearSelectedFile();
       return;
     }
+    setAddTorrentMode("file");
+    if ($("magnet-input")) $("magnet-input").value = "";
     var reader = new FileReader();
     reader.onload = function() {
       var res = String(reader.result || "");
@@ -2734,15 +3347,22 @@
     var dirEl = $("save-dir-input");
     var magnet = magEl ? magEl.value.trim() : "";
     var saveDir = dirEl ? dirEl.value.trim() : "";
-    if (!magnet && !state.selectedBase64) {
-      toast("Enter a magnet URI or choose a .torrent file", "warn");
-      return;
+
+    var isFileMode = state.addTorrentMode === "file";
+    if (isFileMode) {
+      if (!state.selectedBase64) {
+        toast("Choose a .torrent file to add.", "warn");
+        focusElementSafely($("file-picker") || $("add-mode-file"));
+        return;
+      }
+    } else {
+      if (!magnet) {
+        toast("Enter a magnet link or choose a .torrent file", "warn");
+        focusElementSafely(magEl);
+        return;
+      }
     }
-    if (magnet && state.selectedBase64) {
-      toast("Provide either a Magnet URI or a .torrent file, not both", "warn");
-      return;
-    }
-    var payload = magnet ? { magnet: magnet } : { torrent_base64: state.selectedBase64 };
+    var payload = isFileMode ? { torrent_base64: state.selectedBase64 } : { magnet: magnet };
     if (saveDir) payload.save_dir = saveDir;
     state.addingTorrent = true;
     var btn = $("btn-add-torrent");
@@ -2773,15 +3393,15 @@
     var diskWarnEl = $(prefix + "-disk-warn-mib");
     var diskWarnMib = diskWarnEl ? Number(diskWarnEl.value) : 1024;
     if (!isFinite(dlKib) || dlKib < 0 || !isFinite(ulKib) || ulKib < 0) {
-      toast("Rate limits must be >= 0", "error");
+      toast("Speed limits must be 0 or greater", "error");
       return;
     }
     if (!isFinite(maxConn) || maxConn < 0 || !isFinite(maxConnItem) || maxConnItem < 0) {
-      toast("Connection limits must be >= 0", "error");
+      toast("Connection limits must be 0 or greater", "error");
       return;
     }
     if (!isFinite(diskWarnMib) || diskWarnMib < 0) {
-      toast("Disk warning threshold must be >= 0", "error");
+      toast("Low disk warning threshold must be 0 or greater", "error");
       return;
     }
     try {
@@ -2830,6 +3450,12 @@
   function showAuthModal(errMsg) {
     var modal = $("auth-login-modal");
     if (!modal) return;
+    var showToken = state.hasToken || !state.hasPassword;
+    var showPass = state.hasPassword || !state.hasToken;
+    if ($("auth-token-section")) $("auth-token-section").classList.toggle("hidden", !showToken);
+    if ($("auth-password-section")) $("auth-password-section").classList.toggle("hidden", !showPass);
+    if ($("auth-or-sep")) $("auth-or-sep").classList.toggle("hidden", !(showToken && showPass));
+
     var userInp = $("auth-username-input");
     if (userInp && !userInp.value) userInp.value = state.authUsername || "jumpup";
     var errEl = $("auth-login-error");
@@ -2843,6 +3469,8 @@
       }
     }
     modal.classList.remove("hidden");
+    if (showToken) focusElementSafely($("auth-token-input"));
+    else focusElementSafely($("auth-password-input"));
   }
 
   function hideAuthModal() {
@@ -2935,7 +3563,7 @@
     var password = passEl ? passEl.value : "";
     if (!token && (!username || !password)) {
       if (errEl) {
-        errEl.textContent = "Enter an API token or both username and password.";
+        errEl.textContent = "Enter an access token or your username and password.";
         errEl.classList.remove("hidden");
       }
       return;
@@ -2995,18 +3623,23 @@
   function openOnboardingModal() {
     var modal = $("onboarding-modal");
     if (!modal) return;
+    if (isElementHidden(modal)) pushFocus();
     var g = state.general || {};
     if ($("onb-save-dir")) $("onb-save-dir").value = g.save_dir || "";
     if ($("onb-enable-upnp")) $("onb-enable-upnp").checked = Boolean(g.enable_upnp);
     if ($("onb-enable-natpmp")) $("onb-enable-natpmp").checked = Boolean(g.enable_natpmp);
     if ($("onb-enable-notifications")) $("onb-enable-notifications").checked = g.enable_notifications !== false;
+    updateSaveDirHints();
     setOnboardingStep(1);
     modal.classList.remove("hidden");
+    focusElementSafely($("onb-save-dir"));
   }
 
   function closeOnboardingModal() {
     var modal = $("onboarding-modal");
+    var wasOpen = modal && !isElementHidden(modal);
     if (modal) modal.classList.add("hidden");
+    if (wasOpen) popFocus();
   }
 
   function renderOnboardingWans() {
@@ -3021,7 +3654,7 @@
     for (var i = 0; i < ifaces.length; i++) {
       (function(iface) {
         var name = iface.ifname || iface.name || "unknown";
-        var routeId = iface.native_id || iface.ifname || iface.name || name;
+        var routeId = ifaceRouteId(iface);
         var wanSt = String(iface.state || "DOWN").toUpperCase();
         var isDisabled = iface.enabled === false || wanSt === "DISABLED_BY_USER";
         var isMetered = Boolean(iface.metered || iface.is_metered);
@@ -3041,7 +3674,7 @@
         left.appendChild(makeEl("span", hs.cls, hs.label));
         top.appendChild(left);
 
-        var btnEn = makeEl("button", isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger", isDisabled ? "Enable" : "Disable");
+        var btnEn = makeEl("button", isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger", isDisabled ? "Enable" : "Pause");
         btnEn.type = "button";
         btnEn.setAttribute("data-onb-toggle", name);
         btnEn.addEventListener("click", async function() {
@@ -3075,11 +3708,11 @@
         metChk.type = "checkbox";
         metChk.checked = isMetered;
         metLbl.appendChild(metChk);
-        metLbl.appendChild(document.createTextNode("Metered / Cellular"));
+        metLbl.appendChild(document.createTextNode("Limit data usage (Metered)"));
         ctrls.appendChild(metLbl);
 
         var capWrap = makeEl("div", "onb-cap-wrap");
-        capWrap.appendChild(makeEl("span", "", "Cap (MiB, 0=none):"));
+        capWrap.appendChild(makeEl("span", "", "Cap (MiB, 0 = none):"));
         var capInp = document.createElement("input");
         capInp.type = "number";
         capInp.min = "0";
@@ -3108,7 +3741,7 @@
               }
               renderInterfaces(state.interfaces);
             }
-            toast("Updated " + name + " metered policy", "success");
+            toast("Updated " + friendlyIfaceLabel(iface) + " data limit", "success");
           } catch (err) {
             toast("Failed updating " + name + ": " + humanizeError(err), "error");
           } finally {
@@ -3148,17 +3781,17 @@
       r.appendChild(makeEl("strong", "mono", val));
       box.appendChild(r);
     };
-    addRow("Save Directory", saveDir || "(default)");
-    addRow("UPnP / NAT-PMP", (upnp ? "UPnP On" : "UPnP Off") + " \u00b7 " + (natpmp ? "NAT-PMP On" : "NAT-PMP Off"));
+    addRow("Save Folder", saveDir || "(default)");
+    addRow("Port Forwarding", (upnp ? "UPnP On" : "UPnP Off") + " \u00b7 " + (natpmp ? "NAT-PMP On" : "NAT-PMP Off"));
     addRow("Desktop Notifications", notif ? "Enabled" : "Disabled");
-    addRow("Enabled Connections", enabledWans.length ? enabledWans.join(", ") : "None");
+    addRow("Active Connections", enabledWans.length ? enabledWans.join(", ") : "None");
     addRow("Metered Connections", meteredWans.length ? meteredWans.join(", ") : "None");
   }
 
   async function submitOnboardingComplete(skipped) {
     var saveDir = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
     if (!skipped && !saveDir) {
-      toast("Enter a download save directory", "warn");
+      toast("Enter a download save folder", "warn");
       setOnboardingStep(1);
       return;
     }
@@ -3187,11 +3820,17 @@
   }
 
   function openQuitModal() {
-    if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.remove("hidden");
+    var modal = $("confirm-quit-modal");
+    if (modal && isElementHidden(modal)) pushFocus();
+    if (modal) modal.classList.remove("hidden");
+    focusElementSafely($("btn-cancel-quit"));
   }
 
   function closeQuitModal() {
-    if ($("confirm-quit-modal")) $("confirm-quit-modal").classList.add("hidden");
+    var modal = $("confirm-quit-modal");
+    var wasOpen = modal && !isElementHidden(modal);
+    if (modal) modal.classList.add("hidden");
+    if (wasOpen) popFocus();
   }
 
   function applyChosenDirToTarget(chosenPath) {
@@ -3294,7 +3933,9 @@
           var btn = makeEl("button", "dir-item-btn" + (sc.path === cur ? " active" : ""), "");
           btn.type = "button";
           btn.title = sc.path;
-          var lbl = makeEl("span", "dir-item-label", sc.label);
+          var lbl = makeEl("span", "dir-item-label", "");
+          lbl.appendChild(makeFolderSvg());
+          lbl.appendChild(document.createTextNode(sc.label));
           btn.appendChild(lbl);
           btn.addEventListener("click", function() { loadDirBrowser(sc.path); });
           scBox.appendChild(btn);
@@ -3315,7 +3956,7 @@
             btn.type = "button";
             btn.setAttribute("data-dir-path", d.path);
             var left = makeEl("span", "dir-item-label", "");
-            left.appendChild(makeEl("span", "mono muted-text", "[dir]"));
+            left.appendChild(makeFolderSvg());
             left.appendChild(document.createTextNode(d.name));
             btn.appendChild(left);
             if (!d.writable) {
@@ -3353,18 +3994,22 @@
   function openDirPicker(targetInputId) {
     var modal = $("dir-picker-modal");
     if (!modal) return;
+    if (isElementHidden(modal)) pushFocus();
     state.dirPickerTargetId = targetInputId || "";
     if ($("dir-new-name")) $("dir-new-name").value = "";
     var targetEl = targetInputId ? $(targetInputId) : null;
     var initPath = targetEl ? targetEl.value.trim() : "";
     modal.classList.remove("hidden");
+    focusElementSafely($("btn-dir-select"));
     loadDirBrowser(initPath);
   }
 
   function closeDirPicker() {
     var modal = $("dir-picker-modal");
+    var wasOpen = modal && !isElementHidden(modal);
     if (modal) modal.classList.add("hidden");
     state.dirPickerTargetId = "";
+    if (wasOpen) popFocus();
   }
 
   async function createNewSubfolder() {
@@ -3421,7 +4066,6 @@
     try {
       await apiJson("/api/v1/system/shutdown", "POST", {});
     } catch (_err) {
-      // Daemon may close connection right after accepting shutdown
     } finally {
       if (btn) btn.disabled = false;
       closeQuitModal();
@@ -3449,6 +4093,9 @@
       if ($("mptcp-vps-host")) $("mptcp-vps-host").value = m.vps_host || "";
       if ($("mptcp-vps-port")) $("mptcp-vps-port").value = String(m.vps_port || 0);
       if ($("mptcp-path-mgr")) $("mptcp-path-mgr").value = m.path_manager || "kernel";
+      if ($("mptcp-disclosure") && m.enabled === true) {
+        $("mptcp-disclosure").open = true;
+      }
     }
     if (state.activeTab === "diagnostics" && state.diagnostics) {
       renderDiagnostics(state.diagnostics);
@@ -3503,7 +4150,13 @@
     }
     if (!filtered.length) {
       var r = document.createElement("tr");
-      var d = makeEl("td", "empty-cell", "No log entries match current filter.");
+      var d = makeEl(
+        "td",
+        "empty-cell",
+        state.alerts.length === 0
+          ? "Everything looks good \u2014 no log events recorded yet."
+          : "No log entries match your current filter."
+      );
       d.setAttribute("colspan", "6");
       r.appendChild(d);
       tbody.appendChild(r);
@@ -3512,14 +4165,17 @@
     for (var j = 0; j < filtered.length; j++) {
       var al = filtered[j];
       var tr = document.createElement("tr");
-      tr.appendChild(makeEl("td", "mono", al.timestamp || String(al.timestamp_ms || "")));
+      var tdTime = makeEl("td", "mono", fmtLocalTime(al));
+      tdTime.title = String(al.timestamp || al.timestamp_ms || "");
+      tr.appendChild(tdTime);
       var sevTd = document.createElement("td");
       var sUpper = String(al.severity || "INFO").toUpperCase();
       var sCls = (sUpper === "ERROR" || sUpper === "CRITICAL") ? "pill pill-err" : (sUpper === "WARNING" ? "pill pill-warn" : "pill pill-info");
       sevTd.appendChild(makeEl("span", sCls, sUpper));
       tr.appendChild(sevTd);
       tr.appendChild(makeEl("td", "mono", al.component || "--"));
-      tr.appendChild(makeEl("td", "mono", al.ifname || "--"));
+      var connText = al.ifname ? (friendlyIfaceLabel(findInterfaceByName(al.ifname) || al.ifname) + " (" + al.ifname + ")") : "--";
+      tr.appendChild(makeEl("td", "mono", connText));
       tr.appendChild(makeEl("td", "mono", al.code || "--"));
       tr.appendChild(makeEl("td", "", al.message || ""));
       tbody.appendChild(tr);
@@ -3764,16 +4420,34 @@
   // Event Binding & Boot
   // ============================================================================
 
+  function bindTablistKeyboard(tablistSel, btnSel, onActivate) {
+    var list = document.querySelector(tablistSel);
+    if (!list) return;
+    list.addEventListener("keydown", function(ev) {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight" && ev.key !== "Home" && ev.key !== "End") return;
+      var btns = list.querySelectorAll(btnSel);
+      if (!btns || !btns.length) return;
+      var activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      var curIdx = -1;
+      for (var i = 0; i < btns.length; i++) {
+        if (btns[i] === activeEl) { curIdx = i; break; }
+      }
+      if (curIdx === -1) return;
+      ev.preventDefault();
+      var nextIdx = curIdx;
+      if (ev.key === "ArrowRight") nextIdx = (curIdx + 1) % btns.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (curIdx - 1 + btns.length) % btns.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = btns.length - 1;
+      focusElementSafely(btns[nextIdx]);
+      onActivate(btns[nextIdx]);
+    });
+  }
+
   function bindEvents() {
     $("btn-theme-toggle").addEventListener("click", function() {
       var cur = document.documentElement.getAttribute("data-theme") || "dark";
       applyTheme(cur === "dark" ? "light" : "dark");
-    });
-    $("btn-refresh-now").addEventListener("click", function() {
-      state.tabSettingsDirty = false;
-      state.modSettingsDirty = false;
-      state.mptcpDirty = false;
-      fetchAllCore();
     });
 
     var retryBtn = $("btn-offline-retry");
@@ -3789,6 +4463,23 @@
     $("tab-btn-settings").addEventListener("click", function() { switchTab("settings"); });
     $("tab-btn-alerts").addEventListener("click", function() { switchTab("alerts"); });
     $("tab-btn-diag").addEventListener("click", function() { switchTab("diagnostics"); });
+
+    bindTablistKeyboard(".cmd-nav", ".tab-btn", function(btn) {
+      switchTab(btn.getAttribute("data-tab") || "torrents");
+    });
+    bindTablistKeyboard(".inspector-tabs", ".insp-tab-btn", function(btn) {
+      switchInspectorTab(btn.getAttribute("data-insp") || "general");
+    });
+    bindTablistKeyboard(".add-mode-seg", ".seg-btn", function(btn) {
+      setAddTorrentMode(btn.id === "add-mode-file" ? "file" : "magnet");
+    });
+
+    var toggleMcBtn = $("btn-toggle-mc-chart");
+    if (toggleMcBtn) {
+      toggleMcBtn.addEventListener("click", function() {
+        setMcChartCollapsed(!state.mcChartCollapsed);
+      });
+    }
 
     var toggleInactiveBtn = $("btn-toggle-inactive-wans");
     if (toggleInactiveBtn) {
@@ -3833,9 +4524,28 @@
     bindChartHover("mc-hover-overlay", "mc-chart-svg", 64, 604, 60, function(i) { state.mcHoverIdx = i; });
     bindChartHover("wans-hover-overlay", "wans-chart-svg", 68, 878, 120, function(i) { state.wansHoverIdx = i; });
 
-    $("btn-open-new-modal").addEventListener("click", openAddModal);
+    $("btn-open-new-modal").addEventListener("click", function() { openAddModal("magnet"); });
     $("btn-close-new-modal").addEventListener("click", closeAddModal);
     $("btn-cancel-new-modal").addEventListener("click", closeAddModal);
+    if ($("add-mode-magnet")) {
+      $("add-mode-magnet").addEventListener("click", function() {
+        setAddTorrentMode("magnet");
+        focusElementSafely($("magnet-input"));
+      });
+    }
+    if ($("add-mode-file")) {
+      $("add-mode-file").addEventListener("click", function() {
+        setAddTorrentMode("file");
+      });
+    }
+    if ($("magnet-input")) {
+      $("magnet-input").addEventListener("input", function() {
+        if ($("magnet-input").value.trim()) {
+          setAddTorrentMode("magnet");
+          if (state.selectedBase64) clearSelectedFile();
+        }
+      });
+    }
     $("btn-add-torrent").addEventListener("click", submitAddTorrent);
     $("add-torrent-form").addEventListener("submit", function(ev) {
       ev.preventDefault();
@@ -3858,9 +4568,38 @@
       });
     }
 
+    var panelTorrents = $("panel-torrents");
+    if (panelTorrents) {
+      panelTorrents.addEventListener("dragover", function(ev) {
+        if (ev.dataTransfer && ev.dataTransfer.types) {
+          ev.preventDefault();
+          panelTorrents.classList.add("panel-drop-over");
+        }
+      });
+      panelTorrents.addEventListener("dragleave", function(ev) {
+        if (ev.target === panelTorrents) panelTorrents.classList.remove("panel-drop-over");
+      });
+      panelTorrents.addEventListener("drop", function(ev) {
+        panelTorrents.classList.remove("panel-drop-over");
+        var files = ev && ev.dataTransfer && ev.dataTransfer.files;
+        if (files && files[0]) {
+          ev.preventDefault();
+          openAddModal("file");
+          handleSelectedFile(files[0]);
+        }
+      });
+    }
+
     $("btn-bulk-resume").addEventListener("click", function() { runBulkAction("resume", false, false); });
     $("btn-bulk-pause").addEventListener("click", function() { runBulkAction("pause", false, false); });
     $("btn-bulk-remove").addEventListener("click", function() { openConfirmRemove(Object.keys(state.selectedIds)); });
+    if ($("btn-clear-selection")) {
+      $("btn-clear-selection").addEventListener("click", function() {
+        state.selectedIds = Object.create(null);
+        updateSelectionSummary();
+        renderTorrents(state.torrents);
+      });
+    }
     $("btn-resume-all").addEventListener("click", function() { runBulkAction("resume", true, false); });
     $("btn-pause-all").addEventListener("click", function() { runBulkAction("pause", true, false); });
 
@@ -3876,10 +4615,37 @@
     $("btn-save-modal-settings").addEventListener("click", function() { saveGeneralSettingsFrom("mod", true); });
     $("btn-save-tab-settings").addEventListener("click", function() { saveGeneralSettingsFrom("tab", false); });
 
+    var presetChips = document.querySelectorAll(".preset-chip");
+    for (var pc = 0; pc < presetChips.length; pc++) {
+      (function(chip) {
+        chip.addEventListener("click", function() {
+          var parent = chip.parentNode;
+          var targetId = parent ? parent.getAttribute("data-target") : "";
+          var inp = targetId ? $(targetId) : null;
+          if (!inp) return;
+          inp.value = chip.getAttribute("data-kib") || "0";
+          state.modSettingsDirty = true;
+          updateSpeedPreviews();
+        });
+      })(presetChips[pc]);
+    }
+    if ($("mod-max-dl-kib")) $("mod-max-dl-kib").addEventListener("input", updateSpeedPreviews);
+    if ($("mod-max-ul-kib")) $("mod-max-ul-kib").addEventListener("input", updateSpeedPreviews);
+    if ($("tab-max-dl-kib")) $("tab-max-dl-kib").addEventListener("input", updateSpeedPreviews);
+    if ($("tab-max-ul-kib")) $("tab-max-ul-kib").addEventListener("input", updateSpeedPreviews);
+
     $("filter-query").addEventListener("input", function(ev) {
       state.filterQuery = ev.target.value || "";
       renderTorrents(state.torrents);
     });
+    if ($("btn-clear-filter")) {
+      $("btn-clear-filter").addEventListener("click", function() {
+        state.filterQuery = "";
+        if ($("filter-query")) $("filter-query").value = "";
+        renderTorrents(state.torrents);
+        focusElementSafely($("filter-query"));
+      });
+    }
     $("chk-select-all").addEventListener("change", function(ev) {
       var chk = Boolean(ev.target.checked);
       var view = getFilteredSortedTorrents();
@@ -3893,14 +4659,30 @@
       renderTorrents(state.torrents);
     });
 
+    if ($("btn-more-filters")) {
+      $("btn-more-filters").addEventListener("click", function(ev) {
+        ev.stopPropagation();
+        setMoreFiltersOpen(!state.moreFiltersOpen);
+      });
+    }
+    document.addEventListener("click", function(ev) {
+      if (!state.moreFiltersOpen) return;
+      var wrap = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".more-filters-wrap") : null;
+      if (!wrap) setMoreFiltersOpen(false);
+    });
+
     var fltBtns = document.querySelectorAll(".filter-btn");
     for (var f = 0; f < fltBtns.length; f++) {
       (function(btn) {
+        var df = btn.getAttribute("data-filter");
+        if (!df) return;
         btn.addEventListener("click", function() {
-          state.filterStatus = btn.getAttribute("data-filter") || "all";
+          state.filterStatus = df;
           for (var j = 0; j < fltBtns.length; j++) {
-            fltBtns[j].classList.toggle("active", fltBtns[j] === btn);
+            var bdf = fltBtns[j].getAttribute("data-filter");
+            if (bdf) fltBtns[j].classList.toggle("active", fltBtns[j] === btn);
           }
+          setMoreFiltersOpen(false, true);
           renderTorrents(state.torrents);
         });
       })(fltBtns[f]);
@@ -3909,7 +4691,7 @@
     var sortThs = document.querySelectorAll("th.sortable");
     for (var s = 0; s < sortThs.length; s++) {
       (function(th) {
-        th.addEventListener("click", function() {
+        var activateSort = function() {
           var key = th.getAttribute("data-sort") || "name";
           if (state.sortKey === key) state.sortAsc = !state.sortAsc;
           else {
@@ -3917,8 +4699,24 @@
             state.sortAsc = true;
           }
           renderTorrents(state.torrents);
+        };
+        th.addEventListener("click", activateSort);
+        th.addEventListener("keydown", function(ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            activateSort();
+          }
         });
       })(sortThs[s]);
+    }
+
+    if ($("torrent-sort-select")) {
+      $("torrent-sort-select").addEventListener("change", function(ev) {
+        var parts = String(ev.target.value || "name:asc").split(":");
+        state.sortKey = parts[0] || "name";
+        state.sortAsc = parts[1] !== "desc";
+        renderTorrents(state.torrents);
+      });
     }
 
     var inspBtns = document.querySelectorAll(".insp-tab-btn");
@@ -3931,14 +4729,41 @@
     }
     $("btn-insp-refresh").addEventListener("click", refreshInspector);
     $("btn-insp-close").addEventListener("click", closeInspector);
+    if ($("inspector-backdrop")) {
+      $("inspector-backdrop").addEventListener("click", closeInspector);
+    }
+    if ($("btn-insp-copy-hash")) {
+      $("btn-insp-copy-hash").addEventListener("click", function() {
+        var h = state.inspectorData && state.inspectorData.summary && state.inspectorData.summary.infohash;
+        if (h) copyTextSafely(h, "Infohash copied");
+      });
+    }
+    if ($("btn-insp-toggle-pause")) {
+      $("btn-insp-toggle-pause").addEventListener("click", function() {
+        if (!state.inspectorId) return;
+        var sum = state.inspectorData && state.inspectorData.summary;
+        var paused = sum ? classifyTorrent(sum).paused : false;
+        torrentAction(state.inspectorId, paused ? "resume" : "pause");
+      });
+    }
+    if ($("btn-insp-remove")) {
+      $("btn-insp-remove").addEventListener("click", function() {
+        if (!state.inspectorId) return;
+        var nm = state.inspectorData && state.inspectorData.summary && state.inspectorData.summary.name;
+        openConfirmRemove([state.inspectorId], nm || state.inspectorId);
+      });
+    }
 
-    var markDirty = function(formEl, key) {
+    var markDirty = function(formEl, key, onDirty) {
       if (!formEl) return;
-      var setDirty = function() { state[key] = true; };
+      var setDirty = function() {
+        state[key] = true;
+        if (onDirty) onDirty();
+      };
       formEl.addEventListener("input", setDirty);
       formEl.addEventListener("change", setDirty);
     };
-    markDirty($("panel-settings-form"), "tabSettingsDirty");
+    markDirty($("panel-settings-form"), "tabSettingsDirty", updateSettingsDirtyBadge);
     markDirty($("modal-settings-form"), "modSettingsDirty");
     markDirty($("mptcp-form"), "mptcpDirty");
 
@@ -3981,7 +4806,7 @@
         if (state.onboardingStep === 1) {
           var sd = $("onb-save-dir") ? $("onb-save-dir").value.trim() : "";
           if (!sd) {
-            toast("Enter a download save directory", "warn");
+            toast("Enter a download save folder", "warn");
             return;
           }
         }
@@ -4059,6 +4884,15 @@
     $("alert-iface-filter").addEventListener("change", function() { renderAlerts(state.alerts); });
     $("btn-refresh-alerts").addEventListener("click", refreshAlerts);
     $("btn-refresh-diag").addEventListener("click", refreshDiagnostics);
+    if ($("btn-copy-diag")) {
+      $("btn-copy-diag").addEventListener("click", function() {
+        if (!state.diagnostics) {
+          toast("Collect a diagnostics snapshot first", "warn");
+          return;
+        }
+        copyTextSafely(JSON.stringify(state.diagnostics, null, 2), "Diagnostics report copied");
+      });
+    }
 
     document.addEventListener("keydown", function(ev) {
       if (ev.key === "Escape") {
@@ -4067,14 +4901,17 @@
         else if ($("add-torrent-modal") && !$("add-torrent-modal").classList.contains("hidden")) closeAddModal();
         else if ($("confirm-remove-modal") && !$("confirm-remove-modal").classList.contains("hidden")) closeConfirmRemove();
         else if ($("settings-modal") && !$("settings-modal").classList.contains("hidden")) closeSettingsModal();
+        else if ($("onboarding-modal") && !$("onboarding-modal").classList.contains("hidden")) closeOnboardingModal();
+        else if (state.moreFiltersOpen) setMoreFiltersOpen(false, true);
         else if (state.inspectorId) closeInspector();
       } else if (ev.key === "/") {
+        if (isAnyModalOrInspectorOpen() || state.activeTab !== "torrents") return;
         var active = typeof document !== "undefined" ? document.activeElement : null;
         var tag = active && active.tagName ? active.tagName.toUpperCase() : "";
         if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
           ev.preventDefault();
           var fq = $("filter-query");
-          if (fq && typeof fq.focus === "function") fq.focus();
+          if (fq && typeof fq.focus === "function") focusElementSafely(fq);
         }
       }
     });
@@ -4082,6 +4919,7 @@
 
   function boot() {
     initTheme();
+    initMcChartCollapse();
     initFlowCollapse();
     updateHeaderStatusBadge();
     updateDocumentTitle();
