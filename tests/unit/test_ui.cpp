@@ -31,10 +31,12 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1064,6 +1066,17 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
     EXPECT_NE(root_res.body.find("/api/v1/torrents/bulk"), std::string::npos);
     EXPECT_NE(root_res.body.find("/api/v1/settings"), std::string::npos);
 
+    // Consumer UI polish & tab identity contracts (Section 14):
+    EXPECT_NE(root_res.body.find("<title>JumpUp</title>"), std::string::npos);
+    EXPECT_NE(root_res.body.find("/favicon.svg"), std::string::npos);
+    EXPECT_NE(root_res.body.find("/manifest.webmanifest"), std::string::npos);
+    EXPECT_NE(root_res.body.find("Downloads"), std::string::npos);
+    EXPECT_NE(root_res.body.find("Connections"), std::string::npos);
+    EXPECT_NE(root_res.body.find("Settings"), std::string::npos);
+    EXPECT_NE(root_res.body.find("Free Disk Space"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("LIVE #"), std::string::npos);
+    EXPECT_EQ(root_res.body.find("fmtBitRate"), std::string::npos);
+
     const auto idx_res = http_call(port, "GET", "/index.html");
     ASSERT_TRUE(idx_res.ok);
     EXPECT_EQ(idx_res.status_code, 200);
@@ -1073,6 +1086,81 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
     ASSERT_TRUE(fav_res.ok);
     EXPECT_EQ(fav_res.status_code, 204);
     EXPECT_TRUE(fav_res.body.empty());
+
+    // GET /favicon.svg -> 200 image/svg+xml matching packaging/icons/jumpup.svg; POST -> 405
+    {
+        const auto fav_svg = http_call(port, "GET", "/favicon.svg");
+        ASSERT_TRUE(fav_svg.ok);
+        EXPECT_EQ(fav_svg.status_code, 200);
+        EXPECT_EQ(fav_svg.header("content-type").rfind("image/svg+xml", 0), 0u)
+            << fav_svg.header("content-type");
+        EXPECT_FALSE(fav_svg.body.empty());
+        EXPECT_NE(fav_svg.body.find("<svg "), std::string::npos);
+        EXPECT_NE(fav_svg.body.find("</svg>"), std::string::npos);
+
+        std::filesystem::path svg_path =
+            std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "packaging" / "icons" / "jumpup.svg";
+        std::error_code ec;
+        if (!std::filesystem::exists(svg_path, ec)) {
+            auto cur = std::filesystem::current_path(ec);
+            for (int depth = 0; depth < 5 && !cur.empty(); ++depth) {
+                const auto cand = cur / "packaging" / "icons" / "jumpup.svg";
+                if (std::filesystem::exists(cand, ec)) {
+                    svg_path = cand;
+                    break;
+                }
+                cur = cur.parent_path();
+            }
+        }
+        if (std::filesystem::exists(svg_path, ec)) {
+            std::ifstream ifs(svg_path, std::ios::binary);
+            ASSERT_TRUE(ifs.is_open()) << svg_path;
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            EXPECT_EQ(fav_svg.body, oss.str());
+        }
+
+        const auto post_svg = http_call(port, "POST", "/favicon.svg", "{}");
+        ASSERT_TRUE(post_svg.ok);
+        EXPECT_EQ(post_svg.status_code, 405);
+        EXPECT_NE(post_svg.header("allow").find("GET"), std::string::npos);
+    }
+
+    // GET /manifest.webmanifest -> 200 application/manifest+json; POST -> 405
+    {
+        const auto mf = http_call(port, "GET", "/manifest.webmanifest");
+        ASSERT_TRUE(mf.ok);
+        EXPECT_EQ(mf.status_code, 200);
+        EXPECT_EQ(
+            mf.header("content-type").rfind("application/manifest+json", 0), 0u)
+            << mf.header("content-type");
+        const auto jm = parse_json(mf.body);
+        ASSERT_TRUE(jm.has_value()) << mf.body;
+        const auto* display = jm.value().find("display");
+        ASSERT_NE(display, nullptr);
+        ASSERT_NE(display->as_string(), nullptr);
+        EXPECT_EQ(*display->as_string(), "standalone");
+        const auto* icons = jm.value().find("icons");
+        ASSERT_NE(icons, nullptr);
+        ASSERT_NE(icons->as_array(), nullptr);
+        ASSERT_FALSE(icons->as_array()->empty());
+        bool has_svg_icon = false;
+        for (const auto& icon : *icons->as_array()) {
+            const auto* src = icon.find("src");
+            if (src != nullptr && src->as_string() != nullptr &&
+                *src->as_string() == "/favicon.svg") {
+                has_svg_icon = true;
+            }
+        }
+        EXPECT_TRUE(has_svg_icon);
+
+        const auto post_mf =
+            http_call(port, "POST", "/manifest.webmanifest", "{}");
+        ASSERT_TRUE(post_mf.ok);
+        EXPECT_EQ(post_mf.status_code, 405);
+        EXPECT_NE(post_mf.header("allow").find("GET"), std::string::npos);
+    }
 
     const auto post_root = http_call(port, "POST", "/", "{}");
     ASSERT_TRUE(post_root.ok);
@@ -3536,6 +3624,430 @@ TEST(UiTest, FolderBrowserAndSaveDirValidation) {
         const auto r_get = http_call(port, "GET", "/api/v1/fs/pick-dir");
         ASSERT_TRUE(r_get.ok);
         EXPECT_EQ(r_get.status_code, 405);
+    }
+
+    srv.stop();
+}
+
+TEST(UiTest, JumpupLocalhostHostOriginCsrfAndWsValidation) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    TestHarness h;
+    UiDependencies deps{};
+    deps.config_mgr = h.cfg_mgr;
+    deps.stats = h.stats.get();
+    deps.torrent_ctrl = &h.torrent_ctrl;
+
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+    opts.auth_enabled = false;
+    opts.ws_push_interval = std::chrono::milliseconds(100);
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+    const std::string port_s = std::to_string(port);
+
+    // 1. Accepted RFC 6761 *.localhost Hosts on HTTP GET
+    for (const std::string& good_host :
+         {"jumpup.localhost:" + port_s, "JUMPUP.LOCALHOST:" + port_s,
+          "app.jumpup.localhost:" + port_s, std::string("jumpup.localhost")}) {
+        for (const std::string_view path :
+             {"/", "/favicon.svg", "/manifest.webmanifest",
+              "/api/v1/auth/status", "/api/v1/status"}) {
+            const auto r = http_call_ex(port, "GET", path, "",
+                                        {{"Host", good_host}}, false);
+            ASSERT_TRUE(r.ok) << good_host << " " << path;
+            EXPECT_EQ(r.status_code, 200) << good_host << " " << path;
+        }
+    }
+
+    // 2. Rejected remote / spoofed Hosts (HTTP & WS)
+    for (const std::string& bad_host :
+         {std::string("evil.example:") + port_s,
+          std::string("jumpup.localhost.evil.com:") + port_s,
+          std::string("localhost.evil.com:") + port_s,
+          std::string(".localhost:") + port_s}) {
+        const auto r = http_call_ex(port, "GET", "/api/v1/status", "",
+                                    {{"Host", bad_host}}, false);
+        ASSERT_TRUE(r.ok) << bad_host;
+        EXPECT_EQ(r.status_code, 403) << bad_host;
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value()) << bad_host;
+        EXPECT_EQ(*j.value().find("error_code")->as_string(), "invalid_host");
+
+        const auto r_ws = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: " +
+                bad_host +
+                "\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(r_ws.ok) << bad_host;
+        EXPECT_EQ(r_ws.status_code, 403) << bad_host;
+    }
+
+    // 3. Valid WebSocket upgrade with Host: jumpup.localhost:<port> + Origin
+    {
+        const std::string jhost = "jumpup.localhost:" + port_s;
+        const std::string jorig = "http://jumpup.localhost:" + port_s;
+
+        ScopedSocket ws(connect_tcp_127(port));
+        ASSERT_TRUE(ws.valid());
+        const std::string ws_req =
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: " +
+            jhost +
+            "\r\n"
+            "Origin: " +
+            jorig +
+            "\r\n"
+            "Sec-Fetch-Site: same-origin\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n";
+        ASSERT_TRUE(send_all_sock(ws.get(), ws_req.data(), ws_req.size()));
+        std::string leftover, hdrs;
+        ASSERT_TRUE(recv_http_upgrade_headers(ws.get(), leftover, hdrs));
+        EXPECT_NE(hdrs.find("101 Switching Protocols"), std::string::npos);
+
+        WsFrameDecoder dec(1024u * 1024u, false);
+        const auto f0 = read_ws_frame_from_sock(
+            ws.get(), leftover, dec, std::chrono::milliseconds(1500));
+        ASSERT_TRUE(f0.has_value());
+        EXPECT_EQ(f0->opcode, WsOpcode::Text);
+    }
+
+    // Subdomain *.localhost:<port> WS upgrade with matching Origin also succeeds
+    {
+        const std::string shost = "sub.localhost:" + port_s;
+        const std::string sorig = "http://sub.localhost:" + port_s;
+        ScopedSocket ws(connect_tcp_127(port));
+        ASSERT_TRUE(ws.valid());
+        const std::string ws_req =
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: " +
+            shost +
+            "\r\n"
+            "Origin: " +
+            sorig +
+            "\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n";
+        ASSERT_TRUE(send_all_sock(ws.get(), ws_req.data(), ws_req.size()));
+        std::string leftover, hdrs;
+        ASSERT_TRUE(recv_http_upgrade_headers(ws.get(), leftover, hdrs));
+        EXPECT_NE(hdrs.find("101 Switching Protocols"), std::string::npos);
+    }
+
+    // 4. Mismatched Origin / Sec-Fetch-Site rejected on jumpup.localhost (HTTP & WS)
+    const std::string jhost = "jumpup.localhost:" + port_s;
+    const std::string jorig = "http://jumpup.localhost:" + port_s;
+    const auto auth_st = http_call_ex(port, "GET", "/api/v1/auth/status", "",
+                                      {{"Host", jhost}}, false);
+    ASSERT_TRUE(auth_st.ok);
+    const auto ja = parse_json(auth_st.body);
+    ASSERT_TRUE(ja.has_value());
+    const std::string csrf = *ja.value().find("csrf_token")->as_string();
+    ASSERT_FALSE(csrf.empty());
+
+    for (const auto& hdrs :
+         std::vector<std::vector<std::pair<std::string, std::string>>>{
+             {{"Host", jhost},
+              {"Origin", "https://jumpup.localhost:" + port_s},
+              {"X-CSRF-Token", csrf}},
+             {{"Host", jhost},
+              {"Origin", "http://127.0.0.1:" + port_s},
+              {"X-CSRF-Token", csrf}},
+             {{"Host", jhost},
+              {"Origin", "http://jumpup.localhost:9999"},
+              {"X-CSRF-Token", csrf}},
+             {{"Host", jhost},
+              {"Origin", "https://evil.example"},
+              {"X-CSRF-Token", csrf}},
+             {{"Host", jhost},
+              {"Origin", jorig},
+              {"Sec-Fetch-Site", "cross-site"},
+              {"X-CSRF-Token", csrf}},
+         }) {
+        const auto r = http_call_ex(port, "POST", "/api/v1/settings",
+                                    R"({"enable_upnp":true})", hdrs, false);
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 403);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("error_code")->as_string(), "invalid_origin");
+    }
+
+    for (const std::string& bad_ws_hdr :
+         {std::string("Origin: https://jumpup.localhost:" + port_s),
+          std::string("Origin: http://127.0.0.1:" + port_s),
+          std::string("Origin: http://jumpup.localhost:9999"),
+          std::string("Sec-Fetch-Site: cross-site")}) {
+        const auto r_ws = send_raw_http_request(
+            port,
+            "GET /api/v1/ws HTTP/1.1\r\n"
+            "Host: " +
+                jhost + "\r\n" + bad_ws_hdr +
+                "\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+        ASSERT_TRUE(r_ws.ok) << bad_ws_hdr;
+        EXPECT_EQ(r_ws.status_code, 403) << bad_ws_hdr;
+    }
+
+    // 5. Mutating REST endpoints enforce CSRF when browser headers are present on jumpup.localhost
+    {
+        const auto r_no_csrf = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Host", jhost},
+             {"Origin", jorig},
+             {"Sec-Fetch-Site", "same-origin"}},
+            false);
+        ASSERT_TRUE(r_no_csrf.ok);
+        EXPECT_EQ(r_no_csrf.status_code, 403);
+        const auto jnc = parse_json(r_no_csrf.body);
+        ASSERT_TRUE(jnc.has_value());
+        EXPECT_EQ(*jnc.value().find("error_code")->as_string(), "csrf_invalid");
+
+        const auto r_bad_csrf = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Host", jhost},
+             {"Origin", jorig},
+             {"Sec-Fetch-Site", "same-origin"},
+             {"X-CSRF-Token", "0000badcsrf"}},
+            false);
+        ASSERT_TRUE(r_bad_csrf.ok);
+        EXPECT_EQ(r_bad_csrf.status_code, 403);
+        const auto jbc = parse_json(r_bad_csrf.body);
+        ASSERT_TRUE(jbc.has_value());
+        EXPECT_EQ(*jbc.value().find("error_code")->as_string(), "csrf_invalid");
+
+        const auto r_ok = http_call_ex(
+            port, "POST", "/api/v1/settings", R"({"enable_upnp":true})",
+            {{"Host", jhost},
+             {"Origin", jorig},
+             {"Sec-Fetch-Site", "same-origin"},
+             {"X-CSRF-Token", csrf}},
+            false);
+        ASSERT_TRUE(r_ok.ok);
+        EXPECT_EQ(r_ok.status_code, 200);
+
+        const auto r_patch_ok = http_call_ex(
+            port, "PATCH", "/api/v1/settings", R"({"enable_natpmp":true})",
+            {{"Host", jhost},
+             {"Origin", jorig},
+             {"X-CSRF-Token", csrf}},
+            false);
+        ASSERT_TRUE(r_patch_ok.ok);
+        EXPECT_EQ(r_patch_ok.status_code, 200);
+    }
+
+    srv.stop();
+}
+
+TEST(UiTest, ResolveInterfaceKeyNativeIdPreferenceAndPercentDecodedGuid) {
+    WsaClientGuard wsa;
+    ASSERT_TRUE(wsa.ok);
+
+    config::JumpUpConfig cfg{};
+    cfg.interfaces["eth0"].enabled = true;
+    cfg.interfaces["eth0"].cost_weight = 1.0;
+
+    auto cfg_res = config::ConfigManager::create_validated(cfg);
+    ASSERT_TRUE(cfg_res.has_value());
+    std::shared_ptr<config::ConfigManager> cfg_mgr = std::move(cfg_res.value());
+
+    diag::AlertRingBuffer alerts(64);
+    auto nd_ptr = std::make_unique<FakeNetDiscovery>();
+
+    platform::PlatformInterfaceInfo mac_usb{};
+    mac_usb.name = "USB 10/100/1000 LAN";
+    mac_usb.native_id = "en7";
+    mac_usb.ifindex = 7;
+    mac_usb.type = platform::PlatformInterfaceType::Ethernet;
+    mac_usb.admin_up = true;
+    mac_usb.carrier_up = true;
+    mac_usb.ipv4_addrs.push_back({"10.7.0.2", 24});
+    mac_usb.gateway_v4 = "10.7.0.1";
+
+    platform::PlatformInterfaceInfo win_eth{};
+    win_eth.name = "Ethernet 2";
+    win_eth.native_id = "{12345678-1234-1234-1234-1234567890AB}";
+    win_eth.ifindex = 12;
+    win_eth.type = platform::PlatformInterfaceType::Ethernet;
+    win_eth.admin_up = true;
+    win_eth.carrier_up = true;
+    win_eth.ipv4_addrs.push_back({"10.12.0.2", 24});
+    win_eth.gateway_v4 = "10.12.0.1";
+
+    platform::PlatformInterfaceInfo win_existing{};
+    win_existing.name = "eth0";
+    win_existing.native_id = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
+    win_existing.ifindex = 13;
+    win_existing.type = platform::PlatformInterfaceType::Ethernet;
+    win_existing.admin_up = true;
+    win_existing.carrier_up = true;
+    win_existing.ipv4_addrs.push_back({"10.13.0.2", 24});
+    win_existing.gateway_v4 = "10.13.0.1";
+
+    nd_ptr->set_interfaces({mac_usb, win_eth, win_existing});
+
+    net_discover::NetDiscover discover(std::move(nd_ptr), cfg_mgr, nullptr,
+                                       &alerts);
+    ASSERT_TRUE(discover.refresh().has_value());
+
+    StubHealthMonitor health;
+    StubBwMeter bw;
+    FakeRouteController route_ctrl;
+    FakeAntiLeakController antileak_ctrl;
+    auto runner = std::make_shared<MockCommandRunner>();
+    diag::DiagnosticCollector collector(&alerts, &route_ctrl, &antileak_ctrl,
+                                        runner);
+
+    StatsDependencies sdeps{};
+    sdeps.config_mgr = cfg_mgr;
+    sdeps.net_discover = &discover;
+    sdeps.health_mon = &health;
+    sdeps.bw_meter = &bw;
+    sdeps.alerts = &alerts;
+    sdeps.diag_collector = &collector;
+    StatsAggregator stats(sdeps);
+    stats.tick();
+
+    UiDependencies deps{};
+    deps.config_mgr = cfg_mgr;
+    deps.stats = &stats;
+    UiServerOptions opts{};
+    opts.bind = "127.0.0.1";
+    opts.port = 0;
+    opts.auth_enabled = false;
+
+    UiServer srv(deps, opts);
+    ASSERT_TRUE(srv.start().has_value());
+    const uint16_t port = srv.actual_port();
+
+    // 1. Percent-decoded {GUID} matches native_id on GET
+    {
+        const auto r = http_call(
+            port, "GET",
+            "/api/v1/interfaces/%7B12345678-1234-1234-1234-1234567890AB%7D");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 200);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(*j.value().find("ifname")->as_string(), "Ethernet 2");
+        EXPECT_EQ(*j.value().find("native_id")->as_string(),
+                  "{12345678-1234-1234-1234-1234567890AB}");
+    }
+
+    // 2. Creating a new policy via ifname prefers valid native_id ({GUID})
+    {
+        const auto r = http_call(
+            port, "POST", "/api/v1/interfaces/Ethernet%202/disable", "{}");
+        ASSERT_TRUE(r.ok);
+        EXPECT_EQ(r.status_code, 200);
+        const auto j = parse_json(r.body);
+        ASSERT_TRUE(j.has_value());
+        EXPECT_EQ(j.value().find("enabled")->as_bool(),
+                  std::optional<bool>(false));
+        EXPECT_TRUE(
+            cfg_mgr->interface_policy("{12345678-1234-1234-1234-1234567890AB}")
+                .has_value());
+        EXPECT_FALSE(cfg_mgr->interface_policy("Ethernet 2").has_value());
+    }
+
+    // 3. Percent-decoded {GUID} works on /enable and /config
+    {
+        const auto r_en = http_call(
+            port, "POST",
+            "/api/v1/interfaces/%7B12345678-1234-1234-1234-1234567890AB%7D/enable",
+            "{}");
+        ASSERT_TRUE(r_en.ok);
+        EXPECT_EQ(r_en.status_code, 200);
+        const auto j_en = parse_json(r_en.body);
+        ASSERT_TRUE(j_en.has_value());
+        EXPECT_EQ(j_en.value().find("enabled")->as_bool(),
+                  std::optional<bool>(true));
+
+        const auto r_cfg = http_call(
+            port, "POST",
+            "/api/v1/interfaces/%7B12345678-1234-1234-1234-1234567890AB%7D/config",
+            R"({"cost_weight": 3.5})");
+        ASSERT_TRUE(r_cfg.ok);
+        EXPECT_EQ(r_cfg.status_code, 200);
+        const auto j_cfg = parse_json(r_cfg.body);
+        ASSERT_TRUE(j_cfg.has_value());
+        EXPECT_DOUBLE_EQ(
+            j_cfg.value().find("cost_weight")->as_double().value_or(0.0), 3.5);
+    }
+
+    // 4. macOS adapter with '/' in FriendlyName routes via native_id 'en7', while %2F stays rejected
+    {
+        const auto r_bad = http_call(
+            port, "POST",
+            "/api/v1/interfaces/USB%2010%2F100%2F1000%20LAN/disable", "{}");
+        ASSERT_TRUE(r_bad.ok);
+        EXPECT_EQ(r_bad.status_code, 400);
+
+        const auto r_en7 =
+            http_call(port, "POST", "/api/v1/interfaces/en7/disable", "{}");
+        ASSERT_TRUE(r_en7.ok);
+        EXPECT_EQ(r_en7.status_code, 200);
+        EXPECT_TRUE(cfg_mgr->interface_policy("en7").has_value());
+        EXPECT_FALSE(
+            cfg_mgr->interface_policy("USB 10/100/1000 LAN").has_value());
+    }
+
+    // 5. Existing policy keyed by ifname ('eth0') is reused when addressed via native_id ({GUID})
+    {
+        const auto r_ex = http_call(
+            port, "POST",
+            "/api/v1/interfaces/%7BAAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE%7D/disable",
+            "{}");
+        ASSERT_TRUE(r_ex.ok);
+        EXPECT_EQ(r_ex.status_code, 200);
+        const auto pol_eth0 = cfg_mgr->interface_policy("eth0");
+        ASSERT_TRUE(pol_eth0.has_value());
+        EXPECT_FALSE(pol_eth0->enabled);
+        EXPECT_FALSE(
+            cfg_mgr->interface_policy("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}")
+                .has_value());
+    }
+
+    // 6. __drives__ virtual path & frontend asset route/drives markers
+    {
+        const auto r_drv =
+            http_call(port, "GET", "/api/v1/fs/browse?path=__drives__");
+        ASSERT_TRUE(r_drv.ok);
+#if defined(_WIN32)
+        EXPECT_EQ(r_drv.status_code, 200);
+        const auto jd = parse_json(r_drv.body);
+        ASSERT_TRUE(jd.has_value());
+        EXPECT_EQ(*jd.value().find("current_path")->as_string(), "__drives__");
+        EXPECT_EQ(*jd.value().find("parent_path")->as_string(), "");
+        EXPECT_EQ(jd.value().find("writable")->as_bool(),
+                  std::optional<bool>(false));
+#else
+        EXPECT_EQ(r_drv.status_code, 400);
+#endif
+
+        const auto r_html = http_call(port, "GET", "/");
+        ASSERT_TRUE(r_html.ok);
+        EXPECT_EQ(r_html.status_code, 200);
+        EXPECT_NE(r_html.body.find("iface.native_id || iface.ifname || iface.name"),
+                  std::string::npos);
+        EXPECT_NE(r_html.body.find("__drives__"), std::string::npos);
     }
 
     srv.stop();

@@ -1473,4 +1473,53 @@ TEST(ErrorFormatterTest, TranslatesErrnoAndUiErrorsHumanFriendly) {
     }
 }
 
+TEST(ConfigValidationTest, AcceptsWindowsAndMacOsAdapterPolicyKeysAndRoundTrips) {
+    const std::string toml_in = R"toml(
+[interfaces."Ethernet 2"]
+enabled = true
+cost_weight = 1.5
+
+[interfaces."Local Area Connection* 10"]
+enabled = false
+is_metered = true
+metered_limit_bytes = 104857600
+
+[interfaces."USB 10/100/1000 LAN"]
+enabled = true
+outbound_only = true
+
+[interfaces."vEthernet (Default Switch)"]
+enabled = false
+
+[interfaces."Wi-Fi"]
+enabled = true
+
+[interfaces."{12345678-1234-1234-1234-1234567890AB}"]
+enabled = true
+cost_weight = 2.0
+)toml";
+
+    const auto parsed = parse_toml(toml_in);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    const auto& ifaces = parsed.value().interfaces;
+    EXPECT_EQ(ifaces.size(), 6u);
+    ASSERT_TRUE(ifaces.contains("Ethernet 2"));
+    EXPECT_DOUBLE_EQ(ifaces.at("Ethernet 2").cost_weight, 1.5);
+    ASSERT_TRUE(ifaces.contains("Local Area Connection* 10"));
+    EXPECT_FALSE(ifaces.at("Local Area Connection* 10").enabled);
+    EXPECT_TRUE(ifaces.at("Local Area Connection* 10").is_metered);
+    ASSERT_TRUE(ifaces.contains("USB 10/100/1000 LAN"));
+    EXPECT_TRUE(ifaces.at("USB 10/100/1000 LAN").outbound_only);
+    ASSERT_TRUE(ifaces.contains("vEthernet (Default Switch)"));
+    EXPECT_FALSE(ifaces.at("vEthernet (Default Switch)").enabled);
+    ASSERT_TRUE(ifaces.contains("Wi-Fi"));
+    ASSERT_TRUE(ifaces.contains("{12345678-1234-1234-1234-1234567890AB}"));
+
+    const auto serialized = serialize_toml(parsed.value());
+    ASSERT_TRUE(serialized.has_value()) << serialized.error().message;
+    const auto reparsed = parse_toml(serialized.value());
+    ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+    EXPECT_EQ(reparsed.value().interfaces, parsed.value().interfaces);
+}
+
 }  // namespace

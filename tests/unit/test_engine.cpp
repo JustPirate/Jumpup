@@ -3939,4 +3939,317 @@ TEST(EngineTest, LinkLocalOnlySoleInterfaceTriggersZeroWanLockdownAndRecovers) {
     net_discover.stop();
 }
 
+// -----------------------------------------------------------------------------
+// 29. NonLinuxSocketBinderDeviceIdFormattingAndPolicyFallback
+// -----------------------------------------------------------------------------
+class FakeOsSocketBinder final : public platform::ISocketBinder {
+public:
+    explicit FakeOsSocketBinder(platform::PlatformCapabilities caps)
+        : caps_(std::move(caps)) {}
+
+    common::Result<void> bind_socket_to_interface(
+        platform::NativeSocket,
+        platform::AddressFamily,
+        std::string_view,
+        uint32_t,
+        std::string_view) override {
+        return common::Result<void>::ok();
+    }
+
+    std::string format_libtorrent_device_id(
+        const platform::PlatformInterfaceInfo& iface) const override {
+        return !iface.native_id.empty() ? iface.native_id : iface.name;
+    }
+
+    platform::PlatformCapabilities capabilities() const override {
+        return caps_;
+    }
+
+private:
+    platform::PlatformCapabilities caps_{};
+};
+
+class FakeSingleCounters final : public platform::IBwCounters {
+public:
+    std::vector<platform::InterfaceCounters> rows{};
+
+    common::Result<platform::InterfaceCounters> read_counters(
+        std::string_view iface_native_id) override {
+        for (const auto& r : rows) {
+            if (r.native_id == iface_native_id) {
+                return common::Result<platform::InterfaceCounters>::ok(r);
+            }
+        }
+        return common::Result<platform::InterfaceCounters>::err(
+            ENODEV, "not found");
+    }
+
+    common::Result<std::vector<platform::InterfaceCounters>>
+    read_all_counters() override {
+        return common::Result<std::vector<platform::InterfaceCounters>>::ok(rows);
+    }
+};
+
+TEST(EngineTest, WindowsAndMacOsDeviceIdEndpointFormattingAndPolicyFallback) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) / "win_mac_device_ids");
+    const auto dl_dir = root.path() / "dl";
+    std::filesystem::create_directories(dl_dir);
+
+    // 1. Windows ISocketBinder: {GUID} emitted for both IPv4+IPv6 and IPv6-only
+    {
+        const std::string win_guid = "{12345678-1234-1234-1234-1234567890AB}";
+        const std::string win_v6_guid = "{ABCDEF12-1234-1234-1234-1234567890AB}";
+
+        auto cfg = make_test_config(dl_dir, 0);
+        cfg.health.probe_targets = {"127.0.0.1:19010", "[fd00:9999::10]:19010"};
+        // Key policy by native_id for wan1 and by display name for wan2 to
+        // verify fallback across NetDiscover, HealthMonitor, and BwMeter.
+        cfg.interfaces[win_guid].enabled = true;
+        cfg.interfaces[win_guid].is_metered = true;
+        cfg.interfaces[win_guid].metered_limit_bytes = 4096u;
+        cfg.interfaces["Ethernet 2"].enabled = true;
+        auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+        auto eth1 = make_eth_iface("Local Area Connection* 10", 11, "127.0.0.1");
+        eth1.native_id = win_guid;
+        eth1.ipv6_addrs.push_back({"fd00:201::2", 64});
+
+        auto eth2 = make_eth_iface("Ethernet 2", 12, "");
+        eth2.native_id = win_v6_guid;
+        eth2.ipv6_addrs.push_back({"fd00:202::2", 64});
+
+        auto net_state = std::make_shared<SharedNetDiscoveryState>();
+        net_state->set_interfaces({eth1, eth2});
+
+        net_discover::NetDiscoveryOptions nd_opts;
+        nd_opts.poll_interval_ms = 0;
+        nd_opts.detect_host_manager = false;
+        net_discover::NetDiscover net_discover(
+            std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+            nullptr, nullptr, nd_opts);
+        ASSERT_TRUE(net_discover.start().has_value());
+
+        const auto d1 = net_discover.find_interface(win_guid);
+        ASSERT_TRUE(d1.has_value());
+        EXPECT_TRUE(d1->policy.is_metered);
+        EXPECT_EQ(d1->policy.metered_limit_bytes, 4096u);
+
+        auto probe_tx = std::make_shared<FakeProbeTransport>();
+        probe_tx->set_behavior(win_guid, true, 5.0);
+        probe_tx->set_behavior(win_v6_guid, true, 5.0);
+        health_mon::HealthMonitorOptions hm_opts;
+        hm_opts.run_initial_probe_on_start = false;
+        hm_opts.warmup_duration_override_ms = 0;
+        health_mon::HealthMonitor health_mon(
+            probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+            std::make_shared<FakeNetDiscoveryProxy>(net_state));
+        ASSERT_TRUE(health_mon.start().has_value());
+        ASSERT_TRUE(health_mon.probe_once().has_value());
+
+        const auto h1 = health_mon.interface_health(win_guid);
+        ASSERT_TRUE(h1.has_value());
+        EXPECT_EQ(h1->state, common::WanState::UP_HEALTHY);
+
+        auto counters = std::make_shared<FakeSingleCounters>();
+        counters->rows = {
+            platform::InterfaceCounters{
+                win_guid, 11, 100, 200, 1, 1, 0, 0, 0, 0,
+                std::chrono::steady_clock::now()},
+        };
+        bw_meter::BwMeterOptions bw_opts;
+        bw_opts.sample_interval_ms = 0;
+        bw_meter::BwMeter bw_meter(counters, cfg_mgr, nullptr, nullptr, bw_opts);
+        bw_meter.on_interfaces_updated({eth1, eth2});
+        ASSERT_TRUE(bw_meter.sample_once().has_value());
+        const auto bw1 = bw_meter.interface_snapshot(win_guid);
+        ASSERT_TRUE(bw1.has_value());
+        EXPECT_TRUE(bw1->is_metered);
+        EXPECT_EQ(bw1->metered_limit_bytes, 4096u);
+
+        platform::PlatformCapabilities win_caps{};
+        win_caps.os = platform::PlatformOs::Windows;
+        win_caps.os_name = "windows";
+        win_caps.pbr_supported = false;
+        win_caps.socket_bind_supported = true;
+        FakeOsSocketBinder win_binder(win_caps);
+
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        deps.net_discover = &net_discover;
+        deps.health_mon = &health_mon;
+        deps.bw_meter = &bw_meter;
+        deps.socket_binder = &win_binder;
+
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.disable_disk_io = true;
+
+        TorrentEngine engine(deps, opts);
+        ASSERT_TRUE(engine.start().has_value());
+
+        // eth1 is metered while eth2 is non-metered, so listen_interfaces
+        // selects only non-metered eth2 while outgoing_interfaces carries both.
+        EXPECT_EQ(engine.current_listen_interfaces().find(win_guid),
+                  std::string::npos);
+        EXPECT_NE(engine.current_listen_interfaces().find(win_v6_guid + ":0"),
+                  std::string::npos);
+        EXPECT_NE(engine.current_outgoing_interfaces().find(win_guid),
+                  std::string::npos);
+        EXPECT_NE(engine.current_outgoing_interfaces().find(win_v6_guid),
+                  std::string::npos);
+        EXPECT_EQ(engine.current_outgoing_interfaces().find("127.0.0.1"),
+                  std::string::npos);
+        EXPECT_EQ(engine.current_outgoing_interfaces().find("fd00:202::2"),
+                  std::string::npos);
+
+        // Switching eth1 to non-metered puts its {GUID}:0 into listen_interfaces.
+        cfg.interfaces[win_guid].is_metered = false;
+        ASSERT_TRUE(cfg_mgr->replace_config(cfg).has_value());
+        engine.sync_wan_network_policy();
+        EXPECT_NE(engine.current_listen_interfaces().find(win_guid + ":0"),
+                  std::string::npos);
+
+        engine.stop();
+        health_mon.stop();
+        net_discover.stop();
+    }
+
+    // 2. macOS ISocketBinder: enX for IPv4/dual-stack, normalized global IPv6
+    // literal for IPv6-only WANs.
+    {
+        auto cfg = make_test_config(dl_dir, 0);
+        cfg.health.probe_targets = {"127.0.0.1:19010", "[fd00:9999::10]:19010"};
+        cfg.interfaces["USB 10/100/1000 LAN"].enabled = true;
+        cfg.interfaces["en8"].enabled = true;
+        auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+        auto mac_v4 = make_eth_iface("USB 10/100/1000 LAN", 21, "127.0.0.1");
+        mac_v4.native_id = "en7";
+        mac_v4.ipv6_addrs.push_back({"fd00:201::2", 64});
+
+        auto mac_v6 = make_eth_iface("Thunderbolt Ethernet", 22, "");
+        mac_v6.native_id = "en8";
+        mac_v6.ipv6_addrs.push_back({"fe80::1", 64});
+        mac_v6.ipv6_addrs.push_back({"fd00:202::2", 64});
+
+        auto net_state = std::make_shared<SharedNetDiscoveryState>();
+        net_state->set_interfaces({mac_v4, mac_v6});
+
+        net_discover::NetDiscoveryOptions nd_opts;
+        nd_opts.poll_interval_ms = 0;
+        nd_opts.detect_host_manager = false;
+        net_discover::NetDiscover net_discover(
+            std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+            nullptr, nullptr, nd_opts);
+        ASSERT_TRUE(net_discover.start().has_value());
+
+        auto probe_tx = std::make_shared<FakeProbeTransport>();
+        probe_tx->set_behavior("en7", true, 5.0);
+        probe_tx->set_behavior("en8", true, 5.0);
+        health_mon::HealthMonitorOptions hm_opts;
+        hm_opts.run_initial_probe_on_start = false;
+        hm_opts.warmup_duration_override_ms = 0;
+        health_mon::HealthMonitor health_mon(
+            probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+            std::make_shared<FakeNetDiscoveryProxy>(net_state));
+        ASSERT_TRUE(health_mon.start().has_value());
+        ASSERT_TRUE(health_mon.probe_once().has_value());
+
+        platform::PlatformCapabilities mac_caps{};
+        mac_caps.os = platform::PlatformOs::MacOs;
+        mac_caps.os_name = "macos";
+        mac_caps.pbr_supported = false;
+        mac_caps.socket_bind_supported = true;
+        FakeOsSocketBinder mac_binder(mac_caps);
+
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        deps.net_discover = &net_discover;
+        deps.health_mon = &health_mon;
+        deps.socket_binder = &mac_binder;
+
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.disable_disk_io = true;
+
+        TorrentEngine engine(deps, opts);
+        ASSERT_TRUE(engine.start().has_value());
+
+        const std::string listen = engine.current_listen_interfaces();
+        const std::string outgoing = engine.current_outgoing_interfaces();
+        EXPECT_NE(listen.find("en7:0"), std::string::npos);
+        EXPECT_NE(listen.find("[fd00:202::2]:0"), std::string::npos);
+        EXPECT_EQ(listen.find("en8:0"), std::string::npos);
+        EXPECT_EQ(listen.find("fe80::1"), std::string::npos);
+
+        EXPECT_NE(outgoing.find("en7"), std::string::npos);
+        EXPECT_NE(outgoing.find("fd00:202::2"), std::string::npos);
+        EXPECT_EQ(outgoing.find("en8"), std::string::npos);
+        EXPECT_EQ(outgoing.find("fe80::1"), std::string::npos);
+        EXPECT_EQ(outgoing.find("127.0.0.1"), std::string::npos);
+
+        engine.stop();
+        health_mon.stop();
+        net_discover.stop();
+    }
+
+    // 3. Linux ISocketBinder (pbr_supported=true) still emits IP literals.
+    {
+        auto cfg = make_test_config(dl_dir, 0);
+        cfg.interfaces["wan0"].enabled = true;
+        auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+
+        auto eth = make_eth_iface("wan0", 31, "127.0.0.1");
+        auto net_state = std::make_shared<SharedNetDiscoveryState>();
+        net_state->set_interfaces({eth});
+
+        net_discover::NetDiscoveryOptions nd_opts;
+        nd_opts.poll_interval_ms = 0;
+        nd_opts.detect_host_manager = false;
+        net_discover::NetDiscover net_discover(
+            std::make_unique<FakeNetDiscoveryProxy>(net_state), cfg_mgr, nullptr,
+            nullptr, nullptr, nd_opts);
+        ASSERT_TRUE(net_discover.start().has_value());
+
+        auto probe_tx = std::make_shared<FakeProbeTransport>();
+        probe_tx->set_behavior("wan0", true, 5.0);
+        health_mon::HealthMonitorOptions hm_opts;
+        hm_opts.run_initial_probe_on_start = false;
+        hm_opts.warmup_duration_override_ms = 0;
+        health_mon::HealthMonitor health_mon(
+            probe_tx, cfg_mgr, nullptr, nullptr, hm_opts,
+            std::make_shared<FakeNetDiscoveryProxy>(net_state));
+        ASSERT_TRUE(health_mon.start().has_value());
+        ASSERT_TRUE(health_mon.probe_once().has_value());
+
+        platform::PlatformCapabilities linux_caps{};
+        linux_caps.os = platform::PlatformOs::Linux;
+        linux_caps.os_name = "linux";
+        linux_caps.pbr_supported = true;
+        linux_caps.socket_bind_supported = true;
+        FakeOsSocketBinder linux_binder(linux_caps);
+
+        EngineDependencies deps;
+        deps.config_mgr = cfg_mgr;
+        deps.net_discover = &net_discover;
+        deps.health_mon = &health_mon;
+        deps.socket_binder = &linux_binder;
+
+        EngineOptions opts;
+        opts.alert_poll_interval = std::chrono::milliseconds(15);
+        opts.disable_disk_io = true;
+
+        TorrentEngine engine(deps, opts);
+        ASSERT_TRUE(engine.start().has_value());
+
+        EXPECT_EQ(engine.current_listen_interfaces(), "127.0.0.1:0");
+        EXPECT_EQ(engine.current_outgoing_interfaces(), "127.0.0.1");
+
+        engine.stop();
+        health_mon.stop();
+        net_discover.stop();
+    }
+}
+
 }  // namespace

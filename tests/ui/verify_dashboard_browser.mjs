@@ -401,7 +401,7 @@ async function selectNavTab(cdp, labelPattern) {
 async function checkLayoutGeometry(cdp, width, height, themeName) {
   await setViewport(cdp, width, height);
   await setTheme(cdp, themeName);
-  await selectNavTab(cdp, "mission|transfers");
+  await selectNavTab(cdp, "downloads|torrents");
 
   const report = await cdp.eval(`(() => {
     const isVisible = (el) => {
@@ -463,8 +463,10 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
       }
     }
 
-    const kpiIds = ["kpi-dl-rate", "kpi-ul-rate", "kpi-torrents", "kpi-peers", "kpi-verified", "kpi-mptcp"];
+    const kpiIds = ["kpi-dl-rate", "kpi-ul-rate", "kpi-torrents", "kpi-peers", "kpi-verified", "kpi-disk-free"];
     const missingKpis = kpiIds.filter(id => !isVisible(document.getElementById(id)));
+    const hasHudMptcp = Boolean(document.querySelector(".hud-strip #kpi-mptcp"));
+    const hasFlowInTorrents = Boolean(document.querySelector("#panel-torrents #flow-svg"));
     const truncatedKpis = ["kpi-dl-rate", "kpi-ul-rate"].filter(id => {
       const el = document.getElementById(id);
       return el && el.scrollWidth > el.clientWidth + 1;
@@ -479,6 +481,8 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
       largeSvgCount: largeSvgs.length,
       wanControlCount: wanControls.length,
       missingKpis,
+      hasHudMptcp,
+      hasFlowInTorrents,
       truncatedKpis,
       overlaps,
       bodyBg: getComputedStyle(document.body).backgroundColor,
@@ -491,12 +495,20 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
   );
   assert(report.headerVisible, `[${width}x${height} ${themeName}] Command header not visible`);
   assert(
+    !report.hasHudMptcp,
+    `[${width}x${height} ${themeName}] #kpi-mptcp must not remain in .hud-strip`
+  );
+  assert(
+    !report.hasFlowInTorrents,
+    `[${width}x${height} ${themeName}] #flow-svg must be moved out of #panel-torrents`
+  );
+  assert(
     report.truncatedKpis.length === 0,
     `[${width}x${height} ${themeName}] Truncated KPI readouts (scrollWidth > clientWidth + 1): ${report.truncatedKpis.join(", ")}`
   );
   assert(
-    report.largeSvgCount >= 2,
-    `[${width}x${height} ${themeName}] Expected >= 2 large telemetry SVGs (throughput chart + traffic flow), found ${report.largeSvgCount}`
+    report.largeSvgCount >= 1,
+    `[${width}x${height} ${themeName}] Expected >= 1 large telemetry SVG (throughput chart), found ${report.largeSvgCount}`
   );
   assert(
     report.wanControlCount >= 3,
@@ -536,7 +548,7 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
   }
 
   // Verify #panel-wans .wan-matrix-row column non-overlap and badge containment
-  await selectNavTab(cdp, "wan");
+  await selectNavTab(cdp, "connections|wans");
   await sleep(120);
   const wanReport = await cdp.eval(`(() => {
     const isVisible = (el) => {
@@ -570,17 +582,25 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
         }
       }
     }
-    return { ok: !docOverflow && rows.length >= 2 && issues.length === 0, docOverflow, rowCount: rows.length, issues };
+    const flowSvg = panel.querySelector("#flow-svg");
+    const flowRect = flowSvg ? flowSvg.getBoundingClientRect() : null;
+    return {
+      ok: !docOverflow && rows.length >= 2 && issues.length === 0,
+      docOverflow,
+      rowCount: rows.length,
+      hasFlowSvg: Boolean(flowSvg && flowRect && flowRect.width >= 180 && flowRect.height >= 90),
+      issues,
+    };
   })()`);
   assert(
     !wanReport.docOverflow,
     `[${width}x${height} ${themeName}] #panel-wans horizontal overflow`
   );
   assert(
-    wanReport.ok,
-    `[${width}x${height} ${themeName}] #panel-wans .wan-matrix-row geometry failure: ${JSON.stringify(wanReport)}`
+    wanReport.ok && wanReport.hasFlowSvg,
+    `[${width}x${height} ${themeName}] #panel-wans geometry/flow failure: ${JSON.stringify(wanReport)}`
   );
-  await selectNavTab(cdp, "mission|transfers");
+  await selectNavTab(cdp, "downloads|torrents");
 
   return report;
 }
@@ -793,7 +813,119 @@ async function main() {
     );
     log("Live WebSocket telemetry updates verified");
 
-    // 2. Capture Desktop (1440x900) Dark & Light Mission Control screenshots
+    // 1b. Verify /favicon.svg, /manifest.webmanifest, DOM <head> links, live title, consumer UI labels, disk KPI retention, friendly interface labels & consistent speed units
+    const svgRes = await fetch(`${baseUrl}/favicon.svg`);
+    assert(svgRes.status === 200, `GET /favicon.svg expected 200, got ${svgRes.status}`);
+    assert(
+      (svgRes.headers.get("content-type") || "").toLowerCase().includes("image/svg+xml"),
+      `GET /favicon.svg unexpected content-type: ${svgRes.headers.get("content-type")}`
+    );
+    const svgText = await svgRes.text();
+    assert(svgText.includes("<svg") && svgText.includes("</svg>"), "GET /favicon.svg did not return valid SVG markup");
+
+    const mfRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert(mfRes.status === 200, `GET /manifest.webmanifest expected 200, got ${mfRes.status}`);
+    assert(
+      (mfRes.headers.get("content-type") || "").toLowerCase().includes("application/manifest+json"),
+      `GET /manifest.webmanifest unexpected content-type: ${mfRes.headers.get("content-type")}`
+    );
+    const mfJson = await mfRes.json();
+    assert(
+      mfJson.display === "standalone" &&
+        Array.isArray(mfJson.icons) &&
+        mfJson.icons.some((ic) => ic && ic.src === "/favicon.svg"),
+      `Invalid /manifest.webmanifest payload: ${JSON.stringify(mfJson)}`
+    );
+
+    const diskBeforeTicks = await cdp.eval(
+      `(document.getElementById("kpi-disk-free")?.textContent || "").trim()`
+    );
+    await sleep(1250);
+    const polishCheck = await cdp.eval(`(() => {
+      const iconHref = document.querySelector('link[rel="icon"]')?.getAttribute("href") || "";
+      const mfHref = document.querySelector('link[rel="manifest"]')?.getAttribute("href") || "";
+      const headerTxt = (document.querySelector("header")?.textContent || "").trim();
+      const navTexts = [...document.querySelectorAll(".cmd-nav .tab-btn")].map(b => (b.textContent || "").replace(/\\s+/g, " ").trim());
+      const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
+      const hudTxt = (document.querySelector(".hud-strip")?.textContent || "").trim();
+      const diskFree = (document.getElementById("kpi-disk-free")?.textContent || "").trim();
+      const diskSub = (document.getElementById("kpi-disk-sub")?.textContent || "").trim();
+      const railTxt = (document.getElementById("wan-rail")?.textContent || "").trim();
+      const torrentsTxt = (document.getElementById("panel-torrents")?.textContent || "").trim();
+      const combinedConsumerTxt = headerTxt + "\\n" + railTxt + "\\n" + torrentsTxt;
+      const forbiddenHeaderJargon = ["LINUX", "PBR", "ANTI-LEAK", "FWMARK", "MPTCP", "LIVE #", "Mission Control", "WAN Interfaces"]
+        .filter(tok => headerTxt.includes(tok));
+      const rawEnumHits = ["UP_HEALTHY", "DISABLED_BY_USER", "UsbTether"]
+        .filter(tok => combinedConsumerTxt.includes(tok));
+      const badUnitHits = (combinedConsumerTxt.match(/\\b(?:bit|kbit|Mbit|Gbit|KB)\\/s\\b/g) || []);
+      return {
+        title: document.title,
+        iconHref,
+        mfHref,
+        hasCapPills: Boolean(document.getElementById("cap-pills")),
+        hasHudMptcp: Boolean(document.querySelector(".hud-strip #kpi-mptcp")),
+        navTexts,
+        wsTxt,
+        hasFreeDiskLabel: hudTxt.includes("Free Disk Space"),
+        diskFree,
+        diskSub,
+        forbiddenHeaderJargon,
+        rawEnumHits,
+        badUnitHits,
+        railHasFriendly: railTxt.includes("Ethernet") && railTxt.includes("Wi-Fi") && railTxt.includes("USB Tethering"),
+        railHasRawSub: railTxt.includes("enp3s0") && railTxt.includes("wlan0") && railTxt.includes("enp0s20f0u2"),
+        railHasHumanStatus: railTxt.includes("Online") && railTxt.includes("Slow"),
+        hasByteRates: /\\b(?:B|KiB|MiB|GiB)\\/s\\b/.test(hudTxt) && /\\b(?:B|KiB|MiB|GiB)\\/s\\b/.test(torrentsTxt),
+      };
+    })()`);
+    assert(
+      polishCheck.iconHref === "/favicon.svg" && polishCheck.mfHref === "/manifest.webmanifest",
+      `DOM <head> missing /favicon.svg or /manifest.webmanifest link: ${JSON.stringify(polishCheck)}`
+    );
+    assert(
+      /^↓\s+.+\/s\s*·\s*JumpUp$/.test(polishCheck.title) && polishCheck.title.length <= 40,
+      `Expected concise live transfer document.title, got '${polishCheck.title}'`
+    );
+    assert(
+      !polishCheck.hasCapPills && !polishCheck.hasHudMptcp,
+      `#cap-pills or #kpi-mptcp must not be in consumer header/HUD: ${JSON.stringify(polishCheck)}`
+    );
+    assert(
+      polishCheck.navTexts[0] === "Downloads" &&
+        polishCheck.navTexts[1] === "Connections" &&
+        polishCheck.navTexts[2] === "Settings",
+      `Unexpected primary nav tab labels: ${JSON.stringify(polishCheck.navTexts)}`
+    );
+    assert(
+      /^Protected\s*·\s*\d+\s*Connections?\s*Active$/.test(polishCheck.wsTxt),
+      `Expected consumer #ws-status-text, got '${polishCheck.wsTxt}'`
+    );
+    assert(
+      polishCheck.forbiddenHeaderJargon.length === 0,
+      `Forbidden technical jargon found in primary header/HUD: ${polishCheck.forbiddenHeaderJargon.join(", ")}`
+    );
+    assert(
+      polishCheck.hasFreeDiskLabel &&
+        polishCheck.diskFree !== "" &&
+        polishCheck.diskFree !== "--" &&
+        polishCheck.diskFree === diskBeforeTicks &&
+        polishCheck.diskSub.includes("total"),
+      `Free Disk Space KPI missing or clobbered across WS ticks (before='${diskBeforeTicks}'): ${JSON.stringify(polishCheck)}`
+    );
+    assert(
+      polishCheck.railHasFriendly &&
+        polishCheck.railHasRawSub &&
+        polishCheck.railHasHumanStatus &&
+        polishCheck.rawEnumHits.length === 0,
+      `Friendly interface labels / human statuses check failed in rail: ${JSON.stringify(polishCheck)}`
+    );
+    assert(
+      polishCheck.hasByteRates && polishCheck.badUnitHits.length === 0,
+      `Inconsistent speed units detected on Downloads/HUD/Rail: ${JSON.stringify(polishCheck)}`
+    );
+    log("Favicon, manifest, live title, consumer terminology, disk KPI retention, friendly labels, and speed units verified");
+
+    // 2. Capture Desktop (1440x900) Dark & Light Downloads screenshots
     await setTheme(cdp, "dark");
     await sleep(250);
     await capturePng(cdp, path.join(screenshotDir, "mission-control-dark.png"));
@@ -870,7 +1002,7 @@ async function main() {
 
     const wanChipClicked = await cdp.eval(`(() => {
       const btns = [...document.querySelectorAll("#panel-torrents button")];
-      const wlanChip = btns.find(b => (b.dataset.wan === "wlan0") || (/^wlan0\\b/i.test(b.textContent.trim()) && !b.dataset.action));
+      const wlanChip = btns.find(b => (b.dataset.wan === "wlan0") || (/^(?:wi-fi\\s*·\\s*)?wlan0\\b/i.test(b.textContent.trim()) && !b.dataset.action));
       if (!wlanChip) return false;
       wlanChip.click();
       return true;
@@ -884,7 +1016,7 @@ async function main() {
     assert(wanFilteredOk, "WAN filter chip wlan0 did not filter torrents by peers_by_wan");
     await cdp.eval(`(() => {
       const btns = [...document.querySelectorAll("#panel-torrents button")];
-      const allChip = btns.find(b => (b.dataset.wan === "ALL") || /all wans/i.test(b.textContent));
+      const allChip = btns.find(b => (b.dataset.wan === "ALL") || /all (?:wans|connections)/i.test(b.textContent));
       if (allChip) allChip.click();
     })()`);
     await sleep(100);
@@ -966,7 +1098,7 @@ async function main() {
     await capturePng(cdp, path.join(screenshotDir, "inspector-light.png"));
     await setTheme(cdp, "dark");
 
-    for (const tabLabel of ["WAN peers", "Speed", "Trackers", "Peers", "Content"]) {
+    for (const tabLabel of ["Connection Split", "Speed", "Trackers", "Peers", "Content"]) {
       const switched = await cdp.eval(`(() => {
         const insp = document.getElementById("torrent-inspector");
         const btns = [...insp.querySelectorAll("button")];
@@ -977,9 +1109,22 @@ async function main() {
       })()`);
       assert(switched, `Inspector tab '${tabLabel}' not found`);
       await sleep(120);
-      if (tabLabel === "WAN peers") {
-        const hasNote = await cdp.eval(`document.getElementById("torrent-inspector").textContent.includes("enp3s0")`);
-        assert(hasNote, "Inspector WAN peers tab missing enp3s0");
+      if (tabLabel === "Connection Split") {
+        const splitCheck = await cdp.eval(`(() => {
+          const txt = document.getElementById("torrent-inspector").textContent || "";
+          return {
+            hasRaw: txt.includes("enp3s0"),
+            hasFriendly: txt.includes("Ethernet"),
+            hasHumanStatus: txt.includes("Online"),
+            hasBadEnum: /\\b(?:UP_HEALTHY|DISABLED_BY_USER|UsbTether)\\b/.test(txt),
+            hasBadUnits: /\\b(?:bit|kbit|Mbit|Gbit|KB)\\/s\\b/.test(txt),
+          };
+        })()`);
+        assert(
+          splitCheck.hasRaw && splitCheck.hasFriendly && splitCheck.hasHumanStatus &&
+            !splitCheck.hasBadEnum && !splitCheck.hasBadUnits,
+          `Inspector Connection Split check failed: ${JSON.stringify(splitCheck)}`
+        );
       } else if (tabLabel === "Speed") {
         const hasSvg = await cdp.eval(`(() => {
           const s = document.getElementById("torrent-inspector").querySelector("svg");
@@ -1012,8 +1157,8 @@ async function main() {
     }
     log("Per-torrent inspector (all 6 tabs + file priority POST) verified");
 
-    // 8. WAN Interfaces view (#panel-wans) + screenshots
-    await selectNavTab(cdp, "wan");
+    // 8. Connections view (#panel-wans) + collapsible Live Traffic Flow + screenshots
+    await selectNavTab(cdp, "connections|wans");
     await waitFor(
       async () =>
         await cdp.eval(`(() => {
@@ -1024,6 +1169,60 @@ async function main() {
       60,
       "panel-wans visible"
     );
+
+    const wansPolishCheck = await cdp.eval(`(() => {
+      const p = document.getElementById("panel-wans");
+      const txt = p ? (p.textContent || "") : "";
+      const flowSvg = p ? p.querySelector("#flow-svg") : null;
+      const flowRect = flowSvg ? flowSvg.getBoundingClientRect() : null;
+      const toggleBtn = document.getElementById("btn-toggle-flow");
+      const collapsible = document.getElementById("flow-collapsible");
+      return {
+        hasFriendly: txt.includes("Ethernet") && txt.includes("Wi-Fi") && txt.includes("USB Tethering"),
+        hasHumanStatus: txt.includes("Online") && txt.includes("Slow"),
+        hasBadEnum: /\\b(?:UP_HEALTHY|DISABLED_BY_USER|UsbTether)\\b/.test(txt),
+        hasBadUnits: /\\b(?:bit|kbit|Mbit|Gbit|KB)\\/s\\b/.test(txt),
+        hasByteRates: /\\b(?:B|KiB|MiB|GiB)\\/s\\b/.test(txt),
+        flowExpandedInit: Boolean(
+          toggleBtn && toggleBtn.getAttribute("aria-expanded") === "true" &&
+          collapsible && !collapsible.classList.contains("hidden") &&
+          flowSvg && flowRect && flowRect.width >= 180 && flowRect.height >= 90
+        ),
+      };
+    })()`);
+    assert(
+      wansPolishCheck.hasFriendly &&
+        wansPolishCheck.hasHumanStatus &&
+        !wansPolishCheck.hasBadEnum &&
+        !wansPolishCheck.hasBadUnits &&
+        wansPolishCheck.hasByteRates &&
+        wansPolishCheck.flowExpandedInit,
+      `Connections view polish/flow check failed: ${JSON.stringify(wansPolishCheck)}`
+    );
+
+    // Verify #btn-toggle-flow collapses and re-expands Live Traffic Flow in #panel-wans
+    await clickBySelector(cdp, "#btn-toggle-flow");
+    await sleep(80);
+    const flowCollapsed = await cdp.eval(`(() => {
+      const btn = document.getElementById("btn-toggle-flow");
+      const col = document.getElementById("flow-collapsible");
+      return Boolean(
+        btn && btn.getAttribute("aria-expanded") === "false" &&
+        col && (col.classList.contains("hidden") || getComputedStyle(col).display === "none")
+      );
+    })()`);
+    assert(flowCollapsed, "#btn-toggle-flow did not collapse #flow-collapsible");
+    await clickBySelector(cdp, "#btn-toggle-flow");
+    await sleep(80);
+    const flowReexpanded = await cdp.eval(`(() => {
+      const btn = document.getElementById("btn-toggle-flow");
+      const col = document.getElementById("flow-collapsible");
+      return Boolean(
+        btn && btn.getAttribute("aria-expanded") === "true" &&
+        col && !col.classList.contains("hidden") && getComputedStyle(col).display !== "none"
+      );
+    })()`);
+    assert(flowReexpanded, "#btn-toggle-flow did not re-expand #flow-collapsible");
 
     await setTheme(cdp, "dark");
     await cdp.eval(`window.scrollTo(0, 0)`);
@@ -1071,11 +1270,13 @@ async function main() {
         await cdp.eval(`(() => {
           const p = document.getElementById("panel-wans");
           const btn = p.querySelector("button[data-iface='wlan0'][data-action='enable']");
-          return Boolean(btn && !btn.disabled);
+          const row = p.querySelector(".wan-matrix-item[data-iface='wlan0'] .wan-matrix-row");
+          const rowTxt = row ? row.textContent : "";
+          return Boolean(btn && !btn.disabled && rowTxt.includes("Paused") && !rowTxt.includes("DISABLED_BY_USER"));
         })()`),
       4000,
       40,
-      "wlan0 enable button ready"
+      "wlan0 enable button and Paused status ready"
     );
 
     await cdp.eval(`(() => {
@@ -1100,10 +1301,11 @@ async function main() {
     })()`);
     assert(policyExpanded, "Could not locate expand trigger for enp0s20f0u2");
     await sleep(150);
-    const hasBlockLatency = await cdp.eval(
-      `document.getElementById("panel-wans").textContent.toLowerCase().includes("block latency") && document.getElementById("panel-wans").textContent.includes("74")`
-    );
-    assert(hasBlockLatency, "WAN detail drawer missing block latency metric");
+    const hasBlockLatency = await cdp.eval(`(() => {
+      const txt = document.getElementById("panel-wans").textContent || "";
+      return txt.toLowerCase().includes("block latency") && txt.includes("74") && !/\\b(?:bit|kbit|Mbit|Gbit|KB)\\/s\\b/.test(txt);
+    })()`);
+    assert(hasBlockLatency, "WAN detail drawer missing block latency metric or uses inconsistent speed units");
     const savedBtnClicked = await cdp.eval(`(() => {
       const p = document.getElementById("panel-wans");
       const container = p.querySelector("[data-iface='enp0s20f0u2']");
@@ -1125,8 +1327,8 @@ async function main() {
     }, 4000, 80, "WAN Save policy POST persistence");
     log("WAN Interfaces view (toggle + detail drawer + Save policy) verified");
 
-    // 9. Settings & MPTCP (#panel-settings & #settings-modal)
-    await selectNavTab(cdp, "settings|mptcp");
+    // 9. Settings & Optional MPTCP (#panel-settings & #settings-modal)
+    await selectNavTab(cdp, "settings");
     await waitFor(
       async () =>
         await cdp.eval(`(() => {
@@ -1313,11 +1515,12 @@ async function main() {
       async () =>
         await cdp.eval(`(() => {
           const txt = document.getElementById("panel-diagnostics").textContent;
-          return txt.includes("2.1.3.0") && txt.includes("nftables-mock") && txt.includes("198.51.100.250");
+          return txt.includes("2.1.3.0") && txt.includes("nftables-mock") && txt.includes("198.51.100.250") &&
+            txt.includes("PBR") && txt.includes("MPTCP") && txt.includes("SHA-1") && txt.includes("SHA-256");
         })()`),
       4000,
       80,
-      "diagnostics snapshot rendered"
+      "diagnostics snapshot rendered with kernel/PBR/MPTCP/SHA details"
     );
     log("Diagnostics view verified");
 
@@ -1361,7 +1564,7 @@ async function main() {
           const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
           const dl = (document.getElementById("kpi-dl-rate")?.textContent || "").trim();
           const rows = document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]");
-          return /^LIVE #\\d+/.test(wsTxt) && dl !== "" && dl !== "—" && rows.length > 0;
+          return /^Protected\\s*·\\s*\\d+\\s*Connections?\\s*Active/.test(wsTxt) && dl !== "" && dl !== "—" && rows.length > 0;
         })()`),
       8000,
       100,
@@ -1395,7 +1598,8 @@ async function main() {
       };
     })()`);
     assert(
-      /^LIVE #\d+/.test(urlDemoCheck.wsTxt) &&
+      /^Protected\s*·\s*\d+\s*Connections?\s*Active/.test(urlDemoCheck.wsTxt) &&
+        !/^LIVE/.test(urlDemoCheck.wsTxt) &&
         !urlDemoCheck.btnDemoToggle &&
         !urlDemoCheck.demoBanner &&
         !urlDemoCheck.btnOfflineDemo &&
@@ -1480,7 +1684,7 @@ async function main() {
           const wsTxt = (document.getElementById("ws-status-text")?.textContent || "").trim();
           const off = document.getElementById("offline-banner");
           const offHidden = !off || off.classList.contains("hidden") || getComputedStyle(off).display === "none";
-          return /^LIVE #\\d+/.test(wsTxt) && offHidden;
+          return /^Protected\\s*·\\s*\\d+\\s*Connections?\\s*Active/.test(wsTxt) && offHidden;
         })()`),
       6000,
       100,
@@ -1489,7 +1693,7 @@ async function main() {
     log("Demo removal, ?demo=1 inertness, and offline-banner state verified");
 
     // Folder browser modal verification from Settings -> Browse...
-    await selectNavTab(cdp, "settings|mptcp");
+    await selectNavTab(cdp, "settings");
     await clickBySelector(cdp, "#btn-browse-tab-save-dir");
     await waitFor(
       async () =>
@@ -1515,7 +1719,7 @@ async function main() {
       60,
       "#dir-picker-modal populates #tab-save-dir and closes"
     );
-    await selectNavTab(cdp, "mission|transfers");
+    await selectNavTab(cdp, "downloads|torrents");
     log("Folder browser modal verified");
 
     assert(
@@ -1549,16 +1753,20 @@ async function main() {
             await cdp.eval(`(() => {
               const allDown = document.getElementById("all-down-banner");
               const disk = document.getElementById("disk-banner");
+              const diskKpi = (document.getElementById("kpi-disk-free")?.textContent || "").trim();
+              const diskSub = (document.getElementById("kpi-disk-sub")?.textContent || "").trim();
               return Boolean(
                 allDown && !allDown.classList.contains("hidden") &&
                 allDown.textContent.includes("No WAN interfaces detected") &&
                 disk && !disk.classList.contains("hidden") &&
-                disk.classList.contains("banner-danger")
+                disk.classList.contains("banner-danger") &&
+                diskKpi !== "" && diskKpi !== "--" &&
+                diskSub.toLowerCase().includes("disk full")
               );
             })()`),
           6000,
           100,
-          "zero-WAN and disk-full banners visible"
+          "zero-WAN and disk-full banners and Free Disk Space KPI visible"
         );
         log("Zero-WAN and disk-full banners verified");
       } finally {
@@ -1583,6 +1791,11 @@ async function main() {
           6000,
           80,
           "#auth-login-modal visible when auth required"
+        );
+        const authLockedTitle = await cdp.eval(`document.title`);
+        assert(
+          authLockedTitle === "JumpUp",
+          `Expected document.title === 'JumpUp' when unauthenticated, got '${authLockedTitle}'`
         );
 
         // Wrong token displays humanized error
@@ -1616,13 +1829,13 @@ async function main() {
               const logoutBtn = document.getElementById("btn-auth-logout");
               return Boolean(
                 m && (m.classList.contains("hidden") || getComputedStyle(m).display === "none") &&
-                /^LIVE/.test(wsTxt) &&
+                /^Protected\\s*·\\s*\\d+\\s*Connections?\\s*Active/.test(wsTxt) &&
                 logoutBtn && !logoutBtn.classList.contains("hidden")
               );
             })()`),
           6000,
           80,
-          "authenticated dashboard + LIVE WS + logout button"
+          "authenticated dashboard + Protected WS + logout button"
         );
 
         // Sign Out returns to #auth-login-modal, then sign back in
@@ -1653,8 +1866,22 @@ async function main() {
           "re-authenticated after Sign Out"
         );
 
+        // Verify idle document.title === "JumpUp" when all transfers are paused
+        await clickBySelector(cdp, "#btn-pause-all");
+        await waitFor(
+          async () =>
+            await cdp.eval(`(() => {
+              const dl = (document.getElementById("kpi-dl-rate")?.textContent || "").trim();
+              const ul = (document.getElementById("kpi-ul-rate")?.textContent || "").trim();
+              return dl === "0 B/s" && ul === "0 B/s" && document.title === "JumpUp";
+            })()`),
+          4000,
+          80,
+          "idle document.title === 'JumpUp' after pausing all transfers"
+        );
+
         // Graceful quit from Settings -> #btn-quit-daemon -> #btn-confirm-quit
-        await selectNavTab(cdp, "settings|mptcp");
+        await selectNavTab(cdp, "settings");
         await clickBySelector(cdp, "#btn-quit-daemon");
         await waitFor(
           async () =>

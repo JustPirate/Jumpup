@@ -580,7 +580,9 @@ TEST(TrayIndicatorTest, HeadlessStartUpdateStopLifecycleIsClean) {
 
     const auto start_res = tray->start();
     ASSERT_TRUE(start_res.has_value()) << start_res.error().message;
+#if defined(__linux__)
     EXPECT_FALSE(tray->is_running());
+#endif
 
     TrayStatus st{};
     st.title = "JumpUp";
@@ -607,6 +609,36 @@ TEST(TrayIndicatorTest, HeadlessStartUpdateStopLifecycleIsClean) {
     EXPECT_EQ(open_calls.load(), 0);
     EXPECT_EQ(pause_calls.load(), 0);
     EXPECT_EQ(quit_calls.load(), 0);
+}
+
+TEST(TrayIndicatorTest, IdempotentStartStopAndStatusUpdatesAreSafe) {
+    ScopedEnvVar dbus_guard("DBUS_SESSION_BUS_ADDRESS");
+    dbus_guard.set("");
+
+    TrayCallbacks callbacks{};
+    auto tray = create_tray_indicator(std::move(callbacks));
+    ASSERT_NE(tray, nullptr);
+
+    ASSERT_TRUE(tray->start().has_value());
+    ASSERT_TRUE(tray->start().has_value());
+
+    TrayStatus st{};
+    st.title = "JumpUp";
+    st.tooltip = "1/2 WANs active";
+    st.active_wans = 1;
+    st.total_wans = 2;
+    st.active_torrents = 1;
+    st.download_rate_bps = 1024ULL * 512ULL;
+    st.upload_rate_bps = 64ULL * 1024ULL;
+    tray->update_status(st);
+
+    st.paused = true;
+    st.needs_attention = true;
+    tray->update_status(st);
+
+    tray->stop();
+    tray->stop();
+    EXPECT_FALSE(tray->is_running());
 }
 
 }  // namespace

@@ -16,6 +16,10 @@ target_compile_definitions(jumpup_packaging_tests
 )
 
 target_compile_features(jumpup_packaging_tests PRIVATE cxx_std_20)
-target_compile_options(jumpup_packaging_tests PRIVATE -Wall -Wextra -Wpedantic)
+if(MSVC)
+    target_compile_options(jumpup_packaging_tests PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(jumpup_packaging_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 
 add_test(NAME jumpup_packaging_tests COMMAND jumpup_packaging_tests)

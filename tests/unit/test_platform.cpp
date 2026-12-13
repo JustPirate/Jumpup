@@ -183,6 +183,43 @@ TEST(PlatformNativeIdTest, ValidatesPosixIfnamesAndWindowsGuids) {
         EXPECT_FALSE(is_valid_native_id(bad_guid, PlatformOs::Windows))
             << bad_guid;
     }
+
+    // Interface policy keys accept strict native_ids plus sanitized OS display names.
+    for (const std::string_view ok_policy_key :
+         std::initializer_list<std::string_view>{
+             "lo",
+             "wlan0",
+             "en0",
+             "Wi-Fi",
+             good_guid,
+             "Ethernet 2",
+             "Local Area Connection* 10",
+             "USB 10/100/1000 LAN",
+             "vEthernet (Default Switch)"}) {
+        EXPECT_TRUE(is_valid_interface_policy_key(ok_policy_key))
+            << ok_policy_key;
+        EXPECT_TRUE(validate_interface_policy_key(ok_policy_key).has_value())
+            << ok_policy_key;
+    }
+
+    for (const std::string_view bad_policy_key :
+         {"",
+          "   ",
+          "../bad",
+          "eth0;drop",
+          "1234567890123456",
+          "averylongifname123",
+          "/Ethernet 2",
+          "Ethernet\\2",
+          "Ethernet..2",
+          "Ethernet\x01 2",
+          "Ethernet\x7f 2"}) {
+        EXPECT_FALSE(is_valid_interface_policy_key(bad_policy_key))
+            << bad_policy_key;
+        const auto res = validate_interface_policy_key(bad_policy_key);
+        ASSERT_FALSE(res.has_value()) << bad_policy_key;
+        EXPECT_EQ(res.error().err_no, EINVAL) << bad_policy_key;
+    }
 }
 
 // -----------------------------------------------------------------------------

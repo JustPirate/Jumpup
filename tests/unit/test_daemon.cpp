@@ -1314,6 +1314,8 @@ TEST(DaemonRunnerTest,
         jumpup::app::DaemonRuntimeOptions rt_opts{};
         rt_opts.enable_platform_route_antileak = false;
         rt_opts.xdg_runtime_dir_override = std::string{};
+        rt_opts.win_appdata_override = std::string{};
+        rt_opts.win_local_appdata_override = std::string{};
 
         jumpup::app::DaemonRunner runner(rt_opts);
         ASSERT_TRUE(runner.start(cfg).has_value());
@@ -1438,6 +1440,8 @@ TEST(DaemonRunnerTest, ConcurrentEnableTrayToggleWithStopDoesNotDeadlock) {
         jumpup::app::DaemonRuntimeOptions rt_opts{};
         rt_opts.enable_platform_route_antileak = false;
         rt_opts.xdg_runtime_dir_override = std::string{};
+        rt_opts.win_appdata_override = std::string{};
+        rt_opts.win_local_appdata_override = std::string{};
 
         jumpup::app::DaemonRunner runner(rt_opts);
         ASSERT_TRUE(runner.start(cfg).has_value());
@@ -1560,5 +1564,147 @@ TEST(DaemonRunnerTest, ConfigSaveFailedAlertScrubsRawErrnoJargon) {
     }
 #endif
 }
+
+TEST(DaemonPortabilityTest,
+     ShouldEnablePlatformRouteAntileakDegradesGracefullyNonLinux) {
+    using jumpup::app::should_enable_platform_route_antileak;
+    using jumpup::platform::PlatformOs;
+
+    EXPECT_FALSE(should_enable_platform_route_antileak(
+        false, PlatformOs::Windows, true, false));
+    EXPECT_FALSE(should_enable_platform_route_antileak(
+        false, PlatformOs::MacOs, true, false));
+    EXPECT_FALSE(should_enable_platform_route_antileak(
+        false, PlatformOs::Linux, true, false));
+
+    EXPECT_FALSE(should_enable_platform_route_antileak(
+        true, PlatformOs::Windows, false, false));
+    EXPECT_TRUE(should_enable_platform_route_antileak(
+        true, PlatformOs::Windows, true, false));
+
+    EXPECT_FALSE(should_enable_platform_route_antileak(
+        true, PlatformOs::MacOs, false, false));
+    EXPECT_TRUE(should_enable_platform_route_antileak(
+        true, PlatformOs::MacOs, true, false));
+
+    EXPECT_TRUE(should_enable_platform_route_antileak(
+        true, PlatformOs::Linux, false, false));
+    EXPECT_FALSE(should_enable_platform_route_antileak(
+        true, PlatformOs::Linux, false, true));
+}
+
+TEST(DaemonPortabilityTest, ResolvePfUidPrecedenceAndValidation) {
+    using jumpup::app::parse_strict_uid;
+    using jumpup::app::resolve_pf_uid;
+
+    EXPECT_FALSE(parse_strict_uid("").has_value());
+    EXPECT_FALSE(parse_strict_uid("0").has_value());
+    EXPECT_FALSE(parse_strict_uid("0501").has_value());
+    EXPECT_FALSE(parse_strict_uid("abc").has_value());
+    EXPECT_FALSE(parse_strict_uid("999999999999999999").has_value());
+
+    const auto ok_uid = parse_strict_uid("501");
+    ASSERT_TRUE(ok_uid.has_value());
+    EXPECT_EQ(ok_uid.value(), 501u);
+
+    EXPECT_EQ(resolve_pf_uid(502u, "503", "504", 505u),
+              std::optional<uint32_t>(502u));
+    EXPECT_EQ(resolve_pf_uid(std::nullopt, "503", "504", 505u),
+              std::optional<uint32_t>(503u));
+    EXPECT_EQ(resolve_pf_uid(std::nullopt, "bad", "504", 0u),
+              std::optional<uint32_t>(504u));
+    EXPECT_EQ(resolve_pf_uid(std::nullopt, std::nullopt, std::nullopt, 1000u),
+              std::optional<uint32_t>(1000u));
+    EXPECT_EQ(resolve_pf_uid(std::nullopt, std::nullopt, std::nullopt, 0u),
+              std::nullopt);
+}
+
+TEST(DaemonPortabilityTest,
+     WindowsTokenDirFallbackUsesAppDataAndLocalAppData) {
+    using jumpup::app::resolve_token_dir_candidates;
+    using jumpup::platform::PlatformOs;
+
+    const auto win_fallback = resolve_token_dir_candidates(
+        PlatformOs::Windows,
+        std::nullopt,
+        std::string{},
+        std::string("C:/Users/Alice/AppData/Roaming"),
+        std::string("C:/Users/Alice/AppData/Local"));
+    ASSERT_EQ(win_fallback.size(), 2u);
+    EXPECT_EQ(win_fallback[0],
+              std::filesystem::path("C:/Users/Alice/AppData/Roaming") /
+                  "jumpup");
+    EXPECT_EQ(win_fallback[1],
+              std::filesystem::path("C:/Users/Alice/AppData/Local") / "jumpup");
+
+    const auto linux_no_cfg = resolve_token_dir_candidates(
+        PlatformOs::Linux,
+        std::nullopt,
+        std::string{},
+        std::string("/ignored/appdata"),
+        std::string("/ignored/local"));
+    EXPECT_TRUE(linux_no_cfg.empty());
+}
+
+#if defined(__APPLE__)
+TEST(DaemonCliTest, ParsesAndValidatesMacOsPfUidFlag) {
+    const char* help_argv[] = {"jumpup", "--help"};
+    const auto help_res = jumpup::app::parse_cli_args(2, help_argv);
+    ASSERT_TRUE(help_res.has_value());
+    EXPECT_NE(help_res.value().stdout_text.find("--pf-uid"),
+              std::string::npos);
+
+    const char* argv1[] = {"jumpup", "--pf-uid", "501"};
+    const auto r1 = jumpup::app::parse_cli_args(3, argv1);
+    ASSERT_TRUE(r1.has_value()) << r1.error().message;
+    EXPECT_EQ(r1.value().options.pf_uid, std::optional<uint32_t>(501u));
+
+    const char* argv2[] = {"jumpup", "--pf-uid=502"};
+    const auto r2 = jumpup::app::parse_cli_args(2, argv2);
+    ASSERT_TRUE(r2.has_value()) << r2.error().message;
+    EXPECT_EQ(r2.value().options.pf_uid, std::optional<uint32_t>(502u));
+
+    const char* bad_zero[] = {"jumpup", "--pf-uid", "0"};
+    EXPECT_FALSE(jumpup::app::parse_cli_args(3, bad_zero).has_value());
+
+    const char* bad_str[] = {"jumpup", "--pf-uid=abc"};
+    EXPECT_FALSE(jumpup::app::parse_cli_args(2, bad_str).has_value());
+}
+#endif
+
+#if !defined(__linux__)
+TEST(DaemonRunnerTest,
+     NonLinuxUnprivilegedStartupDegradesCleanlyWithSocketBinder) {
+    if (jumpup::platform::platform_capabilities().has_elevation) {
+        GTEST_SKIP() << "Requires unprivileged process";
+    }
+
+    const uint16_t port = allocate_free_ui_port();
+    ASSERT_NE(port, 0u);
+
+    ScopedTempDir tmp("nonlinux_unpriv");
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir = (tmp.path / "dl").string();
+    cfg.general.log_dir = (tmp.path / "logs").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.ui.bind = "127.0.0.1";
+    cfg.ui.port = port;
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = true;
+    rt_opts.xdg_runtime_dir_override = std::string{};
+    rt_opts.win_appdata_override = std::string{};
+    rt_opts.win_local_appdata_override = std::string{};
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    const auto start_res = runner.start(cfg);
+    ASSERT_TRUE(start_res.has_value()) << start_res.error().message;
+    EXPECT_TRUE(runner.has_socket_binder());
+    EXPECT_FALSE(runner.has_route_controller());
+    EXPECT_FALSE(runner.has_antileak_controller());
+    runner.stop();
+}
+#endif
 
 }  // namespace

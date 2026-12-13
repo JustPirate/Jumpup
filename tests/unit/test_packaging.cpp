@@ -2,14 +2,19 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#if defined(__linux__)
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -20,7 +25,7 @@
 #include <unistd.h>
 #include <chrono>
 #include <thread>
-#include <vector>
+#endif
 
 namespace {
 
@@ -35,6 +40,36 @@ std::string read_text_file(const fs::path& p) {
     oss << ifs.rdbuf();
     return oss.str();
 }
+
+std::vector<uint8_t> read_binary_file(const fs::path& p) {
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) {
+        return {};
+    }
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(ifs)),
+                                std::istreambuf_iterator<char>());
+}
+
+uint16_t read_le16(const std::vector<uint8_t>& buf, std::size_t off) {
+    return static_cast<uint16_t>(buf[off]) |
+           (static_cast<uint16_t>(buf[off + 1]) << 8);
+}
+
+uint32_t read_le32(const std::vector<uint8_t>& buf, std::size_t off) {
+    return static_cast<uint32_t>(buf[off]) |
+           (static_cast<uint32_t>(buf[off + 1]) << 8) |
+           (static_cast<uint32_t>(buf[off + 2]) << 16) |
+           (static_cast<uint32_t>(buf[off + 3]) << 24);
+}
+
+uint32_t read_be32(const std::vector<uint8_t>& buf, std::size_t off) {
+    return (static_cast<uint32_t>(buf[off]) << 24) |
+           (static_cast<uint32_t>(buf[off + 1]) << 16) |
+           (static_cast<uint32_t>(buf[off + 2]) << 8) |
+           static_cast<uint32_t>(buf[off + 3]);
+}
+
+#if defined(__linux__)
 
 void write_text_file(const fs::path& p, std::string_view text) {
     std::error_code ec;
@@ -247,6 +282,9 @@ TEST(PackagingTest, GeneratedFilesExistAndHaveExpectedContents) {
     EXPECT_NE(launcher.find("/dev/tcp/$1/$2"), std::string::npos);
     EXPECT_EQ(launcher.find("/dev/tcp/${_raw_host}"), std::string::npos);
     EXPECT_EQ(launcher.find("LD_PRELOAD"), std::string::npos);
+    EXPECT_NE(launcher.find("jumpup.localhost"), std::string::npos);
+    EXPECT_NE(launcher.find("--no-app"), std::string::npos);
+    EXPECT_NE(launcher.find("JUMPUP_LAUNCH_APP"), std::string::npos);
 }
 
 TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
@@ -254,7 +292,7 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
     const auto sh_res = run_cmd_capture({"sh", "-n", launcher.string()});
     EXPECT_EQ(sh_res.exit_code, 0) << sh_res.output;
 
-    // Exercise TOML [ui] parsing and wildcard/IPv6 URL normalization with stub curl & xdg-open.
+    // Exercise TOML [ui] parsing and wildcard/IPv6/localhost URL normalization with stub curl & xdg-open.
     ScopedTempDir tmp("launcher_url");
     const fs::path stub_bin = tmp.path / "bin";
     const fs::path xdg_cfg = tmp.path / "xdg_cfg";
@@ -273,21 +311,26 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
     const std::string test_path =
         stub_bin.string() + (orig_path != nullptr ? std::string(":") + orig_path : "");
 
-    // Default (no config.toml) -> http://127.0.0.1:8080
+    // Default (no config.toml) -> http://jumpup.localhost:8080
     {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
         const auto res = run_cmd_capture(
             {launcher.string()},
             {{"PATH", test_path},
              {"XDG_CONFIG_HOME", (tmp.path / "empty_cfg").string()},
              {"HOME", (tmp.path / "empty_home").string()},
              {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
              {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
-        EXPECT_EQ(read_text_file(out_url_file), "http://127.0.0.1:8080\n");
+        EXPECT_EQ(read_text_file(out_url_file), "http://jumpup.localhost:8080\n");
     }
 
-    // Wildcard IPv4 0.0.0.0 -> http://127.0.0.1:9091
+    // Wildcard IPv4 0.0.0.0 -> http://jumpup.localhost:9091
     {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
         write_text_file(xdg_cfg / "jumpup" / "config.toml",
                         "[ui]\nbind = \"0.0.0.0\"\nport = 9091\n");
         const auto res = run_cmd_capture(
@@ -295,13 +338,16 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
             {{"PATH", test_path},
              {"XDG_CONFIG_HOME", xdg_cfg.string()},
              {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
              {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
-        EXPECT_EQ(read_text_file(out_url_file), "http://127.0.0.1:9091\n");
+        EXPECT_EQ(read_text_file(out_url_file), "http://jumpup.localhost:9091\n");
     }
 
-    // Wildcard IPv6 :: -> http://[::1]:18080
+    // Wildcard IPv6 :: -> http://jumpup.localhost:18080
     {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
         write_text_file(xdg_cfg / "jumpup" / "config.toml",
                         "[ui]\nbind = \"::\"\nport = 18080\n");
         const auto res = run_cmd_capture(
@@ -309,13 +355,67 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
             {{"PATH", test_path},
              {"XDG_CONFIG_HOME", xdg_cfg.string()},
              {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
              {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
-        EXPECT_EQ(read_text_file(out_url_file), "http://[::1]:18080\n");
+        EXPECT_EQ(read_text_file(out_url_file), "http://jumpup.localhost:18080\n");
+    }
+
+    // Hostname localhost -> http://jumpup.localhost:8082
+    {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
+        write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                        "[ui]\nbind = \"localhost\"\nport = 8082\n");
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_EQ(read_text_file(out_url_file), "http://jumpup.localhost:8082\n");
+    }
+
+    // Hostname jumpup.localhost -> http://jumpup.localhost:8083
+    {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
+        write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                        "[ui]\nbind = \"jumpup.localhost\"\nport = 8083\n");
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_EQ(read_text_file(out_url_file), "http://jumpup.localhost:8083\n");
+    }
+
+    // Explicit IPv6 loopback [::1] -> http://[::1]:8084
+    {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
+        write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                        "[ui]\nbind = \"::1\"\nport = 8084\n");
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", test_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_EQ(read_text_file(out_url_file), "http://[::1]:8084\n");
     }
 
     // Bare IPv6 fd00::2 -> http://[fd00::2]:8085
     {
+        std::error_code ec;
+        fs::remove(out_url_file, ec);
         write_text_file(xdg_cfg / "jumpup" / "config.toml",
                         "[ui]\nbind = 'fd00::2'\nport = 8085 # inline comment\n");
         const auto res = run_cmd_capture(
@@ -323,9 +423,188 @@ TEST(PackagingTest, LauncherSyntaxAndUrlNormalization) {
             {{"PATH", test_path},
              {"XDG_CONFIG_HOME", xdg_cfg.string()},
              {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
              {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
         EXPECT_EQ(res.exit_code, 0) << res.output;
         EXPECT_EQ(read_text_file(out_url_file), "http://[fd00::2]:8085\n");
+    }
+}
+
+TEST(PackagingTest, LauncherStandaloneAppWindowAndFallback) {
+    const fs::path launcher = fs::path(JUMPUP_PACKAGING_BIN_DIR) / "bin" / "jumpup-launch";
+    ScopedTempDir tmp("launcher_app_mode");
+    const fs::path base_bin = tmp.path / "base_bin";
+    const fs::path stub_bin = tmp.path / "stub_bin";
+    const fs::path xdg_cfg = tmp.path / "xdg_cfg";
+    const fs::path app_log = tmp.path / "app_launch.log";
+    const fs::path xdg_log = tmp.path / "xdg_open.log";
+    ASSERT_TRUE(fs::create_directories(base_bin));
+    ASSERT_TRUE(fs::create_directories(stub_bin));
+    ASSERT_TRUE(fs::create_directories(xdg_cfg / "jumpup"));
+
+    // Build an isolated PATH with POSIX utilities (no system browsers) + stub curl & xdg-open.
+    std::error_code ec;
+    for (const std::string_view util :
+         {"sh", "awk", "dirname", "mkdir", "sleep", "tr", "cat", "rm"}) {
+        if (const auto found = find_in_path(util)) {
+            fs::create_symlink(*found, base_bin / std::string(util), ec);
+            ASSERT_FALSE(ec) << util;
+        }
+    }
+    write_text_file(base_bin / "curl", "#!/bin/sh\nexit 0\n");
+    write_text_file(base_bin / "xdg-open",
+                    "#!/bin/sh\nprintf 'XDG:%s\\n' \"$1\" >> \"" +
+                        xdg_log.string() + "\"\n");
+    ASSERT_EQ(::chmod((base_bin / "curl").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((base_bin / "xdg-open").c_str(), 0755), 0);
+
+    write_text_file(xdg_cfg / "jumpup" / "config.toml",
+                    "[ui]\nbind = \"127.0.0.1\"\nport = 18130\n");
+
+    const std::string with_browsers_path = stub_bin.string() + ":" + base_bin.string();
+    const std::string no_browsers_path = base_bin.string();
+
+    auto write_stub_browser = [&](const std::string& bin_name) {
+        write_text_file(
+            stub_bin / bin_name,
+            "#!/bin/sh\nprintf '%s:%s\\n' \"" + bin_name + "\" \"$*\" >> \"" +
+                app_log.string() + "\"\n");
+        ASSERT_EQ(::chmod((stub_bin / bin_name).c_str(), 0755), 0);
+    };
+
+    // 1. Chromium in PATH + X11 DISPLAY -> --app=http://jumpup.localhost:18130
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        write_stub_browser("chromium");
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", with_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", ""},
+             {"DISPLAY", ":99"},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_EQ(read_text_file(app_log),
+                  "chromium:--app=http://jumpup.localhost:18130\n");
+        EXPECT_FALSE(fs::exists(xdg_log));
+        fs::remove(stub_bin / "chromium", ec);
+    }
+
+    // 2. Google Chrome in PATH + WAYLAND_DISPLAY -> --app=http://jumpup.localhost:18130
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        write_stub_browser("google-chrome");
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", with_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", ""},
+             {"DISPLAY", ""},
+             {"WAYLAND_DISPLAY", "wayland-0"}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_EQ(read_text_file(app_log),
+                  "google-chrome:--app=http://jumpup.localhost:18130\n");
+        EXPECT_FALSE(fs::exists(xdg_log));
+        fs::remove(stub_bin / "google-chrome", ec);
+    }
+
+    // 3. Brave browser priority + fallback controls (--no-app, JUMPUP_LAUNCH_APP=0, no GUI display)
+    write_stub_browser("brave-browser");
+    write_stub_browser("chromium");
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", with_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", ""},
+             {"DISPLAY", ":99"},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_EQ(read_text_file(app_log),
+                  "brave-browser:--app=http://jumpup.localhost:18130\n");
+        EXPECT_FALSE(fs::exists(xdg_log));
+    }
+
+    // 4. --no-app forces xdg-open fallback
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        const auto res = run_cmd_capture(
+            {launcher.string(), "--no-app"},
+            {{"PATH", with_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", "1"},
+             {"DISPLAY", ":99"},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_FALSE(fs::exists(app_log));
+        EXPECT_EQ(read_text_file(xdg_log), "XDG:http://jumpup.localhost:18130\n");
+    }
+
+    // 5. JUMPUP_LAUNCH_APP=0 forces xdg-open fallback
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", with_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", "0"},
+             {"DISPLAY", ":99"},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_FALSE(fs::exists(app_log));
+        EXPECT_EQ(read_text_file(xdg_log), "XDG:http://jumpup.localhost:18130\n");
+    }
+
+    // 6. No DISPLAY / WAYLAND_DISPLAY falls back to xdg-open
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", with_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", ""},
+             {"DISPLAY", ""},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_FALSE(fs::exists(app_log));
+        EXPECT_EQ(read_text_file(xdg_log), "XDG:http://jumpup.localhost:18130\n");
+    }
+
+    // 7. No Chromium-family binary in PATH with DISPLAY set falls back to xdg-open
+    {
+        fs::remove(app_log, ec);
+        fs::remove(xdg_log, ec);
+        const auto res = run_cmd_capture(
+            {launcher.string()},
+            {{"PATH", no_browsers_path},
+             {"XDG_CONFIG_HOME", xdg_cfg.string()},
+             {"JUMPUP_CONFIG", ""},
+             {"JUMPUP_LAUNCH_NO_BROWSER", ""},
+             {"JUMPUP_LAUNCH_APP", ""},
+             {"DISPLAY", ":99"},
+             {"WAYLAND_DISPLAY", ""}});
+        EXPECT_EQ(res.exit_code, 0) << res.output;
+        EXPECT_FALSE(fs::exists(app_log));
+        EXPECT_EQ(read_text_file(xdg_log), "XDG:http://jumpup.localhost:18130\n");
     }
 }
 
@@ -899,11 +1178,12 @@ TEST(PackagingTest, LauncherTcpProbePositionalArgsAndInjectionSafety) {
          {"XDG_CONFIG_HOME", xdg_cfg.string()},
          {"XDG_STATE_HOME", xdg_state.string()},
          {"JUMPUP_CONFIG", ""},
+         {"JUMPUP_LAUNCH_APP", "0"},
          {"JUMPUP_LAUNCH_NO_BROWSER", ""}});
     ::close(listen_fd);
     EXPECT_EQ(ok_res.exit_code, 0) << ok_res.output;
     EXPECT_EQ(read_text_file(out_url_file),
-              "http://127.0.0.1:" + std::to_string(bound_port) + "\n");
+              "http://jumpup.localhost:" + std::to_string(bound_port) + "\n");
 
     // 2) Malicious ui.bind payload must not execute shell commands inside bash -c /dev/tcp probe.
     write_text_file(cfg_path,
@@ -1279,7 +1559,10 @@ TEST(PackagingTest, ReleaseWorkflowYamlSchemaAndJobs) {
         "        if 'run' in step:\n"
         "            script = step['run']\n"
         "            assert '${{' not in script, f'{jname} step {idx} embeds ${{...}} inside run:'\n"
-        "            assert 'set -euo pipefail' in script, f'{jname} step {idx} missing set -euo pipefail'\n"
+        "            if step.get('shell') == 'pwsh':\n"
+        "                assert '$ErrorActionPreference' in script, f'{jname} step {idx} missing ErrorActionPreference'\n"
+        "            else:\n"
+        "                assert 'set -euo pipefail' in script, f'{jname} step {idx} missing set -euo pipefail'\n"
         "arch_str = str(jobs['build-arch'])\n"
         "deb_str = str(jobs['build-deb'])\n"
         "rpm_str = str(jobs['build-rpm'])\n"
@@ -1466,6 +1749,195 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
             EXPECT_EQ(xml_res.exit_code, 0) << xml_res.output;
         }
     }
+}
+
+TEST(PackagingTest, LinuxValidatorsCheckNewCrossPlatformXmlAndPilIcons) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+    if (const auto xmllint = find_in_path("xmllint")) {
+        for (const auto& xml_path : {
+                 src_dir / "packaging" / "windows" / "jumpup.manifest",
+                 src_dir / "packaging" / "macos" / "Info.plist.in",
+                 src_dir / "packaging" / "macos" / "org.jumpup.daemon.plist.in",
+             }) {
+            const auto res =
+                run_cmd_capture({xmllint->string(), "--noout", xml_path.string()});
+            EXPECT_EQ(res.exit_code, 0) << xml_path << ": " << res.output;
+        }
+    }
+
+    if (const auto py3 = find_in_path("python3")) {
+        const auto res = run_cmd_capture({
+            py3->string(),
+            "-c",
+            "import sys\n"
+            "try:\n"
+            "    from PIL import Image\n"
+            "except ImportError:\n"
+            "    sys.exit(42)\n"
+            "with Image.open(sys.argv[1]) as ico:\n"
+            "    assert ico.format == 'ICO', ico.format\n"
+            "    assert sorted(ico.info['sizes']) == [(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)], ico.info['sizes']\n"
+            "with Image.open(sys.argv[2]) as icns:\n"
+            "    assert icns.format == 'ICNS', icns.format\n"
+            "    assert icns.size == (1024, 1024), icns.size\n",
+            (src_dir / "packaging" / "icons" / "jumpup.ico").string(),
+            (src_dir / "packaging" / "icons" / "jumpup.icns").string(),
+        });
+        if (res.exit_code != 42) {
+            EXPECT_EQ(res.exit_code, 0) << res.output;
+        }
+    }
+}
+
+#endif  // defined(__linux__)
+
+TEST(PackagingTest, CrossPlatformIconsAreValid) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+
+    // 1) Multi-resolution Windows .ico
+    const fs::path ico_path = src_dir / "packaging" / "icons" / "jumpup.ico";
+    ASSERT_TRUE(fs::is_regular_file(ico_path)) << "Missing: " << ico_path;
+    const auto ico = read_binary_file(ico_path);
+    ASSERT_GT(ico.size(), 22u);
+    EXPECT_EQ(read_le16(ico, 0), 0u);   // reserved
+    EXPECT_EQ(read_le16(ico, 2), 1u);   // ICON type
+    const uint16_t ico_count = read_le16(ico, 4);
+    EXPECT_EQ(ico_count, 7u);
+    ASSERT_GE(ico.size(), 6u + static_cast<std::size_t>(ico_count) * 16u);
+
+    std::set<uint16_t> seen_widths;
+    bool found_256_png = false;
+    for (uint16_t i = 0; i < ico_count; ++i) {
+        const std::size_t dir_off = 6u + static_cast<std::size_t>(i) * 16u;
+        const uint8_t w = ico[dir_off];
+        const uint8_t h = ico[dir_off + 1];
+        EXPECT_EQ(w, h);
+        const uint16_t actual_w = (w == 0) ? 256u : static_cast<uint16_t>(w);
+        seen_widths.insert(actual_w);
+        const uint32_t data_sz = read_le32(ico, dir_off + 8);
+        const uint32_t data_off = read_le32(ico, dir_off + 12);
+        EXPECT_GT(data_sz, 16u);
+        ASSERT_LE(static_cast<uint64_t>(data_off) + data_sz, ico.size());
+        if (actual_w == 256u) {
+            static constexpr uint8_t kPngSig[8] = {
+                0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+            found_256_png =
+                std::memcmp(ico.data() + data_off, kPngSig, sizeof(kPngSig)) == 0;
+        }
+    }
+    EXPECT_EQ(seen_widths, (std::set<uint16_t>{16, 24, 32, 48, 64, 128, 256}));
+    EXPECT_TRUE(found_256_png);
+
+    // 2) Apple .icns container
+    const fs::path icns_path = src_dir / "packaging" / "icons" / "jumpup.icns";
+    ASSERT_TRUE(fs::is_regular_file(icns_path)) << "Missing: " << icns_path;
+    const auto icns = read_binary_file(icns_path);
+    ASSERT_GT(icns.size(), 16u);
+    EXPECT_EQ(std::memcmp(icns.data(), "icns", 4), 0);
+    EXPECT_EQ(read_be32(icns, 4), icns.size());
+
+    std::set<std::string> seen_chunks;
+    std::size_t pos = 8u;
+    static constexpr uint8_t kPngSig[8] = {
+        0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    while (pos + 8u <= icns.size()) {
+        const std::string ctype(reinterpret_cast<const char*>(icns.data() + pos), 4);
+        const uint32_t clen = read_be32(icns, pos + 4);
+        ASSERT_GT(clen, 16u);
+        ASSERT_LE(pos + clen, icns.size());
+        EXPECT_EQ(std::memcmp(icns.data() + pos + 8u, kPngSig, sizeof(kPngSig)), 0)
+            << "Chunk " << ctype << " missing PNG payload";
+        seen_chunks.insert(ctype);
+        pos += clen;
+    }
+    EXPECT_EQ(pos, icns.size());
+    EXPECT_EQ(seen_chunks,
+              (std::set<std::string>{"icp4", "icp5", "icp6", "ic07", "ic08", "ic09", "ic10"}));
+}
+
+TEST(PackagingTest, WindowsAndMacosPackagingTemplatesHaveExpectedContent) {
+    const fs::path src_dir(JUMPUP_SOURCE_DIR);
+
+    const std::vector<fs::path> expected = {
+        src_dir / "packaging" / "windows" / "jumpup_launch_win.cpp",
+        src_dir / "packaging" / "windows" / "jumpup.rc.in",
+        src_dir / "packaging" / "windows" / "jumpup.manifest",
+        src_dir / "packaging" / "windows" / "install-portable.ps1",
+        src_dir / "packaging" / "macos" / "jumpup_launch_mac.mm",
+        src_dir / "packaging" / "macos" / "Info.plist.in",
+        src_dir / "packaging" / "macos" / "org.jumpup.daemon.plist.in",
+    };
+    for (const auto& p : expected) {
+        ASSERT_TRUE(fs::is_regular_file(p)) << "Missing: " << p;
+        EXPECT_FALSE(read_text_file(p).empty()) << "Empty: " << p;
+    }
+
+    // macOS must NOT have a privileged jumpup-nethelper plist.
+    EXPECT_FALSE(fs::exists(
+        src_dir / "packaging" / "macos" / "org.jumpup.nethelper.plist.in"));
+
+    const std::string manifest =
+        read_text_file(src_dir / "packaging" / "windows" / "jumpup.manifest");
+    EXPECT_NE(manifest.find("PerMonitorV2"), std::string::npos);
+    EXPECT_NE(manifest.find("asInvoker"), std::string::npos);
+    EXPECT_NE(manifest.find("longPathAware"), std::string::npos);
+
+    const std::string rc =
+        read_text_file(src_dir / "packaging" / "windows" / "jumpup.rc.in");
+    EXPECT_NE(rc.find("1 ICON"), std::string::npos);
+    EXPECT_NE(rc.find("VERSIONINFO"), std::string::npos);
+    EXPECT_NE(rc.find("GPL-2.0-only"), std::string::npos);
+
+    const std::string win_launch =
+        read_text_file(src_dir / "packaging" / "windows" / "jumpup_launch_win.cpp");
+    EXPECT_NE(win_launch.find("WinHttpOpen"), std::string::npos);
+    EXPECT_NE(win_launch.find("/api/v1/auth/status"), std::string::npos);
+    EXPECT_NE(win_launch.find("/api/v1/torrents"), std::string::npos);
+    EXPECT_NE(win_launch.find("CREATE_NO_WINDOW"), std::string::npos);
+    EXPECT_NE(win_launch.find("jumpup.localhost"), std::string::npos);
+    EXPECT_NE(win_launch.find("--app="), std::string::npos);
+    EXPECT_NE(win_launch.find("ShellExecuteW"), std::string::npos);
+    EXPECT_EQ(win_launch.find("Origin:"), std::string::npos);
+
+    const std::string ps1 =
+        read_text_file(src_dir / "packaging" / "windows" / "install-portable.ps1");
+    EXPECT_NE(ps1.find("Software\\Classes\\magnet"), std::string::npos);
+    EXPECT_NE(ps1.find("Software\\Classes\\.torrent"), std::string::npos);
+    EXPECT_NE(ps1.find("JumpUp.lnk"), std::string::npos);
+    EXPECT_NE(ps1.find("jumpup-launch.exe"), std::string::npos);
+
+    const std::string plist =
+        read_text_file(src_dir / "packaging" / "macos" / "Info.plist.in");
+    EXPECT_NE(plist.find("org.jumpup.client"), std::string::npos);
+    EXPECT_NE(plist.find("jumpup.icns"), std::string::npos);
+    EXPECT_NE(plist.find("CFBundleURLTypes"), std::string::npos);
+    EXPECT_NE(plist.find("<string>magnet</string>"), std::string::npos);
+    EXPECT_NE(plist.find("CFBundleDocumentTypes"), std::string::npos);
+    EXPECT_NE(plist.find("<string>torrent</string>"), std::string::npos);
+
+    const std::string daemon_plist =
+        read_text_file(src_dir / "packaging" / "macos" / "org.jumpup.daemon.plist.in");
+    EXPECT_NE(daemon_plist.find("org.jumpup.daemon"), std::string::npos);
+    EXPECT_NE(daemon_plist.find("--non-interactive"), std::string::npos);
+
+    const std::string mac_launch =
+        read_text_file(src_dir / "packaging" / "macos" / "jumpup_launch_mac.mm");
+    EXPECT_NE(mac_launch.find("openURLs:"), std::string::npos);
+    EXPECT_NE(mac_launch.find("openFiles:"), std::string::npos);
+    EXPECT_NE(mac_launch.find("/api/v1/auth/status"), std::string::npos);
+    EXPECT_NE(mac_launch.find("/api/v1/torrents"), std::string::npos);
+    EXPECT_NE(mac_launch.find("jumpup.localhost"), std::string::npos);
+    EXPECT_NE(mac_launch.find("--app="), std::string::npos);
+    EXPECT_NE(mac_launch.find("NSWorkspace"), std::string::npos);
+    EXPECT_EQ(mac_launch.find("Origin"), std::string::npos);
+
+    const std::string cpack =
+        read_text_file(src_dir / "cmake" / "cpack.cmake");
+    EXPECT_NE(cpack.find("NSIS"), std::string::npos);
+    EXPECT_NE(cpack.find("DragNDrop"), std::string::npos);
+    EXPECT_NE(cpack.find("CPACK_STRIP_FILES"), std::string::npos);
+    EXPECT_NE(cpack.find("CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON"), std::string::npos);
+    EXPECT_NE(cpack.find("GPL-2.0-only"), std::string::npos);
 }
 
 }  // namespace
