@@ -7,7 +7,7 @@
  *   node tests/ui/verify_dashboard_browser.mjs [options]
  *
  * Options:
- *   --screenshot-dir <dir>   Directory to write Light/Dark 1440x900 PNG screenshots
+ *   --screenshot-dir <dir>   Directory to write Light/Dark PNG screenshots (1440x900, 960x720, 390x844)
  *   --harness <path>         Path to jumpup_ui_browser_harness executable
  *   --brave <path>           Path to Brave browser executable (default: /opt/brave-bin/brave)
  *   --url <http://host:port> Use an already-running UiServer URL instead of spawning harness
@@ -329,9 +329,9 @@ async function setViewport(cdp, width, height) {
     width,
     height,
     deviceScaleFactor: 1,
-    mobile: false,
+    mobile: width <= 480,
   });
-  await sleep(120);
+  await sleep(160);
 }
 
 async function capturePng(cdp, outPath) {
@@ -398,10 +398,12 @@ async function selectNavTab(cdp, labelPattern) {
   await sleep(120);
 }
 
-async function checkLayoutGeometry(cdp, width, height, themeName) {
+async function checkLayoutGeometry(cdp, width, height, themeName, screenshotDir = "") {
   await setViewport(cdp, width, height);
   await setTheme(cdp, themeName);
   await selectNavTab(cdp, "downloads|torrents");
+  await cdp.eval(`window.scrollTo(0, 0)`);
+  await sleep(120);
 
   const report = await cdp.eval(`(() => {
     const isVisible = (el) => {
@@ -420,6 +422,13 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
     const docOverflow = document.documentElement.scrollWidth > window.innerWidth;
     const header = document.querySelector("header");
     const headerRect = header ? header.getBoundingClientRect() : null;
+    const headerMain = document.querySelector(".cmd-bar-main");
+    const headerMainRect = headerMain ? headerMain.getBoundingClientRect() : null;
+    const cmdNavBtns = [...document.querySelectorAll(".cmd-nav .tab-btn")].filter(isVisible);
+    const cmdNavTops = cmdNavBtns.map(b => b.getBoundingClientRect().top);
+    const cmdNavRowSpread = cmdNavTops.length ? (Math.max(...cmdNavTops) - Math.min(...cmdNavTops)) : 0;
+    const ctaBtn = document.getElementById("btn-open-new-modal");
+    const ctaRect = isVisible(ctaBtn) ? ctaBtn.getBoundingClientRect() : null;
 
     const navBtns = [...document.querySelectorAll("header button, nav button, [role='tab']")]
       .filter(isVisible)
@@ -463,6 +472,64 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
       }
     }
 
+    // Torrents table / card containment and row action button visibility
+    const tableWrap = document.querySelector("#panel-torrents .torrents-table-wrap, #panel-torrents .table-wrap");
+    const tableEl = tableWrap ? tableWrap.querySelector("table") : null;
+    const tableWrapRect = tableWrap ? tableWrap.getBoundingClientRect() : null;
+    const tableHorizontalClip = Boolean(
+      tableWrap && tableEl && (
+        tableEl.scrollWidth > tableWrap.clientWidth + 1 ||
+        tableWrap.scrollWidth > tableWrap.clientWidth + 1
+      )
+    );
+    const rowActionIssues = [];
+    const cardIssues = [];
+    const torrentRows = [...document.querySelectorAll("#torrents-tbody tr.torrent-row")].filter(isVisible);
+    for (let rIdx = 0; rIdx < torrentRows.length; rIdx++) {
+      const tr = torrentRows[rIdx];
+      const trRect = tr.getBoundingClientRect();
+      if (trRect.right > window.innerWidth + 1 || trRect.left < -1) {
+        cardIssues.push("torrent-row" + rIdx + ":viewport-overflow");
+      }
+      const actionBtns = [...tr.querySelectorAll(".row-actions button")].filter(isVisible);
+      const toggleBtn = actionBtns.find(b => /^(pause|resume)$/i.test((b.textContent || "").trim()));
+      const removeBtn = actionBtns.find(b => /^remove$/i.test((b.textContent || "").trim()));
+      if (!toggleBtn || !removeBtn) {
+        rowActionIssues.push("row" + rIdx + ":missing-toggle-or-remove");
+      }
+      for (const b of actionBtns) {
+        const br = b.getBoundingClientRect();
+        if (br.width <= 0 || br.height <= 0 || br.right > window.innerWidth + 1 || b.scrollWidth > b.clientWidth + 1) {
+          rowActionIssues.push("row" + rIdx + ":clipped:" + (b.textContent || "").trim());
+        }
+        if (tableWrapRect && window.innerWidth > 900 && br.right > tableWrapRect.right + 1) {
+          rowActionIssues.push("row" + rIdx + ":wrap-clipped:" + (b.textContent || "").trim());
+        }
+      }
+      for (let a = 0; a < actionBtns.length; a++) {
+        for (let b = a + 1; b < actionBtns.length; b++) {
+          if (rectsOverlap(actionBtns[a].getBoundingClientRect(), actionBtns[b].getBoundingClientRect())) {
+            rowActionIssues.push("row" + rIdx + ":btn-overlap");
+          }
+        }
+      }
+      if (window.innerWidth <= 900) {
+        const tds = [...tr.children].filter(isVisible);
+        for (let c1 = 0; c1 < tds.length; c1++) {
+          const r1 = tds[c1].getBoundingClientRect();
+          if (r1.right > window.innerWidth + 1 || r1.right > trRect.right + 1.5) {
+            cardIssues.push("torrent-row" + rIdx + ":td" + c1 + "-overflow");
+          }
+          for (let c2 = c1 + 1; c2 < tds.length; c2++) {
+            const r2 = tds[c2].getBoundingClientRect();
+            if (rectsOverlap(r1, r2)) {
+              cardIssues.push("torrent-row" + rIdx + ":td" + c1 + "<->td" + c2 + "-overlap");
+            }
+          }
+        }
+      }
+    }
+
     const kpiIds = ["kpi-dl-rate", "kpi-ul-rate", "kpi-torrents", "kpi-peers", "kpi-verified", "kpi-disk-free"];
     const missingKpis = kpiIds.filter(id => !isVisible(document.getElementById(id)));
     const hasHudMptcp = Boolean(document.querySelector(".hud-strip #kpi-mptcp"));
@@ -478,6 +545,14 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
       docOverflow,
       headerVisible: isVisible(header),
       headerHeight: headerRect ? headerRect.height : 0,
+      headerMainHeight: headerMainRect ? headerMainRect.height : 0,
+      cmdNavRowSpread,
+      ctaVisible: Boolean(ctaRect),
+      ctaTopDelta: (ctaRect && cmdNavTops.length) ? Math.abs(ctaRect.top - cmdNavTops[0]) : 0,
+      tableHorizontalClip,
+      torrentRowCount: torrentRows.length,
+      rowActionIssues,
+      cardIssues,
       largeSvgCount: largeSvgs.length,
       wanControlCount: wanControls.length,
       missingKpis,
@@ -494,6 +569,24 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
     `[${width}x${height} ${themeName}] Horizontal overflow detected: scrollWidth=${report.scrollWidth} > innerWidth=${report.innerWidth}`
   );
   assert(report.headerVisible, `[${width}x${height} ${themeName}] Command header not visible`);
+  if (width >= 1280) {
+    assert(
+      report.headerMainHeight > 0 && report.headerMainHeight <= 64 && report.cmdNavRowSpread <= 4 && report.ctaVisible,
+      `[${width}x${height} ${themeName}] Single-row header check failed: headerMainHeight=${report.headerMainHeight}, cmdNavRowSpread=${report.cmdNavRowSpread}, ctaVisible=${report.ctaVisible}`
+    );
+    assert(
+      !report.tableHorizontalClip,
+      `[${width}x${height} ${themeName}] .torrents-table horizontal clipping detected`
+    );
+  }
+  assert(
+    report.torrentRowCount >= 6 && report.rowActionIssues.length === 0,
+    `[${width}x${height} ${themeName}] Torrent row action visibility/clipping check failed: ${JSON.stringify(report.rowActionIssues)}`
+  );
+  assert(
+    report.cardIssues.length === 0,
+    `[${width}x${height} ${themeName}] Stacked torrent card containment/non-overlap failure: ${JSON.stringify(report.cardIssues)}`
+  );
   assert(
     !report.hasHudMptcp,
     `[${width}x${height} ${themeName}] #kpi-mptcp must not remain in .hud-strip`
@@ -523,6 +616,12 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
     `[${width}x${height} ${themeName}] Control overlaps/clipping: ${report.overlaps.join("; ")}`
   );
 
+  if (screenshotDir && themeName === "dark" && (width === 960 || width === 390)) {
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    await sleep(160);
+    await capturePng(cdp, path.join(screenshotDir, `downloads-${width}-dark.png`));
+  }
+
   // Verify modals fit cleanly at 1024x768 as well
   if (width === 1024) {
     await clickBySelector(cdp, "#btn-open-new-modal");
@@ -547,9 +646,10 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
     await sleep(80);
   }
 
-  // Verify #panel-wans .wan-matrix-row column non-overlap and badge containment
+  // Verify #panel-wans .wan-matrix-row column/card non-overlap and badge containment
   await selectNavTab(cdp, "connections|wans");
-  await sleep(120);
+  await cdp.eval(`window.scrollTo(0, 0)`);
+  await sleep(140);
   const wanReport = await cdp.eval(`(() => {
     const isVisible = (el) => {
       if (!el) return false;
@@ -558,16 +658,36 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     };
+    const rectsOverlap = (a, b) => {
+      const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      return x > 2 && y > 2;
+    };
     const panel = document.getElementById("panel-wans");
     if (!isVisible(panel)) return { ok: false, reason: "panel-wans not visible", issues: ["panel-wans hidden"] };
     const docOverflow = document.documentElement.scrollWidth > window.innerWidth;
     const rows = [...panel.querySelectorAll(".wan-matrix-row")].filter(isVisible);
+    const stacked = window.innerWidth <= 900;
     const issues = [];
     for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const rowRect = rows[rIdx].getBoundingClientRect();
+      if (rowRect.right > window.innerWidth + 1 || rowRect.left < -1) {
+        issues.push("row" + rIdx + ":viewport-overflow (" + rowRect.right.toFixed(1) + ">" + window.innerWidth + ")");
+      }
       const cells = [...rows[rIdx].children].filter(isVisible);
       for (let cIdx = 0; cIdx < cells.length; cIdx++) {
         const c1 = cells[cIdx].getBoundingClientRect();
-        if (cIdx + 1 < cells.length) {
+        if (stacked) {
+          if (c1.right > window.innerWidth + 1 || c1.right > rowRect.right + 1.5) {
+            issues.push("row" + rIdx + ":cell" + cIdx + " card overflow (" + c1.right.toFixed(1) + ">" + Math.min(window.innerWidth, rowRect.right).toFixed(1) + ")");
+          }
+          for (let c2Idx = cIdx + 1; c2Idx < cells.length; c2Idx++) {
+            const c2 = cells[c2Idx].getBoundingClientRect();
+            if (rectsOverlap(c1, c2)) {
+              issues.push("row" + rIdx + ":cell" + cIdx + "<->cell" + c2Idx + " stacked overlap");
+            }
+          }
+        } else if (cIdx + 1 < cells.length) {
           const c2 = cells[cIdx + 1].getBoundingClientRect();
           if (c1.right > c2.left + 1) {
             issues.push("row" + rIdx + ":col" + cIdx + "->" + (cIdx + 1) + " overlap (" + c1.right.toFixed(1) + ">" + c2.left.toFixed(1) + ")");
@@ -576,7 +696,7 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
         const badges = [...cells[cIdx].querySelectorAll(".badge, .pill")].filter(isVisible);
         for (const b of badges) {
           const br = b.getBoundingClientRect();
-          if (br.right > c1.right + 1) {
+          if (br.right > c1.right + 1 || br.right > window.innerWidth + 1) {
             issues.push("row" + rIdx + ":col" + cIdx + " badge overflow (" + br.right.toFixed(1) + ">" + c1.right.toFixed(1) + ")");
           }
         }
@@ -600,6 +720,13 @@ async function checkLayoutGeometry(cdp, width, height, themeName) {
     wanReport.ok && wanReport.hasFlowSvg,
     `[${width}x${height} ${themeName}] #panel-wans geometry/flow failure: ${JSON.stringify(wanReport)}`
   );
+
+  if (screenshotDir && themeName === "dark" && (width === 960 || width === 390)) {
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    await sleep(160);
+    await capturePng(cdp, path.join(screenshotDir, `connections-${width}-dark.png`));
+  }
+
   await selectNavTab(cdp, "downloads|torrents");
 
   return report;
@@ -935,7 +1062,7 @@ async function main() {
     await capturePng(cdp, path.join(screenshotDir, "mission-control-light.png"));
     await setTheme(cdp, "dark");
 
-    // 3. Add Magnet modal
+    // 3. Add Magnet modal (+ add-modal-1440-dark.png screenshot)
     await clickBySelector(cdp, "#btn-open-new-modal");
     await waitFor(
       async () =>
@@ -947,8 +1074,58 @@ async function main() {
       50,
       "add-torrent-modal open"
     );
+    if (opts.screenshotDir) {
+      await sleep(160);
+      await capturePng(cdp, path.join(screenshotDir, "add-modal-1440-dark.png"));
+    }
     const magnetUri =
       "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98&dn=browser-test-distro.iso";
+    // Regression: ArrowRight mode switch, '/' shortcut guard inside modal, and strict File-mode validation
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("magnet-input");
+      inp.value = ${JSON.stringify(magnetUri)};
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      const magBtn = document.getElementById("add-mode-magnet");
+      magBtn.focus();
+      magBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    })()`);
+    await sleep(60);
+    const addModeSwitchCheck = await cdp.eval(`(() => {
+      const fileBtn = document.getElementById("add-mode-file");
+      const filePane = document.getElementById("add-pane-file");
+      const activeId = document.activeElement ? document.activeElement.id : "";
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+      const activeAfterSlash = document.activeElement ? document.activeElement.id : "";
+      return {
+        switchedToFile: Boolean(
+          activeId === "add-mode-file" &&
+          fileBtn && fileBtn.getAttribute("aria-selected") === "true" &&
+          filePane && !filePane.classList.contains("hidden")
+        ),
+        slashIgnoredInModal: activeAfterSlash !== "filter-query",
+      };
+    })()`);
+    assert(
+      addModeSwitchCheck.switchedToFile && addModeSwitchCheck.slashIgnoredInModal,
+      `Add modal ArrowRight switch or '/' guard failed: ${JSON.stringify(addModeSwitchCheck)}`
+    );
+    await clickBySelector(cdp, "#btn-add-torrent");
+    await sleep(150);
+    const fileModeValidationOk = await cdp.eval(`(() => {
+      const m = document.getElementById("add-torrent-modal");
+      const stillOpen = Boolean(m && !m.classList.contains("hidden") && getComputedStyle(m).display !== "none");
+      const notSubmitted = !document.getElementById("panel-torrents").textContent.includes("browser-test-distro.iso");
+      return stillOpen && notSubmitted;
+    })()`);
+    assert(fileModeValidationOk, "File mode submitted stale hidden magnet or closed modal without a file");
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("magnet-input");
+      inp.value = "";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("add-mode-magnet")?.click();
+    })()`);
+    await sleep(60);
+
     await cdp.eval(`(() => {
       const inp = document.getElementById("magnet-input");
       inp.value = ${JSON.stringify(magnetUri)};
@@ -986,19 +1163,78 @@ async function main() {
     })()`);
     await sleep(100);
 
-    // 5. Status filters & WAN filter chips & Sorting
+    // 5. Status filters (including #more-filters-popover) & WAN filter chips & Sorting & Keyboard/ARIA
+    const navAriaOk = await cdp.eval(`(() => {
+      const nav = document.querySelector(".cmd-nav[role='tablist']");
+      const tabs = nav ? [...nav.querySelectorAll("[role='tab']")] : [];
+      const active = document.getElementById("tab-btn-torrents");
+      return Boolean(
+        nav &&
+        tabs.length >= 5 &&
+        active &&
+        active.getAttribute("aria-selected") === "true" &&
+        tabs.filter(t => t !== active).every(t => t.getAttribute("aria-selected") === "false")
+      );
+    })()`);
+    assert(navAriaOk, "Primary navigation missing role='tablist'/role='tab'/aria-selected semantics");
+
     for (const statusLabel of ["Paused", "Checking", "Hash fail", "Seeding", "Downloading", "All"]) {
+      const isSecondary = statusLabel === "Checking" || statusLabel === "Hash fail";
+      if (isSecondary) {
+        const opened = await cdp.eval(`(() => {
+          const btn = document.getElementById("btn-more-filters");
+          const pop = document.getElementById("more-filters-popover");
+          if (!btn || !pop) return { ok: false, reason: "missing more-filters controls" };
+          if (btn.getAttribute("aria-expanded") === "false") btn.click();
+          const isOpen = !pop.classList.contains("hidden") && getComputedStyle(pop).display !== "none" && !pop.hidden;
+          return {
+            ok: isOpen && btn.getAttribute("aria-expanded") === "true",
+            ariaExpanded: btn.getAttribute("aria-expanded"),
+            hiddenClass: pop.classList.contains("hidden"),
+          };
+        })()`);
+        assert(opened.ok, `#more-filters-popover failed to open for '${statusLabel}': ${JSON.stringify(opened)}`);
+        await sleep(60);
+      }
+
       const clicked = await cdp.eval(`(() => {
         const re = new RegExp(${JSON.stringify(statusLabel)}, "i");
-        const btns = [...document.querySelectorAll("#panel-torrents button")];
-        const b = btns.find(el => re.test(el.textContent || "") && (el.dataset.status !== undefined || el.dataset.filter !== undefined || el.closest(".filter-bar, .status-pills, .filter-strip, [role='tablist']")));
+        const scope = ${isSecondary ? 'document.getElementById("more-filters-popover")' : 'document.querySelector(".status-pills")'};
+        const btns = scope ? [...scope.querySelectorAll("button")] : [];
+        const b = btns.find(el => re.test(el.textContent || "") && el.dataset.filter !== undefined);
         if (!b) return false;
         b.click();
         return true;
       })()`);
       assert(clicked, `Status filter '${statusLabel}' not found`);
       await sleep(80);
+
+      if (isSecondary) {
+        const closedCleanly = await cdp.eval(`(() => {
+          const btn = document.getElementById("btn-more-filters");
+          const pop = document.getElementById("more-filters-popover");
+          if (!btn || !pop) return false;
+          const isHidden = pop.classList.contains("hidden") || getComputedStyle(pop).display === "none" || pop.hidden;
+          return isHidden && btn.getAttribute("aria-expanded") === "false";
+        })()`);
+        assert(closedCleanly, `#more-filters-popover did not close cleanly after selecting '${statusLabel}'`);
+      }
     }
+
+    // Regression: Escape closes #more-filters-popover and restores focus to #btn-more-filters
+    const moreEscCheck = await cdp.eval(`(() => {
+      const btn = document.getElementById("btn-more-filters");
+      const pop = document.getElementById("more-filters-popover");
+      if (!btn || !pop) return { ok: false, reason: "missing controls" };
+      btn.focus();
+      btn.click();
+      const opened = !pop.classList.contains("hidden") && btn.getAttribute("aria-expanded") === "true";
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      const closed = pop.classList.contains("hidden") && btn.getAttribute("aria-expanded") === "false";
+      const focusRestored = document.activeElement === btn;
+      return { ok: opened && closed && focusRestored, opened, closed, focusRestored };
+    })()`);
+    assert(moreEscCheck.ok, `#more-filters-popover Escape focus restoration failed: ${JSON.stringify(moreEscCheck)}`);
 
     const wanChipClicked = await cdp.eval(`(() => {
       const btns = [...document.querySelectorAll("#panel-torrents button")];
@@ -1021,14 +1257,70 @@ async function main() {
     })()`);
     await sleep(100);
 
-    // Click sortable header (Name)
-    await cdp.eval(`(() => {
-      const th = [...document.querySelectorAll("#panel-torrents th, #panel-torrents [data-sort]")].find(el => /name/i.test(el.textContent || el.dataset.sort || ""));
-      if (th) th.click();
+    // Click sortable header (Name) and verify aria-sort updates
+    const sortCheck = await cdp.eval(`(() => {
+      const th = document.querySelector("#panel-torrents th[data-sort='name']");
+      if (!th) return { ok: false, reason: "missing Name th" };
+      const before = th.getAttribute("aria-sort");
+      th.click();
+      const afterFirst = th.getAttribute("aria-sort");
+      th.click();
+      const afterSecond = th.getAttribute("aria-sort");
+      return {
+        ok: before === "ascending" && afterFirst === "descending" && afterSecond === "ascending",
+        before,
+        afterFirst,
+        afterSecond,
+      };
     })()`);
+    assert(sortCheck.ok, `Sortable Name header aria-sort check failed: ${JSON.stringify(sortCheck)}`);
     await sleep(80);
 
-    // 6. Row selection + Bulk / Remove added test torrent via #confirm-remove-modal
+    // 6. Contextual #selection-bar visibility + Bulk / Remove added test torrent via #confirm-remove-modal
+    const selectionBarCheck = await cdp.eval(`(() => {
+      const bar = document.getElementById("selection-bar");
+      const cnt = document.getElementById("selection-count");
+      const clearBtn = document.getElementById("btn-clear-selection");
+      const firstChk = document.querySelector("#torrents-tbody tr.torrent-row input[type='checkbox']");
+      if (!bar || !cnt || !clearBtn || !firstChk) return { ok: false, reason: "missing selection controls" };
+      const hiddenInitially = bar.classList.contains("hidden") || getComputedStyle(bar).display === "none";
+      firstChk.click();
+      const visibleAfterSelect = !bar.classList.contains("hidden") && getComputedStyle(bar).display !== "none" && cnt.textContent.includes("1 selected");
+      clearBtn.click();
+      const firstChkAfter = document.querySelector("#torrents-tbody tr.torrent-row input[type='checkbox']");
+      const hiddenAfterClear = (bar.classList.contains("hidden") || getComputedStyle(bar).display === "none") && Boolean(firstChkAfter && !firstChkAfter.checked);
+      return {
+        ok: hiddenInitially && visibleAfterSelect && hiddenAfterClear,
+        hiddenInitially,
+        visibleAfterSelect,
+        hiddenAfterClear,
+      };
+    })()`);
+    assert(selectionBarCheck.ok, `Contextual #selection-bar check failed: ${JSON.stringify(selectionBarCheck)}`);
+
+    // Regression: clicking td.col-chk padding toggles checkbox without opening #torrent-inspector
+    const colChkPaddingCheck = await cdp.eval(`(() => {
+      const row = document.querySelector("#torrents-tbody tr.torrent-row");
+      const tdChk = row ? row.querySelector("td.col-chk") : null;
+      const bar = document.getElementById("selection-bar");
+      const insp = document.getElementById("torrent-inspector");
+      if (!row || !tdChk || !bar || !insp) return { ok: false, reason: "missing row/col-chk" };
+      tdChk.click();
+      const rowAfter = document.querySelector("#torrents-tbody tr.torrent-row");
+      const chkAfter = rowAfter ? rowAfter.querySelector("input[type='checkbox']") : null;
+      const checked = Boolean(chkAfter && chkAfter.checked);
+      const barVisible = !bar.classList.contains("hidden") && getComputedStyle(bar).display !== "none";
+      const inspHidden = insp.classList.contains("hidden") || getComputedStyle(insp).display === "none";
+      document.getElementById("btn-clear-selection")?.click();
+      return {
+        ok: checked && barVisible && inspHidden,
+        checked,
+        barVisible,
+        inspHidden,
+      };
+    })()`);
+    assert(colChkPaddingCheck.ok, `td.col-chk padding click check failed: ${JSON.stringify(colChkPaddingCheck)}`);
+
     const removedViaModal = await cdp.eval(`(() => {
       const rows = [...document.querySelectorAll("#panel-torrents tr, #panel-torrents [data-torrent-id]")];
       const targetRow = rows.find(r => r.textContent.includes("browser-test-distro.iso"));
@@ -1068,7 +1360,46 @@ async function main() {
     );
     log("Search, filters, sorting, and remove modal verified");
 
-    // 7. Per-Torrent Inspector (#torrent-inspector) + screenshots
+    // 7. Slide-over Per-Torrent Inspector (#torrent-inspector) + WS focus preservation + screenshots
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    // Regression: WS tick focus preservation on tr.torrent-row and Enter opens #torrent-inspector
+    const focusedTid = await cdp.eval(`(() => {
+      const rows = [...document.querySelectorAll("#torrents-tbody tr.torrent-row")];
+      const arch = rows.find(r => r.textContent.includes("archlinux-2026.12.01-x86_64.iso"));
+      if (!arch) return "";
+      arch.focus();
+      return document.activeElement === arch ? (arch.getAttribute("data-torrent-id") || "") : "";
+    })()`);
+    assert(focusedTid !== "", "Could not focus archlinux tr.torrent-row");
+    await sleep(750);
+    const focusPreservedOk = await cdp.eval(`(() => {
+      const ae = document.activeElement;
+      return Boolean(ae && ae.classList && ae.classList.contains("torrent-row") && ae.getAttribute("data-torrent-id") === ${JSON.stringify(focusedTid)});
+    })()`);
+    assert(focusPreservedOk, "Focused tr.torrent-row lost focus across live WS telemetry tick");
+    await cdp.eval(`document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const insp = document.getElementById("torrent-inspector");
+          return insp && getComputedStyle(insp).display !== "none" && !insp.hidden && insp.textContent.includes("a1b2c3d4");
+        })()`),
+      4000,
+      60,
+      "Enter on focused tr.torrent-row opens torrent-inspector"
+    );
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const insp = document.getElementById("torrent-inspector");
+          return !insp || insp.classList.contains("hidden") || getComputedStyle(insp).display === "none";
+        })()`),
+      3000,
+      50,
+      "torrent-inspector closed via Escape after Enter test"
+    );
+
     const rowClicked = await cdp.eval(`(() => {
       const rows = [...document.querySelectorAll("#panel-torrents tbody tr, #panel-torrents [data-torrent-id]")];
       const arch = rows.find(r => r.textContent.includes("archlinux-2026.12.01-x86_64.iso"));
@@ -1088,26 +1419,52 @@ async function main() {
       "torrent-inspector open with General details"
     );
 
+    const inspViewportCheck = await cdp.eval(`(() => {
+      const insp = document.getElementById("torrent-inspector");
+      const pauseBtn = document.getElementById("btn-insp-toggle-pause");
+      const removeBtn = document.getElementById("btn-insp-remove");
+      const tablist = insp ? insp.querySelector(".inspector-tabs[role='tablist']") : null;
+      const tabs = tablist ? [...tablist.querySelectorAll("[role='tab']")] : [];
+      const r = insp ? insp.getBoundingClientRect() : null;
+      const pSt = pauseBtn ? getComputedStyle(pauseBtn) : null;
+      const rmSt = removeBtn ? getComputedStyle(removeBtn) : null;
+      return {
+        inViewport: Boolean(r && r.width > 0 && r.height > 0 && r.top >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1),
+        rect: r ? r.toJSON() : null,
+        hasQuickActions: Boolean(
+          pauseBtn && !pauseBtn.classList.contains("hidden") && pSt.display !== "none" &&
+          removeBtn && !removeBtn.classList.contains("hidden") && rmSt.display !== "none"
+        ),
+        hasTabAria: Boolean(tablist && tabs.length === 6 && tabs[0].getAttribute("aria-selected") === "true"),
+      };
+    })()`);
+    assert(
+      inspViewportCheck.inViewport && inspViewportCheck.hasQuickActions && inspViewportCheck.hasTabAria,
+      `Slide-over #torrent-inspector immediate viewport/quick-actions/ARIA check failed: ${JSON.stringify(inspViewportCheck)}`
+    );
+
     await setTheme(cdp, "dark");
-    await cdp.eval(`document.getElementById("torrent-inspector")?.scrollIntoView({ block: "center", behavior: "instant" })`);
     await sleep(150);
     await capturePng(cdp, path.join(screenshotDir, "inspector-dark.png"));
     await setTheme(cdp, "light");
-    await cdp.eval(`document.getElementById("torrent-inspector")?.scrollIntoView({ block: "center", behavior: "instant" })`);
     await sleep(150);
     await capturePng(cdp, path.join(screenshotDir, "inspector-light.png"));
     await setTheme(cdp, "dark");
 
-    for (const tabLabel of ["Connection Split", "Speed", "Trackers", "Peers", "Content"]) {
-      const switched = await cdp.eval(`(() => {
+    for (const tabLabel of ["Connection Split", "Speed", "Trackers", "Peers", "Files"]) {
+      const tabResult = await cdp.eval(`(() => {
         const insp = document.getElementById("torrent-inspector");
-        const btns = [...insp.querySelectorAll("button")];
+        const btns = [...insp.querySelectorAll("[role='tab']")];
         const b = btns.find(el => new RegExp(${JSON.stringify(tabLabel)}, "i").test(el.textContent || ""));
-        if (!b) return false;
+        if (!b) return { ok: false };
         b.click();
-        return true;
+        return {
+          ok: true,
+          ariaSelected: b.getAttribute("aria-selected") === "true",
+          othersDeselected: btns.filter(x => x !== b).every(x => x.getAttribute("aria-selected") === "false"),
+        };
       })()`);
-      assert(switched, `Inspector tab '${tabLabel}' not found`);
+      assert(tabResult.ok && tabResult.ariaSelected && tabResult.othersDeselected, `Inspector tab '${tabLabel}' missing or ARIA state invalid: ${JSON.stringify(tabResult)}`);
       await sleep(120);
       if (tabLabel === "Connection Split") {
         const splitCheck = await cdp.eval(`(() => {
@@ -1127,19 +1484,19 @@ async function main() {
         );
       } else if (tabLabel === "Speed") {
         const hasSvg = await cdp.eval(`(() => {
-          const s = document.getElementById("torrent-inspector").querySelector("svg");
+          const s = document.getElementById("insp-speed-svg");
           if (!s) return false;
           const r = s.getBoundingClientRect();
           return r.width > 100 && r.height > 40;
         })()`);
-        assert(hasSvg, "Inspector Speed tab missing rendered SVG chart");
+        assert(hasSvg, "Inspector Speed tab missing rendered #insp-speed-svg chart");
       } else if (tabLabel === "Trackers") {
         const ok = await cdp.eval(`document.getElementById("torrent-inspector").textContent.includes("archlinux.org")`);
         assert(ok, "Inspector Trackers tab missing tracker URL");
       } else if (tabLabel === "Peers") {
         const ok = await cdp.eval(`document.getElementById("torrent-inspector").textContent.includes("198.51.100.24")`);
         assert(ok, "Inspector Peers tab missing peer IP");
-      } else if (tabLabel === "Content") {
+      } else if (tabLabel === "Files") {
         const changed = await cdp.eval(`(() => {
           const sel = document.getElementById("torrent-inspector").querySelector("select");
           if (!sel) return false;
@@ -1147,7 +1504,7 @@ async function main() {
           sel.dispatchEvent(new Event("change", { bubbles: true }));
           return true;
         })()`);
-        assert(changed, "Inspector Content tab missing priority <select>");
+        assert(changed, "Inspector Files tab missing priority <select>");
         await waitFor(async () => {
           const detRes = await fetch(`${baseUrl}/api/v1/torrents/arch-2026-x86_64/details`);
           const det = await detRes.json();
@@ -1155,7 +1512,20 @@ async function main() {
         }, 4000, 80, "file priority POST persistence");
       }
     }
-    log("Per-torrent inspector (all 6 tabs + file priority POST) verified");
+
+    // Verify Escape closes #torrent-inspector
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const insp = document.getElementById("torrent-inspector");
+          return !insp || insp.classList.contains("hidden") || getComputedStyle(insp).display === "none";
+        })()`),
+      3000,
+      50,
+      "torrent-inspector closed via Escape"
+    );
+    log("Per-torrent inspector (slide-over, quick actions, all 6 tabs, file priority POST, Escape close) verified");
 
     // 8. Connections view (#panel-wans) + collapsible Live Traffic Flow + screenshots
     await selectNavTab(cdp, "connections|wans");
@@ -1289,17 +1659,30 @@ async function main() {
       return r.enabled === true;
     }, 4000, 80, "wlan0 re-enabled via panel-wans");
 
-    // Expand Addressing/Traffic/Policy for enp0s20f0u2 and Save policy
+    // Expand Addressing/Traffic/Policy for enp0s20f0u2, verify Technical Network Details disclosure, and Save policy
     const policyExpanded = await cdp.eval(`(() => {
       const p = document.getElementById("panel-wans");
       const item = p.querySelector("[data-iface='enp0s20f0u2']");
-      if (!item) return false;
+      if (!item) return { ok: false, reason: "missing enp0s20f0u2" };
       const expandBtn = item.querySelector("button[aria-expanded]");
-      if (!expandBtn) return false;
+      if (!expandBtn) return { ok: false, reason: "missing expandBtn" };
       if (expandBtn.getAttribute("aria-expanded") !== "true") expandBtn.click();
-      return true;
+      const det = item.querySelector(".wan-drawer details.adv-disclosure");
+      if (!det) return { ok: false, reason: "missing Technical Network Details disclosure" };
+      const collapsedByDefault = !det.open;
+      const summary = det.querySelector("summary");
+      if (summary) summary.click();
+      else det.open = true;
+      return {
+        ok: collapsedByDefault && det.open === true,
+        collapsedByDefault,
+        openAfterClick: det.open,
+      };
     })()`);
-    assert(policyExpanded, "Could not locate expand trigger for enp0s20f0u2");
+    assert(
+      policyExpanded.ok,
+      `WAN drawer / Technical Network Details disclosure check failed for enp0s20f0u2: ${JSON.stringify(policyExpanded)}`
+    );
     await sleep(150);
     const hasBlockLatency = await cdp.eval(`(() => {
       const txt = document.getElementById("panel-wans").textContent || "";
@@ -1338,6 +1721,30 @@ async function main() {
       3000,
       60,
       "panel-settings visible"
+    );
+    if (opts.screenshotDir) {
+      await setTheme(cdp, "dark");
+      await cdp.eval(`window.scrollTo(0, 0)`);
+      await sleep(160);
+      await capturePng(cdp, path.join(screenshotDir, "settings-1440-dark.png"));
+    }
+    // Verify #mptcp-disclosure is collapsed by default, then open it before interacting with MPTCP controls
+    const mptcpDisclosureCheck = await cdp.eval(`(() => {
+      const det = document.getElementById("mptcp-disclosure");
+      if (!det) return { ok: false, reason: "missing #mptcp-disclosure" };
+      const collapsedByDefault = !det.open;
+      const summary = det.querySelector("summary");
+      if (summary) summary.click();
+      else det.open = true;
+      return {
+        ok: collapsedByDefault && det.open === true,
+        collapsedByDefault,
+        openAfterClick: det.open,
+      };
+    })()`);
+    assert(
+      mptcpDisclosureCheck.ok,
+      `#mptcp-disclosure default-collapsed/open check failed: ${JSON.stringify(mptcpDisclosureCheck)}`
     );
     // Verify unsaved #mptcp-enabled checkbox state is preserved across live WS ticks (>1200ms)
     const mptcpDirtyState = await cdp.eval(`(() => {
@@ -1422,6 +1829,12 @@ async function main() {
 
     const mptcpSaved = await cdp.eval(`(() => {
       const p = document.getElementById("panel-settings");
+      const det = document.getElementById("mptcp-disclosure");
+      if (det && !det.open) {
+        const sum = det.querySelector("summary");
+        if (sum) sum.click();
+        else det.open = true;
+      }
       const hostInp = p.querySelector("#mptcp-vps-host") || [...p.querySelectorAll("input")].find(i => /vps[-_ ]?host/i.test(i.name + " " + i.id + " " + (i.closest(".field, label")?.textContent || "")));
       if (!hostInp) return false;
       hostInp.value = "198.51.100.55";
@@ -1438,7 +1851,8 @@ async function main() {
       return r.vps_host === "198.51.100.55";
     }, 4000, 80, "POST /api/v1/mptcp persistence");
 
-    // Also verify #settings-modal opens and closes via Escape
+    // Regression: Nested modal Escape focus stack (#btn-open-settings-modal -> #settings-modal -> #btn-browse-mod-save-dir -> #dir-picker-modal) + '/' shortcut guard
+    await cdp.eval(`document.getElementById("btn-open-settings-modal")?.focus()`);
     await clickBySelector(cdp, "#btn-open-settings-modal");
     await waitFor(
       async () =>
@@ -1450,6 +1864,43 @@ async function main() {
       50,
       "settings-modal open"
     );
+    const slashBlockedInSettings = await cdp.eval(`(() => {
+      const closeBtn = document.getElementById("btn-close-settings-modal");
+      if (closeBtn) closeBtn.focus();
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+      return document.activeElement?.id !== "filter-query";
+    })()`);
+    assert(slashBlockedInSettings, "'/' shortcut stole focus to #filter-query while #settings-modal was open");
+
+    await cdp.eval(`document.getElementById("btn-browse-mod-save-dir")?.focus()`);
+    await clickBySelector(cdp, "#btn-browse-mod-save-dir");
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("dir-picker-modal");
+          return m && getComputedStyle(m).display !== "none" && !m.classList.contains("hidden");
+        })()`),
+      4000,
+      80,
+      "nested dir-picker-modal open from settings-modal"
+    );
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const m = document.getElementById("dir-picker-modal");
+          return !m || getComputedStyle(m).display === "none" || m.classList.contains("hidden");
+        })()`),
+      3000,
+      50,
+      "nested dir-picker-modal closed via Escape"
+    );
+    const focusAfterDirEsc = await cdp.eval(`document.activeElement?.id || ""`);
+    assert(
+      focusAfterDirEsc === "btn-browse-mod-save-dir",
+      `Expected focus restored to #btn-browse-mod-save-dir after dir-picker Escape, got '${focusAfterDirEsc}'`
+    );
+
     await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     await waitFor(
       async () =>
@@ -1460,6 +1911,11 @@ async function main() {
       3000,
       50,
       "settings-modal closed via Escape"
+    );
+    const focusAfterSettingsEsc = await cdp.eval(`document.activeElement?.id || ""`);
+    assert(
+      focusAfterSettingsEsc === "btn-open-settings-modal",
+      `Expected focus restored to #btn-open-settings-modal after settings-modal Escape, got '${focusAfterSettingsEsc}'`
     );
     log("Settings & MPTCP verified");
 
@@ -1524,11 +1980,19 @@ async function main() {
     );
     log("Diagnostics view verified");
 
-    // 12. Layout Geometry & Zero-Clipping checks at 1440x900 and 1024x768 in Dark & Light
-    for (const [w, h] of [[1440, 900], [1024, 768]]) {
+    // 12. Responsive Layout Geometry & Zero-Clipping checks across 6 viewports in Dark & Light
+    const responsiveViewports = [
+      [1440, 900],
+      [1280, 800],
+      [1024, 768],
+      [960, 720],
+      [768, 1024],
+      [390, 844],
+    ];
+    for (const [w, h] of responsiveViewports) {
       for (const theme of ["dark", "light"]) {
-        const rep = await checkLayoutGeometry(cdp, w, h, theme);
-        log(`Layout check OK at ${w}x${h} (${theme}): svgs=${rep.largeSvgCount}, wans=${rep.wanControlCount}`);
+        const rep = await checkLayoutGeometry(cdp, w, h, theme, opts.screenshotDir ? screenshotDir : "");
+        log(`Layout check OK at ${w}x${h} (${theme}): svgs=${rep.largeSvgCount}, wans=${rep.wanControlCount}, hdrH=${rep.headerMainHeight}`);
       }
     }
     await setViewport(cdp, 1440, 900);
@@ -1936,6 +2400,12 @@ async function main() {
           "inspector-light.png",
           "wans-dark.png",
           "wans-light.png",
+          "settings-1440-dark.png",
+          "add-modal-1440-dark.png",
+          "downloads-960-dark.png",
+          "connections-960-dark.png",
+          "downloads-390-dark.png",
+          "connections-390-dark.png",
         ],
         console_errors: 0,
         page_errors: 0,
