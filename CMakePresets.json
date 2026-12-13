@@ -109,7 +109,29 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "JUMPUP_ENABLE_ENGINE": "OFF",
-        "JUMPUP_BUILD_TESTS": "ON"
+        "JUMPUP_BUILD_TESTS": "ON",
+        "VCPKG_MANIFEST_MODE": "OFF"
+      }
+    },
+    {
+      "name": "windows-msvc-engine",
+      "displayName": "Windows MSVC (Engine=ON, vcpkg)",
+      "description": "Configure JumpUp on Windows with MSVC, Ninja, vcpkg engine feature (libtorrent + OpenSSL), and unit tests.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "JUMPUP_ENABLE_ENGINE": "ON",
+        "JUMPUP_BUILD_TESTS": "ON",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_MODE": "ON",
+        "VCPKG_MANIFEST_FEATURES": "engine"
       }
     },
     {
@@ -127,6 +149,25 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_CXX_COMPILER": "clang++",
         "JUMPUP_ENABLE_ENGINE": "OFF",
+        "JUMPUP_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "macos-clang-engine",
+      "displayName": "macOS Clang (Engine=ON, Homebrew)",
+      "description": "Configure JumpUp on macOS with AppleClang, Ninja, Homebrew libtorrent-rasterbar/OpenSSL/Boost, and unit tests.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_PREFIX_PATH": "$env{HOMEBREW_PREFIX};/opt/homebrew;/usr/local",
+        "JUMPUP_ENABLE_ENGINE": "ON",
         "JUMPUP_BUILD_TESTS": "ON"
       }
     }
@@ -157,8 +198,16 @@
       "configurePreset": "windows-msvc"
     },
     {
+      "name": "windows-msvc-engine",
+      "configurePreset": "windows-msvc-engine"
+    },
+    {
       "name": "macos-clang",
       "configurePreset": "macos-clang"
+    },
+    {
+      "name": "macos-clang-engine",
+      "configurePreset": "macos-clang-engine"
     }
   ],
   "testPresets": [
@@ -205,8 +254,22 @@
       }
     },
     {
+      "name": "windows-msvc-engine",
+      "configurePreset": "windows-msvc-engine",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "macos-clang",
       "configurePreset": "macos-clang",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-clang-engine",
+      "configurePreset": "macos-clang-engine",
       "output": {
         "outputOnFailure": true
       }

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "jumpup",
+  "version-string": "0.1.0",
+  "description": "Multi-WAN BitTorrent client",
+  "dependencies": [
+    "tomlplusplus",
+    "gtest"
+  ],
+  "features": {
+    "engine": {
+      "description": "Build with libtorrent-rasterbar torrent engine",
+      "dependencies": [
+        "libtorrent",
+        "openssl"
+      ]
+    }
+  }
+}

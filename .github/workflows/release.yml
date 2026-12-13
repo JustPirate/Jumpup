@@ -375,12 +375,180 @@ jobs:
           path: dist-appimage/*.AppImage
           if-no-files-found: error
 
+  build-windows:
+    runs-on: windows-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-archives,readwrite"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $tag = $env:INPUT_TAG
+          } else {
+            $tag = $env:REF_NAME
+          }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid release tag '$tag' (expected vX.Y.Z or vX.Y.Z-pre)"
+            exit 1
+          }
+          $version = $tag.Substring(1)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: windows-vcpkg-engine-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            windows-vcpkg-engine-
+
+      - name: Configure and build with MSVC + vcpkg (Engine=ON)
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
+          cmake -B build-win -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DVCPKG_MANIFEST_MODE=ON `
+            -DVCPKG_MANIFEST_FEATURES=engine `
+            -DCPACK_PACKAGE_VERSION="$env:VERSION" `
+            -DJUMPUP_ENABLE_ENGINE=ON `
+            -DJUMPUP_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vcpkgBin = Join-Path $PWD "build-win\vcpkg_installed\x64-windows\bin"
+          if (Test-Path $vcpkgBin) {
+            $vcpkgBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Run unit tests (Windows Engine=ON)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ctest --test-dir build-win --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows NSIS (.exe) and Portable ZIP (.zip)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            }
+          }
+          New-Item -ItemType Directory -Force -Path "dist-win" | Out-Null
+          cpack --config build-win/CPackConfig.cmake -G "NSIS;ZIP" -B "$PWD/dist-win"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -Path dist-win
+          if (-not (Get-ChildItem -Path dist-win -Filter "*.exe")) {
+            Write-Error "Expected Windows NSIS .exe installer not generated."
+            exit 1
+          }
+          if (-not (Get-ChildItem -Path dist-win -Filter "*.zip")) {
+            Write-Error "Expected Windows portable .zip package not generated."
+            exit 1
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-windows-pkg
+          path: |
+            dist-win/*.exe
+            dist-win/*.zip
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-pre)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install macOS engine dependencies via Homebrew
+        run: |
+          set -euo pipefail
+          brew install cmake ninja pkg-config boost openssl@3 libtorrent-rasterbar tomlplusplus googletest
+
+      - name: Configure, build, and test with AppleClang + Homebrew (Engine=ON)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cmake -B build-mac -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix);$(brew --prefix openssl@3)" \
+            -DCPACK_PACKAGE_VERSION="${VERSION}" \
+            -DJUMPUP_ENABLE_ENGINE=ON \
+            -DJUMPUP_BUILD_TESTS=ON
+          cmake --build build-mac
+          ctest --test-dir build-mac --output-on-failure
+
+      - name: Package macOS DMG (.dmg) and Tarball (.tar.gz)
+        run: |
+          set -euo pipefail
+          mkdir -p dist-mac
+          cpack --config build-mac/CPackConfig.cmake -G "DragNDrop;TGZ" -B "$PWD/dist-mac"
+          ls -lh dist-mac/
+          find dist-mac -maxdepth 1 -name '*.dmg' -print -quit | grep -q . || { echo "Error: .dmg package not generated." >&2; exit 1; }
+          find dist-mac -maxdepth 1 -name '*.tar.gz' -print -quit | grep -q . || { echo "Error: .tar.gz package not generated." >&2; exit 1; }
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpup-macos-pkg
+          path: |
+            dist-mac/*.dmg
+            dist-mac/*.tar.gz
+          if-no-files-found: error
+
   publish-release:
     needs:
       - build-arch
       - build-deb
       - build-rpm
       - build-portable-appimage
+      - build-windows
+      - build-macos
     runs-on: ubuntu-latest
     permissions:
       contents: write

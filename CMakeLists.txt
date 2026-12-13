@@ -5,6 +5,10 @@ endif()
 
 project(jumpup VERSION 0.1.0 LANGUAGES CXX)
 
+if(APPLE AND NOT CMAKE_OBJCXX_COMPILER_LOADED)
+    enable_language(OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -103,9 +107,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/engine.cmake" OPTIONAL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/daemon.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/phase2_tools.cmake" OPTIONAL)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/packaging.cmake")
-endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/packaging.cmake")
 
 if(JUMPUP_BUILD_TESTS)
     enable_testing()
