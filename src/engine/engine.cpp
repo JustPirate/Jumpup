@@ -1356,18 +1356,6 @@ common::Result<void> TorrentEngine::start() {
     sp.set_int(lt::settings_pack::alert_mask,
                static_cast<int>(static_cast<unsigned int>(mask)));
 
-    lt::session_params params(std::move(sp));
-    if (options_.disable_disk_io) {
-        params.disk_io_constructor = lt::disabled_disk_io_constructor;
-    }
-
-    ses_ = std::make_unique<lt::session>(std::move(params), *io_ctx_);
-
-    if (deps_.verifier != nullptr) {
-        alert_bridge_ =
-            std::make_unique<verifier::LtVerifierAlertBridge>(*deps_.verifier);
-    }
-
     SteeredClaimFn claim_fn;
 #if defined(__linux__)
     if (deps_.steer_bridge != nullptr) {
@@ -1388,7 +1376,29 @@ common::Result<void> TorrentEngine::start() {
             cache_peer_wan(remote_ep, wan_ifname);
         },
         std::move(claim_fn));
+
+    lt::session_params params(std::move(sp));
+    if (options_.disable_disk_io) {
+        params.disk_io_constructor = lt::disabled_disk_io_constructor;
+    }
+#if defined(__APPLE__)
+    // Homebrew's libtorrent-rasterbar bottle and Boost bottle can have an
+    // external io_context ABI mismatch on macOS kqueue_reactor; keep the
+    // session's io_context internal to libtorrent on macOS.
+    params.extensions.push_back(session_plugin_);
+    ses_ = std::make_unique<lt::session>(std::move(params));
+#else
+    ses_ = std::make_unique<lt::session>(std::move(params), *io_ctx_);
+#endif
+
+    if (deps_.verifier != nullptr) {
+        alert_bridge_ =
+            std::make_unique<verifier::LtVerifierAlertBridge>(*deps_.verifier);
+    }
+
+#if !defined(__APPLE__)
     ses_->add_extension(session_plugin_);
+#endif
 
     auto disconnect_peer_fn = [this](std::string_view remote_ip,
                                      std::string_view) {
@@ -1397,7 +1407,13 @@ common::Result<void> TorrentEngine::start() {
             return;
         }
         std::string ip_copy(remote_ip);
-        if (ip_copy.empty() || !io_ctx_ || !session_plugin_) {
+        if (ip_copy.empty() || !session_plugin_) {
+            return;
+        }
+#if defined(__APPLE__)
+        session_plugin_->enqueue_disconnect_peers_by_ip(std::move(ip_copy));
+#else
+        if (!io_ctx_) {
             return;
         }
         if (std::this_thread::get_id() == io_thread_.get_id()) {
@@ -1421,6 +1437,7 @@ common::Result<void> TorrentEngine::start() {
         if (options_.io_sync_timeout.count() > 0) {
             (void)fut.wait_for(options_.io_sync_timeout);
         }
+#endif
     };
 
     quarantine_enforcer_ = std::make_unique<verifier::LtQuarantineEnforcer>(
@@ -1536,6 +1553,18 @@ void TorrentEngine::stop() {
 
     quarantine_enforcer_.reset();
 
+#if defined(__APPLE__)
+    if (ses_) {
+        lt::session_proxy proxy = ses_->abort();
+        (void)proxy;
+        ses_.reset();
+    }
+    work_guard_.reset();
+    if (io_thread_.joinable()) {
+        io_thread_.join();
+    }
+    io_ctx_.reset();
+#else
     lt::session_proxy proxy;
     if (ses_) {
         proxy = ses_->abort();
@@ -1547,6 +1576,7 @@ void TorrentEngine::stop() {
     }
     proxy = lt::session_proxy{};
     io_ctx_.reset();
+#endif
 
     session_plugin_.reset();
     alert_bridge_.reset();
@@ -2244,7 +2274,7 @@ void TorrentEngine::disconnect_peers_on_wan(
     std::string_view ifname,
     const std::vector<std::string>& local_ips) {
     std::shared_lock<std::shared_mutex> api_lock(api_mutex_);
-    if (!is_running() || !io_ctx_ || !session_plugin_) {
+    if (!is_running() || !session_plugin_) {
         return;
     }
 
@@ -2283,6 +2313,13 @@ void TorrentEngine::disconnect_peers_on_wan(
         return false;
     };
 
+#if defined(__APPLE__)
+    session_plugin_->enqueue_disconnect_peers_on_wan(
+        ifname_str, std::move(norm_ips), std::move(is_remote_on_wan));
+#else
+    if (!io_ctx_) {
+        return;
+    }
     if (std::this_thread::get_id() == io_thread_.get_id()) {
         session_plugin_->disconnect_peers_on_wan(
             ifname_str, norm_ips, is_remote_on_wan);
@@ -2307,6 +2344,7 @@ void TorrentEngine::disconnect_peers_on_wan(
             (void)fut.wait_for(options_.io_sync_timeout);
         }
     }
+#endif
 
     if (deps_.peer_sched != nullptr && !ifname_str.empty()) {
         deps_.peer_sched->clear_wan_peers(ifname_str);
@@ -3120,6 +3158,10 @@ bool TorrentEngine::is_listening() const {
         return false;
     }
     return ses_->is_listening();
+}
+
+uint64_t TorrentEngine::peer_disconnect_count() const noexcept {
+    return session_plugin_ ? session_plugin_->peer_disconnect_count() : 0u;
 }
 
 bool TorrentEngine::all_wans_down_paused() const noexcept {
@@ -5230,11 +5272,17 @@ void TorrentEngine::pump_loop() {
 
         if ((now - last_stats_flush) >= options_.stats_poll_interval) {
             last_stats_flush = now;
-            if (io_ctx_ && session_plugin_) {
-                auto plugin = session_plugin_;
-                lt::post(*io_ctx_, [plugin = std::move(plugin)]() {
-                    plugin->flush_all_bw_deltas();
-                });
+            if (session_plugin_) {
+#if defined(__APPLE__)
+                session_plugin_->request_flush_bw_deltas();
+#else
+                if (io_ctx_) {
+                    auto plugin = session_plugin_;
+                    lt::post(*io_ctx_, [plugin = std::move(plugin)]() {
+                        plugin->flush_all_bw_deltas();
+                    });
+                }
+#endif
             }
         }
 

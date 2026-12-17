@@ -272,6 +272,7 @@ public:
     [[nodiscard]] bool natpmp_enabled() const;
     [[nodiscard]] uint16_t listen_port() const;
     [[nodiscard]] bool is_listening() const;
+    [[nodiscard]] uint64_t peer_disconnect_count() const noexcept;
     [[nodiscard]] bool all_wans_down_paused() const noexcept;
     [[nodiscard]] verifier::LtQuarantineEnforcer* quarantine_enforcer() const noexcept;
     [[nodiscard]] const TrackerEndpointSet& tracker_endpoints() const noexcept;

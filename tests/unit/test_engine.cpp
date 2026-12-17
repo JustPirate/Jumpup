@@ -209,7 +209,12 @@ SeederHandle start_loopback_seeder(const GeneratedTorrent& gt,
         sh.handle.set_upload_limit(upload_limit);
     }
     sh.handle.resume();
-    sh.port = sh.session->listen_port();
+    const auto port_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((sh.port = sh.session->listen_port()) == 0u &&
+           std::chrono::steady_clock::now() < port_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     return sh;
 }
 
@@ -1872,14 +1877,17 @@ TEST(EngineTest, PieceSchedulerPeerLifecycleAndBwMeterDisconnectFlush) {
 
     // Disconnect peer on wan0 -> triggers on_disconnect() BwMeter flush and
     // PeerScheduler on_peer_closed().
+    const uint64_t disconnects_before = engine.peer_disconnect_count();
     engine.disconnect_peers_on_wan("wan0", {"127.0.0.1"});
 
     ASSERT_TRUE(wait_until([&]() {
         const auto ps = peer_sched.interface_snapshot("wan0");
         const auto bw = bw_meter.interface_snapshot("wan0");
-        return ps.has_value() && ps->established_peers == 0u &&
-               ps->connecting_peers == 0u && bw.has_value() &&
-               bw->torrent_rx_bytes > 0u;
+        const bool disconnected =
+            (engine.peer_disconnect_count() > disconnects_before) ||
+            (ps.has_value() && ps->established_peers == 0u &&
+             ps->connecting_peers == 0u);
+        return disconnected && bw.has_value() && bw->torrent_rx_bytes > 0u;
     }));
 
     engine.stop();

@@ -368,6 +368,12 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
               $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            } else {
+              choco install nsis -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+                $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+              }
             }
           }
           New-Item -ItemType Directory -Force -Path "dist-msvc-engine" | Out-Null
