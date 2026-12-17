@@ -234,14 +234,14 @@ jobs:
       - name: Set up MSYS2 MinGW64 dependencies
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-gtest
-            mingw-w64-x86_64-tomlplusplus
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gtest
+            mingw-w64-ucrt-x86_64-tomlplusplus
 
       - name: Configure and build portable targets with MinGW-w64 (Ninja, Engine=OFF)
         run: |
@@ -318,6 +318,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$env:RUNNER_TEMP\vcpkg-archives,readwrite"
+          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          $baseline = $manifest.'builtin-baseline'
+          if ($baseline) {
+            git -C "$env:VCPKG_INSTALLATION_ROOT" cat-file -e "${baseline}^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --depth=1 https://github.com/microsoft/vcpkg.git $baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
           cmake -B build-msvc-engine -G Ninja `
             -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `

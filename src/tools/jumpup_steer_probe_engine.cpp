@@ -274,6 +274,36 @@ void drain_alerts(lt::session& ses, ProbeTelemetry& telemetry, AlertSummary& sum
     }
 }
 
+lt::add_torrent_params load_torrent_buffer_compat(
+    lt::span<char const> buf,
+    lt::error_code& ec) {
+    ec.clear();
+    try {
+        return lt::load_torrent_buffer(buf, lt::load_torrent_limits{});
+    } catch (const lt::system_error& ex) {
+        ec = ex.code();
+        if (!ec) {
+            ec = lt::error_code(EINVAL, lt::generic_category());
+        }
+        return {};
+    }
+}
+
+lt::add_torrent_params load_torrent_file_compat(
+    const std::string& path,
+    lt::error_code& ec) {
+    ec.clear();
+    try {
+        return lt::load_torrent_file(path, lt::load_torrent_limits{});
+    } catch (const lt::system_error& ex) {
+        ec = ex.code();
+        if (!ec) {
+            ec = lt::error_code(EINVAL, lt::generic_category());
+        }
+        return {};
+    }
+}
+
 lt::add_torrent_params make_synthetic_torrent(const std::vector<std::string>& tracker_urls,
                                               lt::error_code& ec) {
     constexpr int kPieceSize = 16384;
@@ -285,8 +315,7 @@ lt::add_torrent_params make_synthetic_torrent(const std::vector<std::string>& tr
         ct.add_tracker(url, 0);
     }
     const std::vector<char> buf = ct.generate_buf();
-    lt::add_torrent_params atp =
-        lt::load_torrent_buffer(buf, ec, lt::load_torrent_limits{});
+    lt::add_torrent_params atp = load_torrent_buffer_compat(buf, ec);
     if (!ec) {
         atp.save_path = ".";
         atp.flags &= ~(lt::torrent_flags::paused | lt::torrent_flags::auto_managed);
@@ -501,7 +530,7 @@ ProbeTelemetry run_utp_client(const ProbeOptions& opts) {
     lt::error_code ec;
     lt::add_torrent_params atp;
     if (!opts.torrent_path.empty()) {
-        atp = lt::load_torrent_file(opts.torrent_path, ec, lt::load_torrent_limits{});
+        atp = load_torrent_file_compat(opts.torrent_path, ec);
         if (ec) {
             telemetry.error = "load_torrent_file failed: " + ec.message();
             return telemetry;
@@ -618,8 +647,7 @@ ProbeTelemetry run_seeder(const ProbeOptions& opts) {
     }
 
     lt::error_code ec;
-    lt::add_torrent_params atp =
-        lt::load_torrent_file(torrent_to_load, ec, lt::load_torrent_limits{});
+    lt::add_torrent_params atp = load_torrent_file_compat(torrent_to_load, ec);
     if (ec) {
         telemetry.error = "load_torrent_file failed: " + ec.message();
         return telemetry;
@@ -677,8 +705,7 @@ ProbeTelemetry run_leecher(const ProbeOptions& opts) {
     AlertSummary summary{};
 
     lt::error_code ec;
-    lt::add_torrent_params atp =
-        lt::load_torrent_file(opts.torrent_path, ec, lt::load_torrent_limits{});
+    lt::add_torrent_params atp = load_torrent_file_compat(opts.torrent_path, ec);
     if (ec) {
         telemetry.error = "load_torrent_file failed: " + ec.message();
         return telemetry;

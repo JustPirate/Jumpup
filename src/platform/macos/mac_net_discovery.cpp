@@ -436,12 +436,11 @@ public:
                 EIO, "SCDynamicStoreCreate failed");
         }
 
-        const CFStringRef pattern_strs[2] = {
+        const void* pattern_strs[2] = {
             CFSTR("State:/Network/Interface/.*"),
             CFSTR("State:/Network/Global/(IPv4|IPv6)")};
         CfGuard<CFArrayRef> patterns(::CFArrayCreate(
-            nullptr, reinterpret_cast<const void**>(pattern_strs), 2,
-            &kCFTypeArrayCallBacks));
+            nullptr, pattern_strs, 2, &kCFTypeArrayCallBacks));
         if (patterns.get() == nullptr ||
             !::SCDynamicStoreSetNotificationKeys(store, nullptr,
                                                  patterns.get())) {

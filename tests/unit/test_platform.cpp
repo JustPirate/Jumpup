@@ -35,13 +35,50 @@
 #include <vector>
 
 #ifdef __linux__
+#include <charconv>
 #include <filesystem>
+#include <fstream>
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
 #include <sys/wait.h>
 #endif
 
 namespace {
+
+#ifdef __linux__
+bool linux_can_set_so_mark() noexcept {
+    std::ifstream status("/proc/self/status");
+    if (status.is_open()) {
+        std::string line;
+        while (std::getline(status, line)) {
+            if (line.rfind("CapEff:", 0) == 0) {
+                std::string_view sv(line);
+                sv.remove_prefix(7);
+                while (!sv.empty() &&
+                       (sv.front() == ' ' || sv.front() == '\t')) {
+                    sv.remove_prefix(1);
+                }
+                while (!sv.empty() &&
+                       (sv.back() == ' ' || sv.back() == '\t' ||
+                        sv.back() == '\r')) {
+                    sv.remove_suffix(1);
+                }
+                uint64_t cap_eff = 0;
+                const auto [ptr, ec] = std::from_chars(
+                    sv.data(), sv.data() + sv.size(), cap_eff, 16);
+                if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
+                    // Since Linux 5.17, SO_MARK accepts CAP_NET_ADMIN (12) or CAP_NET_RAW (13).
+                    constexpr uint64_t kCapNetAdminBit = (uint64_t{1} << 12);
+                    constexpr uint64_t kCapNetRawBit = (uint64_t{1} << 13);
+                    return (cap_eff & (kCapNetAdminBit | kCapNetRawBit)) != 0;
+                }
+                break;
+            }
+        }
+    }
+    return ::geteuid() == 0;
+}
+#endif
 
 using namespace jumpup::common;
 using namespace jumpup::platform;
@@ -636,8 +673,17 @@ TEST(PlatformSocketBinderTest, ValidatesArgumentsAndBindsLoopbackSafely) {
         const auto mark_res = binder.bind_socket_to_interface(
             static_cast<NativeSocket>(sock_mark.fd), AddressFamily::IPv4, "",
             0x1001u, "");
+#ifdef __linux__
+        if (linux_can_set_so_mark()) {
+            EXPECT_TRUE(mark_res.has_value()) << mark_res.error().message;
+        } else {
+            ASSERT_FALSE(mark_res.has_value());
+            EXPECT_EQ(mark_res.error().err_no, EPERM);
+        }
+#else
         ASSERT_FALSE(mark_res.has_value());
         EXPECT_EQ(mark_res.error().err_no, EPERM);
+#endif
     }
 }
 
@@ -1071,8 +1117,8 @@ TEST(PlatformProbeTransportTest,
     ASSERT_TRUE(probe_res.has_value()) << probe_res.error().message;
     auto& transport = *probe_res.value();
 
-    // Confirm LinuxSocketBinder remains strict when unprivileged and fwmark != 0.
-    if (!binder.capabilities().has_elevation) {
+    // Confirm LinuxSocketBinder remains strict when lacking SO_MARK capability.
+    if (!binder.capabilities().has_elevation && !linux_can_set_so_mark()) {
         FdCloser raw_sock(create_cloexec_socket(AF_INET, SOCK_STREAM, 0));
         ASSERT_GE(raw_sock.fd, 0);
         const auto bind_res = binder.bind_socket_to_interface(

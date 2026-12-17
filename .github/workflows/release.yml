@@ -80,7 +80,7 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "pkgver=$PKGVER" >> "$GITHUB_OUTPUT"
-          git archive --format=tar.gz --prefix="Jumpup-${PKGVER}/" -o "/tmp/Jumpup-${PKGVER}.tar.gz" HEAD
+          git -c "safe.directory=$PWD" archive --format=tar.gz --prefix="Jumpup-${PKGVER}/" -o "/tmp/Jumpup-${PKGVER}.tar.gz" HEAD
 
       - name: Build and verify Arch package via makepkg
         env:
@@ -250,7 +250,7 @@ jobs:
           fi
 
           rpmdev-setuptree
-          git archive --format=tar.gz --prefix="Jumpup-${RPM_VERSION}/" -o "$HOME/rpmbuild/SOURCES/jumpup-${RPM_VERSION}.tar.gz" HEAD
+          git -c "safe.directory=$PWD" archive --format=tar.gz --prefix="Jumpup-${RPM_VERSION}/" -o "$HOME/rpmbuild/SOURCES/jumpup-${RPM_VERSION}.tar.gz" HEAD
           sed -E \
             -e "s|^Version:[[:space:]]*.*|Version:        ${RPM_VERSION}|" \
             -e "s|^Release:[[:space:]]*.*|Release:        ${RPM_RELEASE}%{?dist}|" \
@@ -421,6 +421,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$env:RUNNER_TEMP\vcpkg-archives,readwrite"
+          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          $baseline = $manifest.'builtin-baseline'
+          if ($baseline) {
+            git -C "$env:VCPKG_INSTALLATION_ROOT" cat-file -e "${baseline}^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --depth=1 https://github.com/microsoft/vcpkg.git $baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
           cmake -B build-win -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `

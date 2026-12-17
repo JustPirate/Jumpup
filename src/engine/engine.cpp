@@ -1584,6 +1584,25 @@ void TorrentEngine::stop() {
     lifecycle_state_.store(LifecycleState::Stopped, std::memory_order_release);
 }
 
+namespace {
+
+lt::add_torrent_params load_torrent_buffer_compat(
+    lt::span<char const> buf,
+    lt::error_code& ec) {
+    ec.clear();
+    try {
+        return lt::load_torrent_buffer(buf, lt::load_torrent_limits{});
+    } catch (const lt::system_error& ex) {
+        ec = ex.code();
+        if (!ec) {
+            ec = lt::error_code(EINVAL, lt::generic_category());
+        }
+        return {};
+    }
+}
+
+}  // namespace
+
 common::Result<TorrentAddResult> TorrentEngine::add_torrent_base64(
     std::string_view base64_torrent,
     std::string_view save_dir) {
@@ -1610,10 +1629,8 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
     }
 
     lt::error_code ec;
-    lt::add_torrent_params atp = lt::load_torrent_buffer(
-        lt::span<char const>(torrent_bytes.data(), torrent_bytes.size()),
-        ec,
-        lt::load_torrent_limits{});
+    lt::add_torrent_params atp = load_torrent_buffer_compat(
+        lt::span<char const>(torrent_bytes.data(), torrent_bytes.size()), ec);
     if (ec || !atp.ti || !atp.ti->is_valid()) {
         return common::Result<TorrentAddResult>::err(
             EINVAL,
@@ -4169,11 +4186,10 @@ void TorrentEngine::restore_persisted_torrents() {
                 return false;
             }
             lt::error_code tec;
-            out_atp = lt::load_torrent_buffer(
+            out_atp = load_torrent_buffer_compat(
                 lt::span<char const>(
                     tbytes.value().data(), tbytes.value().size()),
-                tec,
-                lt::load_torrent_limits{});
+                tec);
             if (tec || !out_atp.ti || !out_atp.ti->is_valid()) {
                 if (deps_.logger != nullptr) {
                     deps_.logger->warn(
