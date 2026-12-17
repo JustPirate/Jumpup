@@ -415,12 +415,19 @@ jobs:
             echo "=== macOS lldb crash backtrace ===" >&2
             lldb --batch \
               -o "run --gtest_filter=EngineTest.LifecycleStartStopIsIdempotentAndReportsVersion" \
-              -o "thread backtrace all" \
+              -k "thread backtrace all" \
+              -k "register read" \
+              -k "quit" \
               ./build-macos-engine/tests/unit/jumpup_engine_tests >&2 || true
             lldb --batch \
               -o "run --gtest_filter=DaemonRunnerTest.StartupFailureOnOccupiedPortRollsBackCleanly" \
-              -o "thread backtrace all" \
+              -k "thread backtrace all" \
+              -k "register read" \
+              -k "quit" \
               ./build-macos-engine/tests/unit/jumpup_daemon_tests >&2 || true
+            echo "=== macOS binary linkage/symbol diagnostics ===" >&2
+            otool -L ./build-macos-engine/tests/unit/jumpup_engine_tests >&2 || true
+            nm -m ./build-macos-engine/tests/unit/jumpup_engine_tests | grep -E "kqueue_reactor|object_pool|execution_context" | head -n 40 >&2 || true
             exit 1
           fi
           BIN_PATH="$(find build-macos-engine -name jumpup -type f -perm +111 -print -quit)"

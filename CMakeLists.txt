@@ -14,6 +14,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include(GNUInstallDirs)
 
+if(APPLE)
+    # Prevent Boost.Asio header/inline instantiations (e.g., kqueue_reactor) in
+    # JumpUp static libraries/executables from exporting weak symbols that can
+    # coalesce across Mach-O image boundaries with libtorrent-rasterbar.dylib.
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN YES)
+    add_compile_definitions(BOOST_ASIO_DISABLE_VISIBILITY)
+endif()
+
 option(JUMPUP_ENABLE_ENGINE "Enable libtorrent-rasterbar engine components" ON)
 option(JUMPUP_BUILD_TESTS "Build JumpUp unit tests" ON)
 option(JUMPUP_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
