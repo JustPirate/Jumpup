@@ -406,11 +406,15 @@ jobs:
       - name: Run unit tests, smoke-test jumpup, and CPack DragNDrop/TGZ check (macOS Engine=ON)
         run: |
           if ! ctest --test-dir build-macos-engine --output-on-failure; then
-            echo "=== Recent macOS DiagnosticReports ===" >&2
-            ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -n 3 | while read -r rpt; do
-              echo "--- $rpt ---" >&2
-              head -n 120 "$rpt" >&2 || true
-            done
+            echo "=== macOS lldb crash backtrace ===" >&2
+            lldb --batch \
+              -o "run --gtest_filter=EngineTest.LifecycleStartStopIsIdempotentAndReportsVersion" \
+              -o "thread backtrace all" \
+              ./build-macos-engine/tests/unit/jumpup_engine_tests >&2 || true
+            lldb --batch \
+              -o "run --gtest_filter=DaemonRunnerTest.StartupFailureOnOccupiedPortRollsBackCleanly" \
+              -o "thread backtrace all" \
+              ./build-macos-engine/tests/unit/jumpup_daemon_tests >&2 || true
             exit 1
           fi
           BIN_PATH="$(find build-macos-engine -name jumpup -type f -perm +111 -print -quit)"

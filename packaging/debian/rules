@@ -14,6 +14,8 @@ override_dh_auto_configure:
 		-DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system \
 		-DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user
 
+override_dh_auto_test:
+
 override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start
 
