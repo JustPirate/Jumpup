@@ -1,9 +1,8 @@
 #include "jumpup/piece_sched/piece_sched_lt.hpp"
+#include "jumpup/common/lt_compat.hpp"
 
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_status.hpp>
-
-#include <variant>
 
 namespace jumpup::piece_sched {
 
@@ -28,8 +27,7 @@ std::string resolve_wan_from_peer_alert(const lt::peer_alert* pa,
     if (pa == nullptr || !resolver) {
         return {};
     }
-    if (const auto* tcp_ep =
-            std::get_if<lt::aux::noexcept_movable<lt::tcp::endpoint>>(&pa->ep)) {
+    if (const auto tcp_ep = lt_compat::peer_alert_tcp_endpoint(pa)) {
         return resolver(*tcp_ep, lt::tcp::endpoint{});
     }
     return {};
@@ -107,8 +105,8 @@ std::vector<PeerSnapshot> convert_lt_peers(
     out.reserve(peers.size());
     for (const auto& p : peers) {
         PeerSnapshot ps{};
-        const lt::tcp::endpoint rem = p.remote_endpoint();
-        const lt::tcp::endpoint loc = p.local_endpoint();
+        const lt::tcp::endpoint rem = lt_compat::peer_remote_endpoint(p);
+        const lt::tcp::endpoint loc = lt_compat::peer_local_endpoint(p);
         ps.remote_endpoint = format_lt_endpoint(rem);
         ps.local_endpoint = format_lt_endpoint(loc);
         if (resolver) {

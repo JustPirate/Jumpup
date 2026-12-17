@@ -99,7 +99,7 @@ public:
                 }
             }
             row.Metric = spec.metric.value_or(10u);
-            row.Protocol = MIB_IPPROTO_NETMGMT;
+            row.Protocol = static_cast<NL_ROUTE_PROTOCOL>(MIB_IPPROTO_NETMGMT);
 
             NETIO_STATUS st = ::CreateIpForwardEntry2(&row);
             bool created_by_us = (st == NO_ERROR);

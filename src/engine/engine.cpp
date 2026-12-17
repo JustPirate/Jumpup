@@ -1,4 +1,5 @@
 #include "jumpup/engine/engine.hpp"
+#include "jumpup/common/lt_compat.hpp"
 #include "jumpup/diag/error_formatter.hpp"
 #include "jumpup/stats/json.hpp"
 #include "session_plugin.hpp"
@@ -1584,25 +1585,6 @@ void TorrentEngine::stop() {
     lifecycle_state_.store(LifecycleState::Stopped, std::memory_order_release);
 }
 
-namespace {
-
-lt::add_torrent_params load_torrent_buffer_compat(
-    lt::span<char const> buf,
-    lt::error_code& ec) {
-    ec.clear();
-    try {
-        return lt::load_torrent_buffer(buf, lt::load_torrent_limits{});
-    } catch (const lt::system_error& ex) {
-        ec = ex.code();
-        if (!ec) {
-            ec = lt::error_code(EINVAL, lt::generic_category());
-        }
-        return {};
-    }
-}
-
-}  // namespace
-
 common::Result<TorrentAddResult> TorrentEngine::add_torrent_base64(
     std::string_view base64_torrent,
     std::string_view save_dir) {
@@ -1629,7 +1611,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
     }
 
     lt::error_code ec;
-    lt::add_torrent_params atp = load_torrent_buffer_compat(
+    lt::add_torrent_params atp = lt_compat::load_torrent_buffer_compat(
         lt::span<char const>(torrent_bytes.data(), torrent_bytes.size()), ec);
     if (ec || !atp.ti || !atp.ti->is_valid()) {
         return common::Result<TorrentAddResult>::err(
@@ -2779,7 +2761,7 @@ stats::TorrentTelemetrySnapshot TorrentEngine::build_torrent_summary(
 
     if (const auto ti = st.torrent_file.lock(); ti && ti->is_valid()) {
         snap.total_bytes = static_cast<uint64_t>(
-            std::max<std::int64_t>(0, ti->size_on_disk()));
+            std::max<std::int64_t>(0, lt_compat::torrent_size_on_disk(*ti)));
     } else if (st.total_wanted > 0) {
         snap.total_bytes = static_cast<uint64_t>(st.total_wanted);
     }
@@ -2826,7 +2808,8 @@ stats::TorrentTelemetrySnapshot TorrentEngine::build_torrent_summary(
         }
         ++non_connecting_count;
         const std::string wan = resolve_wan_for_endpoints(
-            p.local_endpoint(), p.remote_endpoint());
+            lt_compat::peer_local_endpoint(p),
+            lt_compat::peer_remote_endpoint(p));
         if (!wan.empty()) {
             ++snap.peers_by_wan[wan];
             ++mapped_sum;
@@ -3004,8 +2987,8 @@ TorrentEngine::torrent_details(std::string_view id_or_infohash) const {
     details.peers.reserve(peers.size());
     for (const auto& p : peers) {
         stats::TorrentPeerSnapshot ps{};
-        const lt::tcp::endpoint loc = p.local_endpoint();
-        const lt::tcp::endpoint rem = p.remote_endpoint();
+        const lt::tcp::endpoint loc = lt_compat::peer_local_endpoint(p);
+        const lt::tcp::endpoint rem = lt_compat::peer_remote_endpoint(p);
         ps.remote_endpoint = piece_sched::format_lt_endpoint(rem);
         ps.local_endpoint = piece_sched::format_lt_endpoint(loc);
         ps.wan_ifname = resolve_wan_for_endpoints(loc, rem);
@@ -3019,7 +3002,7 @@ TorrentEngine::torrent_details(std::string_view id_or_infohash) const {
     }
 
     if (const auto ti = st.torrent_file.lock(); ti && ti->is_valid()) {
-        const lt::file_storage& fs = ti->layout();
+        const lt::file_storage& fs = lt_compat::torrent_file_storage(*ti);
         const int num_files = fs.num_files();
         details.files.reserve(static_cast<std::size_t>(std::max(0, num_files)));
         for (int i = 0; i < num_files; ++i) {
@@ -3097,8 +3080,8 @@ TorrentEngine::active_peer_sockets() const {
             entry.proto = (p.flags & lt::peer_info::utp_socket) ? "udp" : "tcp";
             entry.state =
                 (p.flags & lt::peer_info::connecting) ? "SYN-SENT" : "ESTAB";
-            const lt::tcp::endpoint loc = p.local_endpoint();
-            const lt::tcp::endpoint rem = p.remote_endpoint();
+            const lt::tcp::endpoint loc = lt_compat::peer_local_endpoint(p);
+            const lt::tcp::endpoint rem = lt_compat::peer_remote_endpoint(p);
             entry.local_addr = piece_sched::format_lt_endpoint(loc);
             entry.remote_addr = piece_sched::format_lt_endpoint(rem);
             const std::string wan = resolve_wan_for_endpoints(loc, rem);
@@ -4186,7 +4169,7 @@ void TorrentEngine::restore_persisted_torrents() {
                 return false;
             }
             lt::error_code tec;
-            out_atp = load_torrent_buffer_compat(
+            out_atp = lt_compat::load_torrent_buffer_compat(
                 lt::span<char const>(
                     tbytes.value().data(), tbytes.value().size()),
                 tec);

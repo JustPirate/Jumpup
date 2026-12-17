@@ -325,6 +325,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --depth=1 https://github.com/microsoft/vcpkg.git $baseline
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              git -C "$env:VCPKG_INSTALLATION_ROOT" checkout -f $baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
           cmake -B build-msvc-engine -G Ninja `

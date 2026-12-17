@@ -2746,13 +2746,13 @@ void install_signal_handlers() {
 #else
     struct sigaction sa {};
     sa.sa_handler = posix_signal_handler;
-    ::sigemptyset(&sa.sa_mask);
+    sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
     (void)::sigaction(SIGINT, &sa, nullptr);
     (void)::sigaction(SIGTERM, &sa, nullptr);
     struct sigaction ign {};
     ign.sa_handler = SIG_IGN;
-    ::sigemptyset(&ign.sa_mask);
+    sigemptyset(&ign.sa_mask);
     (void)::sigaction(SIGPIPE, &ign, nullptr);
 #endif
 }
