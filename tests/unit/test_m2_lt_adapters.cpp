@@ -461,24 +461,10 @@ struct CorruptPeerServer {
 #if defined(_WIN32)
         ensure_wsa_started();
 #endif
-        listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-#if defined(_WIN32)
-        ASSERT_NE(listen_fd, kInvalidSocketHandle);
-#else
-        ASSERT_GE(listen_fd, 0);
-#endif
-        int yes = 1;
-        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR,
-                     reinterpret_cast<const char*>(&yes), sizeof(yes));
-        sockaddr_in sin{};
-        sin.sin_family = AF_INET;
-        ASSERT_EQ(::inet_pton(AF_INET, bind_ip, &sin.sin_addr), 1);
-        sin.sin_port = 0;
-        ASSERT_EQ(::bind(listen_fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin)), 0);
-        ASSERT_EQ(::listen(listen_fd, 4), 0);
-        socklen_t slen = sizeof(sin);
-        ASSERT_EQ(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&sin), &slen), 0);
-        port = ntohs(sin.sin_port);
+        if (!try_start_on_ip(bind_ip)) {
+            FAIL() << "CorruptPeerServer failed to bind " << bind_ip;
+            return;
+        }
 
         worker = std::thread([this, info_hash, bitfield_byte, reply_delay_ms,
                               pid = std::string(peer_id)]() {
@@ -606,7 +592,115 @@ struct CorruptPeerServer {
         close_socket_handle(listen_fd);
         listen_fd = kInvalidSocketHandle;
     }
+
+    static bool is_loopback_bindable(const char* ip) {
+#if defined(_WIN32)
+        ensure_wsa_started();
+#endif
+        const bool is_v6 = (std::strchr(ip, ':') != nullptr);
+        const SocketHandle fd = ::socket(is_v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+#if defined(_WIN32)
+        if (fd == kInvalidSocketHandle) {
+            return false;
+        }
+#else
+        if (fd < 0) {
+            return false;
+        }
+#endif
+        bool ok = false;
+        if (is_v6) {
+            sockaddr_in6 sin6{};
+            sin6.sin6_family = AF_INET6;
+            if (::inet_pton(AF_INET6, ip, &sin6.sin6_addr) == 1) {
+                sin6.sin6_port = 0;
+                ok = (::bind(fd, reinterpret_cast<sockaddr*>(&sin6), sizeof(sin6)) == 0);
+            }
+        } else {
+            sockaddr_in sin{};
+            sin.sin_family = AF_INET;
+            if (::inet_pton(AF_INET, ip, &sin.sin_addr) == 1) {
+                sin.sin_port = 0;
+                ok = (::bind(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin)) == 0);
+            }
+        }
+        close_socket_handle(fd);
+        return ok;
+    }
+
+    bool try_start_on_ip(const char* bind_ip) {
+        const bool is_v6 = (std::strchr(bind_ip, ':') != nullptr);
+        listen_fd = ::socket(is_v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+#if defined(_WIN32)
+        if (listen_fd == kInvalidSocketHandle) {
+            return false;
+        }
+#else
+        if (listen_fd < 0) {
+            return false;
+        }
+#endif
+        int yes = 1;
+        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR,
+                     reinterpret_cast<const char*>(&yes), sizeof(yes));
+        if (is_v6) {
+            sockaddr_in6 sin6{};
+            sin6.sin6_family = AF_INET6;
+            if (::inet_pton(AF_INET6, bind_ip, &sin6.sin6_addr) != 1) {
+                close_socket_handle(listen_fd);
+                listen_fd = kInvalidSocketHandle;
+                return false;
+            }
+            sin6.sin6_port = 0;
+            if (::bind(listen_fd, reinterpret_cast<sockaddr*>(&sin6), sizeof(sin6)) != 0 ||
+                ::listen(listen_fd, 4) != 0) {
+                close_socket_handle(listen_fd);
+                listen_fd = kInvalidSocketHandle;
+                return false;
+            }
+            socklen_t slen = sizeof(sin6);
+            if (::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&sin6), &slen) != 0) {
+                close_socket_handle(listen_fd);
+                listen_fd = kInvalidSocketHandle;
+                return false;
+            }
+            port = ntohs(sin6.sin6_port);
+            return true;
+        }
+        sockaddr_in sin{};
+        sin.sin_family = AF_INET;
+        if (::inet_pton(AF_INET, bind_ip, &sin.sin_addr) != 1) {
+            close_socket_handle(listen_fd);
+            listen_fd = kInvalidSocketHandle;
+            return false;
+        }
+        sin.sin_port = 0;
+        if (::bind(listen_fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin)) != 0 ||
+            ::listen(listen_fd, 4) != 0) {
+            close_socket_handle(listen_fd);
+            listen_fd = kInvalidSocketHandle;
+            return false;
+        }
+        socklen_t slen = sizeof(sin);
+        if (::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&sin), &slen) != 0) {
+            close_socket_handle(listen_fd);
+            listen_fd = kInvalidSocketHandle;
+            return false;
+        }
+        port = ntohs(sin.sin_port);
+        return true;
+    }
 };
+
+std::string select_secondary_loopback_ip() {
+    if (CorruptPeerServer::is_loopback_bindable("127.0.0.2")) {
+        return "127.0.0.2";
+    }
+    if (CorruptPeerServer::is_loopback_bindable("::1")) {
+        return "::1";
+    }
+    return "127.0.0.1";
+}
 
 TEST(M2LtAdapterTest, HandlesHashFailedAndPeerBanAlertsFromCorruptPeer) {
     const std::filesystem::path base_dir =
@@ -722,18 +816,22 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginQuarantinesOnTwoStrikesWithoutPeerBanA
     const std::string tid = verifier::info_hash_hex(ti->info_hashes());
     const auto ih_v1 = ti->info_hashes().v1;
 
-    // Two corrupt peers (127.0.0.1 and 127.0.0.2) both advertise pieces 0 and 1 (0xC0)
+    // Two corrupt peers (127.0.0.1 and secondary loopback) both advertise pieces 0 and 1 (0xC0)
     // with 16 blocks per piece so both participate in each failed piece without triggering
     // libtorrent's sole-downloader ban before our 2-strike LtVerifierPeerPlugin fires.
+    const std::string peer_b_ip = select_secondary_loopback_ip();
+    const std::string listen_if =
+        (peer_b_ip.find(':') != std::string::npos) ? "127.0.0.1:0,[::1]:0"
+                                                   : "127.0.0.1:0";
     CorruptPeerServer corrupt_peer_a;
     corrupt_peer_a.start(ih_v1, 0xC0u /* pieces 0..1 */, "127.0.0.1", 5,
                          "-JU0001-01234567890A");
     CorruptPeerServer corrupt_peer_b;
-    corrupt_peer_b.start(ih_v1, 0xC0u /* pieces 0..1 */, "127.0.0.2", 5,
+    corrupt_peer_b.start(ih_v1, 0xC0u /* pieces 0..1 */, peer_b_ip.c_str(), 5,
                          "-JU0001-01234567890B");
 
     lt::settings_pack sp;
-    sp.set_str(lt::settings_pack::listen_interfaces, "127.0.0.1:0");
+    sp.set_str(lt::settings_pack::listen_interfaces, listen_if);
     sp.set_bool(lt::settings_pack::enable_dht, false);
     sp.set_bool(lt::settings_pack::enable_lsd, false);
     sp.set_bool(lt::settings_pack::enable_upnp, false);
@@ -800,7 +898,7 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginQuarantinesOnTwoStrikesWithoutPeerBanA
     lt::error_code ec;
     const auto addr_a = lt::make_address("127.0.0.1", ec);
     ASSERT_FALSE(ec);
-    const auto addr_b = lt::make_address("127.0.0.2", ec);
+    const auto addr_b = lt::make_address(peer_b_ip, ec);
     ASSERT_FALSE(ec);
     th.connect_peer(lt::tcp::endpoint(addr_a, corrupt_peer_a.port));
     th.connect_peer(lt::tcp::endpoint(addr_b, corrupt_peer_b.port));
@@ -812,7 +910,7 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginQuarantinesOnTwoStrikesWithoutPeerBanA
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline &&
            (!ver.is_ip_quarantined("127.0.0.1") ||
-            !ver.is_ip_quarantined("127.0.0.2") ||
+            !ver.is_ip_quarantined(peer_b_ip) ||
             !saw_corrupt_disconnect || !saw_quarantine_alert)) {
         std::vector<lt::alert*> popped;
         ses.pop_alerts(&popped);
@@ -852,12 +950,13 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginQuarantinesOnTwoStrikesWithoutPeerBanA
 
     EXPECT_FALSE(saw_peer_ban) << strike_trace;
     EXPECT_TRUE(ver.is_ip_quarantined("127.0.0.1")) << strike_trace;
-    EXPECT_TRUE(ver.is_ip_quarantined("127.0.0.2")) << strike_trace;
+    EXPECT_TRUE(ver.is_ip_quarantined(peer_b_ip)) << strike_trace;
     EXPECT_TRUE(saw_corrupt_disconnect) << strike_trace;
     EXPECT_TRUE(saw_quarantine_alert) << strike_trace;
     ASSERT_GE(disconnected_ips.size(), 1u) << strike_trace;
 
-    ASSERT_EQ(strikes.size(), 2u) << strike_trace;
+    const std::size_t expected_ip_count = (peer_b_ip == "127.0.0.1") ? 1u : 2u;
+    ASSERT_EQ(strikes.size(), expected_ip_count) << strike_trace;
     for (const auto& st : strikes) {
         EXPECT_GE(st.strike_count, 2u);
         EXPECT_EQ(st.ban_count, 0u);
@@ -891,15 +990,19 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginDisconnectsWithTooManyCorruptPieces) {
     const std::string tid = verifier::info_hash_hex(ti->info_hashes());
     const auto ih_v1 = ti->info_hashes().v1;
 
+    const std::string peer_b_ip = select_secondary_loopback_ip();
+    const std::string listen_if =
+        (peer_b_ip.find(':') != std::string::npos) ? "127.0.0.1:0,[::1]:0"
+                                                   : "127.0.0.1:0";
     CorruptPeerServer corrupt_peer_a;
     corrupt_peer_a.start(ih_v1, 0xC0u /* pieces 0..1 */, "127.0.0.1", 5,
                          "-JU0001-01234567890C");
     CorruptPeerServer corrupt_peer_b;
-    corrupt_peer_b.start(ih_v1, 0xC0u /* pieces 0..1 */, "127.0.0.2", 5,
+    corrupt_peer_b.start(ih_v1, 0xC0u /* pieces 0..1 */, peer_b_ip.c_str(), 5,
                          "-JU0001-01234567890D");
 
     lt::settings_pack sp;
-    sp.set_str(lt::settings_pack::listen_interfaces, "127.0.0.1:0");
+    sp.set_str(lt::settings_pack::listen_interfaces, listen_if);
     sp.set_bool(lt::settings_pack::enable_dht, false);
     sp.set_bool(lt::settings_pack::enable_lsd, false);
     sp.set_bool(lt::settings_pack::enable_upnp, false);
@@ -961,7 +1064,7 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginDisconnectsWithTooManyCorruptPieces) {
     lt::error_code ec;
     const auto addr_a = lt::make_address("127.0.0.1", ec);
     ASSERT_FALSE(ec);
-    const auto addr_b = lt::make_address("127.0.0.2", ec);
+    const auto addr_b = lt::make_address(peer_b_ip, ec);
     ASSERT_FALSE(ec);
     th.connect_peer(lt::tcp::endpoint(addr_a, corrupt_peer_a.port));
     th.connect_peer(lt::tcp::endpoint(addr_b, corrupt_peer_b.port));
@@ -973,7 +1076,7 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginDisconnectsWithTooManyCorruptPieces) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline &&
            (!ver.is_ip_quarantined("127.0.0.1") ||
-            !ver.is_ip_quarantined("127.0.0.2") ||
+            !ver.is_ip_quarantined(peer_b_ip) ||
             !saw_corrupt_disconnect || !saw_quarantine_alert)) {
         std::vector<lt::alert*> popped;
         ses.pop_alerts(&popped);
@@ -1003,7 +1106,7 @@ TEST(M2LtAdapterTest, LtVerifierPeerPluginDisconnectsWithTooManyCorruptPieces) {
 
     EXPECT_FALSE(saw_peer_ban) << trace;
     EXPECT_TRUE(ver.is_ip_quarantined("127.0.0.1")) << trace;
-    EXPECT_TRUE(ver.is_ip_quarantined("127.0.0.2")) << trace;
+    EXPECT_TRUE(ver.is_ip_quarantined(peer_b_ip)) << trace;
     EXPECT_TRUE(saw_corrupt_disconnect) << trace;
     EXPECT_TRUE(saw_quarantine_alert) << trace;
 }

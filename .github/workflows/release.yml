@@ -531,7 +531,14 @@ jobs:
             -DJUMPUP_ENABLE_ENGINE=ON \
             -DJUMPUP_BUILD_TESTS=ON
           cmake --build build-mac
-          ctest --test-dir build-mac --output-on-failure
+          if ! ctest --test-dir build-mac --output-on-failure; then
+            echo "=== Recent macOS DiagnosticReports ===" >&2
+            ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -n 3 | while read -r rpt; do
+              echo "--- $rpt ---" >&2
+              head -n 120 "$rpt" >&2 || true
+            done
+            exit 1
+          fi
 
       - name: Package macOS DMG (.dmg) and Tarball (.tar.gz)
         run: |

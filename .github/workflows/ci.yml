@@ -165,6 +165,10 @@ jobs:
       - name: Run shell integration tests if present
         run: |
           if compgen -G "tests/integration/test_*.sh" >/dev/null; then
+            if ! unshare -Urn sh -c 'test -w /proc/sys/net/ipv4/ip_forward && sysctl -qw net.ipv4.conf.all.rp_filter=0' 2>/dev/null; then
+              echo "Container /proc/sys is read-only; skipping sysctl-dependent netns integration tests."
+              exit 0
+            fi
             for script in tests/integration/test_*.sh; do
               bash "$script"
             done
@@ -401,7 +405,14 @@ jobs:
 
       - name: Run unit tests, smoke-test jumpup, and CPack DragNDrop/TGZ check (macOS Engine=ON)
         run: |
-          ctest --test-dir build-macos-engine --output-on-failure
+          if ! ctest --test-dir build-macos-engine --output-on-failure; then
+            echo "=== Recent macOS DiagnosticReports ===" >&2
+            ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -n 3 | while read -r rpt; do
+              echo "--- $rpt ---" >&2
+              head -n 120 "$rpt" >&2 || true
+            done
+            exit 1
+          fi
           BIN_PATH="$(find build-macos-engine -name jumpup -type f -perm +111 -print -quit)"
           if [ -n "$BIN_PATH" ] && [ -x "$BIN_PATH" ]; then
             "$BIN_PATH" --version

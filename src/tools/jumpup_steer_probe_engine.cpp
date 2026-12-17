@@ -342,9 +342,9 @@ bool create_payload_and_torrent(const ProbeOptions& opts, std::string& out_error
     }
 
     constexpr int kPieceSize = 16384;
-    lt::file_storage fs;
-    fs.add_file("payload.bin", static_cast<std::int64_t>(opts.payload_size));
-    lt::create_torrent ct(fs, kPieceSize, lt::create_torrent::v1_only);
+    lt::file_storage file_store;
+    file_store.add_file("payload.bin", static_cast<std::int64_t>(opts.payload_size));
+    lt::create_torrent ct(file_store, kPieceSize, lt::create_torrent::v1_only);
     for (const auto& url : opts.tracker_urls) {
         ct.add_tracker(url, 0);
     }

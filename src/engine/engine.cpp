@@ -1536,12 +1536,12 @@ void TorrentEngine::stop() {
 
     quarantine_enforcer_.reset();
 
-    work_guard_.reset();
     lt::session_proxy proxy;
     if (ses_) {
         proxy = ses_->abort();
         ses_.reset();
     }
+    work_guard_.reset();
     if (io_thread_.joinable()) {
         io_thread_.join();
     }
