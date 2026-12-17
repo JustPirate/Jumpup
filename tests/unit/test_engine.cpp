@@ -124,7 +124,7 @@ std::string base64_encode(const std::vector<char>& input) {
 }
 
 struct GeneratedTorrent {
-    std::shared_ptr<lt::torrent_info> ti{};
+    decltype(lt::add_torrent_params::ti) ti{};
     std::vector<char> torrent_bytes{};
     std::string base64{};
     std::string magnet_uri{};

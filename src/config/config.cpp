@@ -21,6 +21,13 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <io.h>
 #else
 #include <unistd.h>
@@ -1224,20 +1231,16 @@ common::Result<std::filesystem::path> validate_download_dir_path(
                                  std::string_view role) -> common::Result<void> {
 #if defined(_WIN32)
         std::error_code pec;
-        const auto st = std::filesystem::status(dir, pec);
-        if (pec) {
+        if (!std::filesystem::exists(dir, pec) || pec) {
             const int err = pec.value() != 0 ? pec.value() : EIO;
             return common::Result<void>::err(
                 common::Error::from_errno(
                     err, std::string(role) + " '" + dir.string() + "'"));
         }
-        if ((st.permissions() & std::filesystem::perms::owner_write) ==
-                std::filesystem::perms::none ||
-            ::_waccess(dir.c_str(), 2) != 0) {
-            const int err = errno != 0 ? errno : EACCES;
+        if (!is_directory_writable(dir)) {
             return common::Result<void>::err(
                 common::Error::from_errno(
-                    err,
+                    EACCES,
                     std::string(role) + " is not writable '" + dir.string() +
                         "'"));
         }
@@ -1452,6 +1455,43 @@ std::optional<std::filesystem::path> resolve_user_config_path(
 #endif
 }
 
+bool is_directory_writable(const std::filesystem::path& dir) noexcept {
+    if (dir.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec) || ec) {
+        return false;
+    }
+#if defined(_WIN32)
+    // Windows sets FILE_ATTRIBUTE_READONLY on shell folders (Downloads, Desktop,
+    // etc.) for desktop.ini customization, which causes _waccess(dir, 2) and
+    // std::filesystem::status().permissions() to falsely report non-writable.
+    // Probe actual NTFS/volume write permission with a self-deleting temp file.
+    const uint64_t stamp = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const uint64_t seq = g_tmp_seq.fetch_add(1, std::memory_order_relaxed);
+    const std::filesystem::path probe =
+        dir / (".jumpup_write_probe_" +
+               std::to_string(static_cast<unsigned long>(::GetCurrentProcessId())) +
+               "_" + std::to_string(stamp) + "_" + std::to_string(seq));
+    const HANDLE h = ::CreateFileW(
+        probe.c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN |
+            FILE_FLAG_DELETE_ON_CLOSE,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    ::CloseHandle(h);
+    return true;
+#else
+    return ::access(dir.c_str(), W_OK | X_OK) == 0;
+#endif
+}
+
 bool is_config_path_writable(const std::filesystem::path& path) {
     if (path.empty()) {
         return false;
@@ -1480,8 +1520,7 @@ bool is_config_path_writable(const std::filesystem::path& path) {
         if (::_waccess(path.c_str(), 2) != 0) {
             return false;
         }
-        return std::filesystem::is_directory(parent, ec) && !ec &&
-               ::_waccess(parent.c_str(), 2) == 0;
+        return is_directory_writable(parent);
     }
 
     std::filesystem::path ancestor = parent;
@@ -1505,8 +1544,7 @@ bool is_config_path_writable(const std::filesystem::path& path) {
     if (ancestor.empty()) {
         ancestor = std::filesystem::path(".");
     }
-    return std::filesystem::is_directory(ancestor, ec) && !ec &&
-           ::_waccess(ancestor.c_str(), 2) == 0;
+    return is_directory_writable(ancestor);
 #else
     if (target_exists) {
         if (std::filesystem::is_directory(path, ec) || ec) {
@@ -1991,6 +2029,13 @@ common::Result<void> save_config(const std::filesystem::path& path,
     }
 
     std::error_code ec;
+    if (std::filesystem::exists(path, ec) && !ec &&
+        std::filesystem::is_directory(path, ec) && !ec) {
+        return common::Result<void>::err(
+            EISDIR,
+            "config save path '" + path.string() + "' is a directory");
+    }
+    ec.clear();
     const auto parent = path.parent_path();
     if (!parent.empty()) {
         std::filesystem::create_directories(parent, ec);

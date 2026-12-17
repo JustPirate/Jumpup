@@ -180,6 +180,10 @@ elseif(WIN32)
     if(DEFINED VCPKG_TARGET_TRIPLET AND EXISTS "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/bin")
         list(APPEND _jumpup_dep_dirs "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/bin")
     endif()
+    if(DEFINED VCPKG_TARGET_TRIPLET AND CMAKE_BUILD_TYPE STREQUAL "Debug"
+       AND EXISTS "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/debug/bin")
+        list(APPEND _jumpup_dep_dirs "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/debug/bin")
+    endif()
 
     install(RUNTIME_DEPENDENCY_SET jumpup_runtime_deps
         DIRECTORIES ${_jumpup_dep_dirs}

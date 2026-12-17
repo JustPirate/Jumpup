@@ -62,7 +62,7 @@ private:
     std::filesystem::path path_;
 };
 
-std::shared_ptr<lt::torrent_info> build_test_torrent(
+decltype(lt::add_torrent_params::ti) build_test_torrent(
     lt::create_flags_t flags,
     int piece_size,
     const std::vector<std::pair<std::string, std::int64_t>>& files) {

@@ -1118,7 +1118,11 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
             ASSERT_TRUE(ifs.is_open()) << svg_path;
             std::ostringstream oss;
             oss << ifs.rdbuf();
-            EXPECT_EQ(fav_svg.body, oss.str());
+            std::string expected_svg = oss.str();
+            expected_svg.erase(
+                std::remove(expected_svg.begin(), expected_svg.end(), '\r'),
+                expected_svg.end());
+            EXPECT_EQ(fav_svg.body, expected_svg);
         }
 
         const auto post_svg = http_call(port, "POST", "/favicon.svg", "{}");
@@ -1360,15 +1364,23 @@ TEST(UiTest, RestTorrentsLifecycleAndNullControl503) {
 
     // POST /api/v1/torrents (base64 & magnet & magnet_uri)
     {
+        const auto dl1_path =
+            (std::filesystem::temp_directory_path() / "jumpup_ui_dl1")
+                .lexically_normal();
         const auto r_b64 = http_call(
             port, "POST", "/api/v1/torrents",
-            R"({"torrent_base64":"dGVzdA==","save_dir":"/tmp/dl1"})");
+            std::string(R"({"torrent_base64":"dGVzdA==","save_dir":")") +
+                dl1_path.generic_string() + R"("})");
         ASSERT_TRUE(r_b64.ok);
-        EXPECT_EQ(r_b64.status_code, 200);
+        ASSERT_EQ(r_b64.status_code, 200) << r_b64.body;
         const auto j = parse_json(r_b64.body);
         ASSERT_TRUE(j.has_value());
+        ASSERT_NE(j.value().find("id"), nullptr);
+        ASSERT_NE(j.value().find("id")->as_string(), nullptr);
         EXPECT_EQ(*j.value().find("id")->as_string(), "b64id111");
-        EXPECT_EQ(*j.value().find("save_dir")->as_string(), "/tmp/dl1");
+        ASSERT_NE(j.value().find("save_dir"), nullptr);
+        ASSERT_NE(j.value().find("save_dir")->as_string(), nullptr);
+        EXPECT_EQ(*j.value().find("save_dir")->as_string(), dl1_path.string());
 
         const auto r_mag = http_call(
             port, "POST", "/api/v1/torrents",
@@ -3616,7 +3628,7 @@ TEST(UiTest, FolderBrowserAndSaveDirValidation) {
         ASSERT_NE(js.value().find("save_dir"), nullptr);
         ASSERT_NE(js.value().find("save_dir")->as_string(), nullptr);
         EXPECT_EQ(*js.value().find("save_dir")->as_string(),
-                  target_sub.generic_string());
+                  target_sub.lexically_normal().string());
     }
 
     // 6. GET on pick-dir returns 405

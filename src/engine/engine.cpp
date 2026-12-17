@@ -1463,6 +1463,13 @@ common::Result<void> TorrentEngine::start() {
 
     // Restore persisted torrents before spawning pump_thread_ so immediate
     // alerts (e.g., torrent_checked_alert) always see populated torrents_.
+    {
+        std::lock_guard<std::mutex> dlk(dns_mutex_);
+        dns_stop_requested_ = false;
+        pending_tracker_dns_.clear();
+    }
+    dns_thread_ = std::thread([this]() { dns_loop(); });
+
     restore_persisted_torrents();
 
     pump_thread_ = std::thread([this]() { pump_loop(); });
@@ -1506,6 +1513,16 @@ void TorrentEngine::stop() {
     }
 
     flush_resume_state_on_shutdown();
+
+    {
+        std::lock_guard<std::mutex> dlk(dns_mutex_);
+        dns_stop_requested_ = true;
+        pending_tracker_dns_.clear();
+    }
+    dns_cv_.notify_all();
+    if (dns_thread_.joinable()) {
+        dns_thread_.join();
+    }
 
     {
         std::lock_guard<std::mutex> lk(pump_mutex_);
@@ -1754,10 +1771,8 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
         }
     }
 
-    if (options_.resolve_tracker_hostnames && io_ctx_) {
-        populate_tracker_endpoints_literal_and_spec(
-            trackers, dht_nodes, handle_tracker_urls, io_ctx_.get(), true);
-    }
+    enqueue_tracker_hostname_resolution(
+        std::move(trackers), std::move(dht_nodes), std::move(handle_tracker_urls));
 
     return common::Result<TorrentAddResult>::ok(TorrentAddResult{
         canonical_id,
@@ -1947,10 +1962,8 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
         }
     }
 
-    if (options_.resolve_tracker_hostnames && io_ctx_) {
-        populate_tracker_endpoints_literal_and_spec(
-            trackers, dht_nodes, handle_tracker_urls, io_ctx_.get(), true);
-    }
+    enqueue_tracker_hostname_resolution(
+        std::move(trackers), std::move(dht_nodes), std::move(handle_tracker_urls));
 
     return common::Result<TorrentAddResult>::ok(TorrentAddResult{
         canonical_id,
@@ -3889,6 +3902,50 @@ void TorrentEngine::populate_tracker_endpoints_literal_and_spec(
     }
 }
 
+void TorrentEngine::enqueue_tracker_hostname_resolution(
+    std::vector<std::string> trackers,
+    std::vector<std::pair<std::string, int>> dht_nodes,
+    std::vector<std::string> handle_trackers) {
+    if (!options_.resolve_tracker_hostnames) {
+        return;
+    }
+    if (trackers.empty() && dht_nodes.empty() && handle_trackers.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> dlk(dns_mutex_);
+        if (dns_stop_requested_) {
+            return;
+        }
+        pending_tracker_dns_.push_back(PendingTrackerDns{
+            std::move(trackers),
+            std::move(dht_nodes),
+            std::move(handle_trackers),
+        });
+    }
+    dns_cv_.notify_one();
+}
+
+void TorrentEngine::dns_loop() {
+    lt::io_context dns_ios;
+    while (true) {
+        PendingTrackerDns task;
+        {
+            std::unique_lock<std::mutex> dlk(dns_mutex_);
+            dns_cv_.wait(dlk, [this]() {
+                return dns_stop_requested_ || !pending_tracker_dns_.empty();
+            });
+            if (dns_stop_requested_) {
+                break;
+            }
+            task = std::move(pending_tracker_dns_.front());
+            pending_tracker_dns_.pop_front();
+        }
+        populate_tracker_endpoints_literal_and_spec(
+            task.trackers, task.dht_nodes, task.handle_trackers, &dns_ios, true);
+    }
+}
+
 void TorrentEngine::populate_tracker_endpoints_from_handle(
     const lt::torrent_handle& th) {
     if (!th.is_valid()) {
@@ -4359,10 +4416,8 @@ void TorrentEngine::restore_persisted_torrents() {
 
         populate_tracker_endpoints_literal_and_spec(
             trackers, dht_nodes, handle_tracker_urls, nullptr, false);
-        if (options_.resolve_tracker_hostnames && io_ctx_) {
-            populate_tracker_endpoints_literal_and_spec(
-                trackers, dht_nodes, handle_tracker_urls, io_ctx_.get(), true);
-        }
+        enqueue_tracker_hostname_resolution(
+            std::move(trackers), std::move(dht_nodes), std::move(handle_tracker_urls));
 
         if (deps_.verifier != nullptr) {
             if (ti && ti->is_valid()) {

@@ -108,27 +108,27 @@ set(CPACK_NSIS_PACKAGE_NAME "JumpUp")
 set(CPACK_NSIS_DISPLAY_NAME "JumpUp")
 set(CPACK_NSIS_MUI_ICON "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/jumpup.ico")
 set(CPACK_NSIS_MUI_UNIICON "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/jumpup.ico")
-set(CPACK_NSIS_INSTALLED_ICON_NAME "bin\\jumpup-launch.exe")
+set(CPACK_NSIS_INSTALLED_ICON_NAME "bin\\\\jumpup-launch.exe")
 set(CPACK_NSIS_URL_INFO_ABOUT "https://github.com/JustPirate/Jumpup")
 set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 set(CPACK_NSIS_MODIFY_PATH OFF)
 set(CPACK_PACKAGE_EXECUTABLES "jumpup-launch" "JumpUp")
 set(CPACK_CREATE_DESKTOP_LINKS "jumpup-launch")
 set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "
-    WriteRegStr HKCU \"Software\\Classes\\magnet\" \"\" \"URL:Magnet Protocol\"
-    WriteRegStr HKCU \"Software\\Classes\\magnet\" \"URL Protocol\" \"\"
-    WriteRegStr HKCU \"Software\\Classes\\magnet\\DefaultIcon\" \"\" \"$INSTDIR\\bin\\jumpup-launch.exe,0\"
-    WriteRegStr HKCU \"Software\\Classes\\magnet\\shell\\open\\command\" \"\" '\"$INSTDIR\\bin\\jumpup-launch.exe\" \"%1\"'
-    WriteRegStr HKCU \"Software\\Classes\\JumpUp.Torrent\" \"\" \"BitTorrent Metadata File\"
-    WriteRegStr HKCU \"Software\\Classes\\JumpUp.Torrent\\DefaultIcon\" \"\" \"$INSTDIR\\bin\\jumpup-launch.exe,0\"
-    WriteRegStr HKCU \"Software\\Classes\\JumpUp.Torrent\\shell\\open\\command\" \"\" '\"$INSTDIR\\bin\\jumpup-launch.exe\" \"%1\"'
-    WriteRegStr HKCU \"Software\\Classes\\.torrent\" \"\" \"JumpUp.Torrent\"
-    WriteRegStr HKCU \"Software\\Classes\\.torrent\" \"Content Type\" \"application/x-bittorrent\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\magnet\\\" \\\"\\\" \\\"URL:Magnet Protocol\\\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\magnet\\\" \\\"URL Protocol\\\" \\\"\\\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\magnet\\\\DefaultIcon\\\" \\\"\\\" \\\"$INSTDIR\\\\bin\\\\jumpup-launch.exe,0\\\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\magnet\\\\shell\\\\open\\\\command\\\" \\\"\\\" '\\\"$INSTDIR\\\\bin\\\\jumpup-launch.exe\\\" \\\"%1\\\"'
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\JumpUp.Torrent\\\" \\\"\\\" \\\"BitTorrent Metadata File\\\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\JumpUp.Torrent\\\\DefaultIcon\\\" \\\"\\\" \\\"$INSTDIR\\\\bin\\\\jumpup-launch.exe,0\\\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\JumpUp.Torrent\\\\shell\\\\open\\\\command\\\" \\\"\\\" '\\\"$INSTDIR\\\\bin\\\\jumpup-launch.exe\\\" \\\"%1\\\"'
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\.torrent\\\" \\\"\\\" \\\"JumpUp.Torrent\\\"
+    WriteRegStr HKCU \\\"Software\\\\Classes\\\\.torrent\\\" \\\"Content Type\\\" \\\"application/x-bittorrent\\\"
 ")
 set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "
-    DeleteRegKey HKCU \"Software\\Classes\\magnet\"
-    DeleteRegKey HKCU \"Software\\Classes\\JumpUp.Torrent\"
-    DeleteRegValue HKCU \"Software\\Classes\\.torrent\" \"\"
+    DeleteRegKey HKCU \\\"Software\\\\Classes\\\\magnet\\\"
+    DeleteRegKey HKCU \\\"Software\\\\Classes\\\\JumpUp.Torrent\\\"
+    DeleteRegValue HKCU \\\"Software\\\\Classes\\\\.torrent\\\" \\\"\\\"
 ")
 
 # macOS DragNDrop (.dmg) settings

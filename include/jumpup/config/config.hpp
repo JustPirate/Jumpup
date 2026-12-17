@@ -175,6 +175,11 @@ struct ConfigPathEnv {
 [[nodiscard]] std::optional<std::filesystem::path> resolve_user_config_path(
     const ConfigPathEnv& env);
 
+// Checks whether `dir` exists as a directory and permits creating/writing files
+// (accounting for Windows shell folders with FILE_ATTRIBUTE_READONLY).
+[[nodiscard]] bool is_directory_writable(
+    const std::filesystem::path& dir) noexcept;
+
 // Checks whether `path` can be atomically written/replaced (i.e. target file if existing
 // is writable AND its parent directory—or nearest existing ancestor if creating—is
 // writable/searchable). On POSIX uses ::access(..., W_OK | X_OK).

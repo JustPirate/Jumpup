@@ -368,6 +368,35 @@ TEST(ConfigParseErrorTest, RejectsConflictingAliasesMalformedTomlAndBadValues) {
 
 TEST(ConfigPathResolutionTest, ResolvesUserAndSystemPathsAndFindsExisting) {
     TempDirGuard tmp("jumpup_cfg_paths");
+#if defined(_WIN32)
+    const auto appdata = tmp.dir / "appdata";
+    const auto progdata = tmp.dir / "progdata";
+    const auto home = tmp.dir / "home";
+
+    ConfigPathEnv env_appdata{};
+    env_appdata.home = home.string();
+    env_appdata.app_data = appdata.string();
+    env_appdata.program_data = progdata.string();
+    const auto paths_appdata = resolve_default_config_paths(env_appdata);
+    ASSERT_EQ(paths_appdata.size(), 2u);
+    EXPECT_EQ(paths_appdata[0], appdata / "jumpup" / "config.toml");
+    EXPECT_EQ(paths_appdata[1], progdata / "jumpup" / "config.toml");
+
+    ConfigPathEnv env_home{};
+    env_home.home = home.string();
+    const auto paths_home = resolve_default_config_paths(env_home);
+    ASSERT_EQ(paths_home.size(), 2u);
+    EXPECT_EQ(paths_home[0],
+              home / "AppData" / "Roaming" / "jumpup" / "config.toml");
+    EXPECT_EQ(paths_home[1],
+              std::filesystem::path("C:\\ProgramData\\jumpup\\config.toml"));
+
+    const auto user_cfg = paths_appdata[0];
+    ASSERT_TRUE(save_config(user_cfg, JumpUpConfig{}).has_value());
+    const auto found = find_existing_config_path(env_appdata);
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(*found, user_cfg);
+#else
     const auto xdg = tmp.dir / "xdg";
     const auto home = tmp.dir / "home";
 
@@ -392,11 +421,40 @@ TEST(ConfigPathResolutionTest, ResolvesUserAndSystemPathsAndFindsExisting) {
     const auto found = find_existing_config_path(env_home);
     ASSERT_TRUE(found.has_value());
     EXPECT_EQ(*found, user_cfg);
+#endif
 }
 
 TEST(ConfigPathResolutionTest,
      ResolvesUserConfigPathAndDetectsWritability) {
     TempDirGuard tmp("jumpup_user_cfg_paths");
+#if defined(_WIN32)
+    const auto appdata = tmp.dir / "appdata";
+    const auto home = tmp.dir / "home";
+
+    // APPDATA takes precedence over HOME/AppData/Roaming
+    ConfigPathEnv env_both{};
+    env_both.app_data = appdata.string();
+    env_both.home = home.string();
+    const auto both_res = resolve_user_config_path(env_both);
+    ASSERT_TRUE(both_res.has_value());
+    EXPECT_EQ(*both_res, appdata / "jumpup" / "config.toml");
+
+    // Empty APPDATA falls back to HOME/AppData/Roaming
+    ConfigPathEnv env_home_only{};
+    env_home_only.app_data = "";
+    env_home_only.home = home.string();
+    const auto home_res = resolve_user_config_path(env_home_only);
+    ASSERT_TRUE(home_res.has_value());
+    EXPECT_EQ(*home_res,
+              home / "AppData" / "Roaming" / "jumpup" / "config.toml");
+
+    // Unset / empty APPDATA and HOME returns std::nullopt
+    ConfigPathEnv env_empty{};
+    EXPECT_FALSE(resolve_user_config_path(env_empty).has_value());
+    env_empty.app_data = "";
+    env_empty.home = "";
+    EXPECT_FALSE(resolve_user_config_path(env_empty).has_value());
+#else
     const auto xdg = tmp.dir / "xdg";
     const auto home = tmp.dir / "home";
 
@@ -422,6 +480,7 @@ TEST(ConfigPathResolutionTest,
     env_empty.xdg_config_home = "";
     env_empty.home = "";
     EXPECT_FALSE(resolve_user_config_path(env_empty).has_value());
+#endif
 
     // Writability checks
     EXPECT_FALSE(is_config_path_writable(std::filesystem::path{}));

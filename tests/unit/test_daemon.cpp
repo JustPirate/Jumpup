@@ -435,13 +435,21 @@ TEST(DaemonConfigTest, FirstLaunchCreatesDefaultConfigFile) {
     ScopedTempDir tmp("first_launch");
     const auto xdg = tmp.path / "xdg_cfg";
     const auto home = tmp.path / "home";
+#if defined(_WIN32)
+    const auto appdata = tmp.path / "appdata";
+    const auto expected_cfg = appdata / "jumpup" / "config.toml";
+#else
     const auto expected_cfg = xdg / "jumpup" / "config.toml";
+#endif
 
     ASSERT_FALSE(std::filesystem::exists(expected_cfg));
 
     jumpup::config::ConfigPathEnv env{};
     env.xdg_config_home = xdg.string();
     env.home = home.string();
+#if defined(_WIN32)
+    env.app_data = appdata.string();
+#endif
 
     jumpup::app::CliOptions opts{};
     std::vector<std::string> warnings;
@@ -776,25 +784,33 @@ TEST(FirstRunOnboardingTest,
      InteractiveEmptyInputAcceptsXdgDefaultAndCreatesDirectory) {
     ScopedTempDir tmp("onboarding_empty_default");
     const auto home = tmp.path / "home";
-    const auto xdg_dl = tmp.path / "xdg_downloads";
+#if defined(_WIN32)
+    const auto expected_dl = home / "Downloads";
+#else
+    const auto expected_dl = tmp.path / "xdg_downloads";
+#endif
     ASSERT_TRUE(std::filesystem::create_directories(home));
 
     jumpup::config::DownloadPathEnv dl_env{};
     dl_env.home = home.string();
-    dl_env.xdg_download_dir = xdg_dl.string();
+#if defined(_WIN32)
+    dl_env.user_profile = home.string();
+#else
+    dl_env.xdg_download_dir = expected_dl.string();
+#endif
 
     jumpup::config::JumpUpConfig cfg{};
     cfg.general.save_dir =
         jumpup::config::resolve_default_download_dir(dl_env).string();
-    ASSERT_FALSE(std::filesystem::exists(xdg_dl));
+    ASSERT_FALSE(std::filesystem::exists(expected_dl));
 
     std::istringstream in("\n");
     std::ostringstream out;
     const auto res = jumpup::app::run_first_run_onboarding(
         cfg, in, out, /*interactive=*/true, dl_env);
     ASSERT_TRUE(res.has_value()) << res.error().message;
-    EXPECT_EQ(cfg.general.save_dir, xdg_dl.string());
-    EXPECT_TRUE(std::filesystem::is_directory(xdg_dl));
+    EXPECT_EQ(cfg.general.save_dir, expected_dl.string());
+    EXPECT_TRUE(std::filesystem::is_directory(expected_dl));
     EXPECT_NE(out.str().find("Download directory ["), std::string::npos);
 }
 
@@ -845,6 +861,9 @@ TEST(FirstRunOnboardingTest,
     jumpup::config::ConfigPathEnv cfg_env{};
     cfg_env.xdg_config_home = xdg_cfg.string();
     cfg_env.home = home.string();
+#if defined(_WIN32)
+    cfg_env.app_data = xdg_cfg.string();
+#endif
 
     jumpup::app::CliOptions cli{};
     std::vector<std::string> warnings;
@@ -858,6 +877,9 @@ TEST(FirstRunOnboardingTest,
     jumpup::config::DownloadPathEnv dl_env{};
     dl_env.home = home.string();
     dl_env.xdg_download_dir = (tmp.path / "xdg_dl").string();
+#if defined(_WIN32)
+    dl_env.user_profile = home.string();
+#endif
 
     // Provide one invalid line followed immediately by EOF (no trailing valid line).
     std::istringstream in(regular_file.string() + "\n");
@@ -878,17 +900,25 @@ TEST(FirstRunOnboardingTest,
      NonInteractiveModeUsesXdgDefaultWithoutBlockingAndCreatesDirectory) {
     ScopedTempDir tmp("onboarding_non_interactive");
     const auto home = tmp.path / "home";
-    const auto xdg_dl = tmp.path / "non_interactive_dl";
+#if defined(_WIN32)
+    const auto expected_dl = home / "Downloads";
+#else
+    const auto expected_dl = tmp.path / "non_interactive_dl";
+#endif
     ASSERT_TRUE(std::filesystem::create_directories(home));
 
     jumpup::config::DownloadPathEnv dl_env{};
     dl_env.home = home.string();
-    dl_env.xdg_download_dir = xdg_dl.string();
+#if defined(_WIN32)
+    dl_env.user_profile = home.string();
+#else
+    dl_env.xdg_download_dir = expected_dl.string();
+#endif
 
     jumpup::config::JumpUpConfig cfg{};
     cfg.general.save_dir =
         jumpup::config::resolve_default_download_dir(dl_env).string();
-    ASSERT_FALSE(std::filesystem::exists(xdg_dl));
+    ASSERT_FALSE(std::filesystem::exists(expected_dl));
 
     // Empty stream (EOF immediately) would fail in interactive mode, but
     // non-interactive mode must not read from `in` at all.
@@ -897,8 +927,8 @@ TEST(FirstRunOnboardingTest,
     const auto res = jumpup::app::run_first_run_onboarding(
         cfg, in, out, /*interactive=*/false, dl_env);
     ASSERT_TRUE(res.has_value()) << res.error().message;
-    EXPECT_EQ(cfg.general.save_dir, xdg_dl.string());
-    EXPECT_TRUE(std::filesystem::is_directory(xdg_dl));
+    EXPECT_EQ(cfg.general.save_dir, expected_dl.string());
+    EXPECT_TRUE(std::filesystem::is_directory(expected_dl));
 }
 
 TEST(FirstRunOnboardingTest,
@@ -912,10 +942,16 @@ TEST(FirstRunOnboardingTest,
     jumpup::config::ConfigPathEnv cfg_env{};
     cfg_env.xdg_config_home = xdg_cfg.string();
     cfg_env.home = home.string();
+#if defined(_WIN32)
+    cfg_env.app_data = xdg_cfg.string();
+#endif
 
     jumpup::config::DownloadPathEnv dl_env{};
     dl_env.home = home.string();
     dl_env.xdg_download_dir = (tmp.path / "default_xdg_dl").string();
+#if defined(_WIN32)
+    dl_env.user_profile = home.string();
+#endif
 
     // First launch: missing config -> deferred save
     jumpup::app::CliOptions cli{};

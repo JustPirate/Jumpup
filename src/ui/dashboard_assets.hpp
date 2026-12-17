@@ -3381,7 +3381,7 @@ select:focus {
       <div class="toolbar-group">
         <button id="btn-onboarding-prev" type="button" class="btn hidden">Back</button>
 )JUMPUP_HTML",
-    // Chunk 7 (13471 bytes)
+    // Chunk 7 (13460 bytes)
     R"JUMPUP_HTML(        <button id="btn-onboarding-next" type="button" class="btn btn-primary">Next</button>
         <button id="btn-onboarding-finish" type="button" class="btn btn-primary hidden">Finish Setup</button>
       </div>
@@ -3537,6 +3537,7 @@ select:focus {
     addTorrentMode: "magnet",
     selectedBase64: "",
     selectedFileName: "",
+    readingFilePromise: null,
     addingTorrent: false,
     activeTab: "torrents",
     filterStatus: "all",
@@ -3775,10 +3776,10 @@ select:focus {
 
   function popFocus(fallbackEl) {
     while (state.focusStack.length > 0) {
-      var item = state.focusStack.pop();
 )JUMPUP_HTML",
-    // Chunk 8 (13409 bytes)
-    R"JUMPUP_HTML(      if (!item || !item.el) continue;
+    // Chunk 8 (13442 bytes)
+    R"JUMPUP_HTML(      var item = state.focusStack.pop();
+      if (!item || !item.el) continue;
       if (typeof item.el.focus === "function" && isConnectedToDom(item.el)) {
         focusElementSafely(item.el);
         return true;
@@ -4158,10 +4159,19 @@ select:focus {
     if (tab === "settings") refreshSettings();
   }
 
-  async function apiJson(relPath, method, body, opts) {
+  async function refreshCsrfToken() {
+    try {
 )JUMPUP_HTML",
-    // Chunk 9 (13498 bytes)
-    R"JUMPUP_HTML(    var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
+    // Chunk 9 (13415 bytes)
+    R"JUMPUP_HTML(      var res = await apiJson("/api/v1/auth/status", "GET", undefined, { skipAuthRedirect: true });
+      if (res && typeof res === "object" && res.csrf_token) {
+        state.csrfToken = res.csrf_token;
+      }
+    } catch (_e) {}
+  }
+
+  async function apiJson(relPath, method, body, opts) {
+    var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
     var url = cleanPath;
     var upperMethod = (method || "GET").toUpperCase();
     var isMutating = upperMethod === "POST" || upperMethod === "PUT" || upperMethod === "PATCH" || upperMethod === "DELETE";
@@ -4182,6 +4192,11 @@ select:focus {
       data = txt ? JSON.parse(txt) : null;
     } catch (_e) {
       data = null;
+    }
+    if (resp.status === 403 && isMutating && data && data.error_code === "csrf_invalid" && !(opts && opts._csrfRetried)) {
+      await refreshCsrfToken();
+      var retryOpts = Object.assign({}, opts || {}, { _csrfRetried: true });
+      return apiJson(relPath, method, body, retryOpts);
     }
     if (resp.status === 401) {
       var authMsg = humanizeError(data || { error: "Authentication required" });
@@ -4237,39 +4252,10 @@ select:focus {
 
   function getActiveInterfaces(allList) {
     var list = Array.isArray(allList) ? allList : [];
-    var hasActiveTorrents = false;
-    var torrentPeersByWan = Object.create(null);
-    for (var tIdx = 0; tIdx < state.torrents.length; tIdx++) {
-      var tor = state.torrents[tIdx];
-      if (!tor || tor.paused || String(tor.state || "").toLowerCase() === "paused") continue;
-      if ((Number(tor.dl_rate) || 0) > 0 || (Number(tor.ul_rate) || 0) > 0 || (Number(tor.active_peers) || 0) > 0) {
-        hasActiveTorrents = true;
-      }
-      var pMap = tor.peers_by_wan || {};
-      var pKeys = Object.keys(pMap);
-      for (var pk = 0; pk < pKeys.length; pk++) {
-        var wk = pKeys[pk];
-        torrentPeersByWan[wk] = (torrentPeersByWan[wk] || 0) + (Number(pMap[wk]) || 0);
-      }
-    }
-
     var enabledUp = [];
-    var torrentUsed = [];
     for (var i = 0; i < list.length; i++) {
       var inf = list[i];
-      if (!isConnectionActive(inf)) continue;
-      var name = inf.ifname || inf.name || ("iface" + i);
-      enabledUp.push(inf);
-      var hasUsage = (Number(inf.active_peers) || 0) > 0 ||
-        (Number(inf.connecting_peers) || 0) > 0 ||
-        (Number(inf.torrent_rx_bps) || 0) > 0 ||
-        (Number(inf.torrent_tx_bps) || 0) > 0 ||
-        (torrentPeersByWan[name] || 0) > 0;
-      if (hasUsage) torrentUsed.push(inf);
-    }
-
-    if (hasActiveTorrents && torrentUsed.length > 0) {
-      return torrentUsed;
+      if (isConnectionActive(inf)) enabledUp.push(inf);
     }
     return enabledUp;
   }
@@ -4529,9 +4515,7 @@ select:focus {
   // Live Multi-WAN Traffic Flow Topology SVG
   // ============================================================================
 
-)JUMPUP_HTML",
-    // Chunk 10 (13477 bytes)
-    R"JUMPUP_HTML(  function renderTrafficFlow() {
+  function renderTrafficFlow() {
     var svg = $("flow-svg");
     if (!svg) return;
     svg.innerHTML = "";
@@ -4545,7 +4529,9 @@ select:focus {
     var sumEl = $("flow-summary");
     if (sumEl) {
       if (allDown) sumEl.textContent = "Downloads Paused (All Connections Offline)";
-      else if (mptcpOn) sumEl.textContent = "Swarm \u2192 Encrypted Tunnel \u2192 JumpUp";
+)JUMPUP_HTML",
+    // Chunk 10 (13449 bytes)
+    R"JUMPUP_HTML(      else if (mptcpOn) sumEl.textContent = "Swarm \u2192 Encrypted Tunnel \u2192 JumpUp";
       else sumEl.textContent = "Swarm \u2192 Active Connections \u2192 JumpUp";
     }
 
@@ -4813,14 +4799,14 @@ select:focus {
         var dwBytes = g.disk_warn_free_bytes != null ? Number(g.disk_warn_free_bytes) : 1073741824;
         elDw.value = String(Math.round(dwBytes / 1048576));
       }
-)JUMPUP_HTML",
-    // Chunk 11 (13471 bytes)
-    R"JUMPUP_HTML(      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
+      if ($(prefix + "-enable-tcp")) $(prefix + "-enable-tcp").checked = g.enable_tcp !== false;
       if ($(prefix + "-enable-utp")) $(prefix + "-enable-utp").checked = g.enable_utp !== false;
       if ($(prefix + "-enable-dht")) $(prefix + "-enable-dht").checked = g.enable_dht !== false;
       if ($(prefix + "-enable-pex")) $(prefix + "-enable-pex").checked = g.enable_pex !== false;
       if ($(prefix + "-enable-lsd")) $(prefix + "-enable-lsd").checked = Boolean(g.enable_lsd);
-      if ($(prefix + "-enable-upnp")) $(prefix + "-enable-upnp").checked = Boolean(g.enable_upnp);
+)JUMPUP_HTML",
+    // Chunk 11 (13488 bytes)
+    R"JUMPUP_HTML(      if ($(prefix + "-enable-upnp")) $(prefix + "-enable-upnp").checked = Boolean(g.enable_upnp);
       if ($(prefix + "-enable-natpmp")) $(prefix + "-enable-natpmp").checked = Boolean(g.enable_natpmp);
       if ($(prefix + "-enable-notifications")) $(prefix + "-enable-notifications").checked = g.enable_notifications !== false;
       if ($(prefix + "-pause-on-disk-full")) $(prefix + "-pause-on-disk-full").checked = g.pause_on_disk_full !== false;
@@ -5144,9 +5130,7 @@ select:focus {
     var nameStack = makeEl("div", "iface-stack");
     var friendlyEl = makeEl("span", "iface-friendly", friendlyIfaceLabel(iface));
     var subNameEl = makeEl("span", "iface-sub", name);
-)JUMPUP_HTML",
-    // Chunk 12 (13498 bytes)
-    R"JUMPUP_HTML(    nameStack.appendChild(friendlyEl);
+    nameStack.appendChild(friendlyEl);
     nameStack.appendChild(subNameEl);
     nameCell.appendChild(swatch);
     nameCell.appendChild(nameStack);
@@ -5161,7 +5145,9 @@ select:focus {
 
     // Col 4: Speed (↓ / ↑)
     var speedCell = makeEl("div", "wan-cell-stack mono");
-    var dlEl = makeEl("span", "", "\u2193 0 B/s");
+)JUMPUP_HTML",
+    // Chunk 12 (13413 bytes)
+    R"JUMPUP_HTML(    var dlEl = makeEl("span", "", "\u2193 0 B/s");
     var ulEl = makeEl("span", "muted-text", "\u2191 0 B/s");
     speedCell.appendChild(dlEl);
     speedCell.appendChild(ulEl);
@@ -5458,9 +5444,7 @@ select:focus {
     var allBtn = makeEl("button", "wan-filter-btn" + (state.filterWan === "ALL" ? " active" : ""), "All Connections");
     allBtn.type = "button";
     allBtn.setAttribute("data-wan", "ALL");
-)JUMPUP_HTML",
-    // Chunk 13 (13499 bytes)
-    R"JUMPUP_HTML(    allBtn.addEventListener("click", function() {
+    allBtn.addEventListener("click", function() {
       state.filterWan = "ALL";
       renderWanFilterChips();
       renderInterfaces(state.interfaces);
@@ -5472,7 +5456,9 @@ select:focus {
       (function(inf, idx) {
         var name = inf.ifname || inf.name || ("iface" + idx);
         var label = friendlyIfaceLabel(inf);
-        var btn = makeEl("button", "wan-filter-btn" + (state.filterWan === name ? " active" : ""));
+)JUMPUP_HTML",
+    // Chunk 13 (13500 bytes)
+    R"JUMPUP_HTML(        var btn = makeEl("button", "wan-filter-btn" + (state.filterWan === name ? " active" : ""));
         btn.type = "button";
         btn.setAttribute("data-wan", name);
         btn.title = label + " (" + name + ")";
@@ -5819,9 +5805,7 @@ select:focus {
       if (w !== "ALL") {
         var pbw = t.peers_by_wan || {};
         if (!(Number(pbw[w]) > 0)) continue;
-)JUMPUP_HTML",
-    // Chunk 14 (13478 bytes)
-    R"JUMPUP_HTML(      }
+      }
       if (q) {
         var hay = (String(t.name || "") + " " + String(t.infohash || "") + " " + String(t.id || "")).toLowerCase();
         if (hay.indexOf(q) === -1) continue;
@@ -5834,7 +5818,9 @@ select:focus {
       var va, vb;
       if (key === "name") {
         va = String(a.name || a.id || "").toLowerCase();
-        vb = String(b.name || b.id || "").toLowerCase();
+)JUMPUP_HTML",
+    // Chunk 14 (13488 bytes)
+    R"JUMPUP_HTML(        vb = String(b.name || b.id || "").toLowerCase();
         return va < vb ? -dir : (va > vb ? dir : 0);
       }
       if (key === "state") {
@@ -6175,9 +6161,7 @@ select:focus {
         tr.appendChild(tdProg);
 
         // 4. Status
-)JUMPUP_HTML",
-    // Chunk 15 (13466 bytes)
-    R"JUMPUP_HTML(        var tdState = document.createElement("td");
+        var tdState = document.createElement("td");
         tdState.appendChild(makeEl("span", cls.pillCls, cls.label));
         tr.appendChild(tdState);
 
@@ -6187,7 +6171,9 @@ select:focus {
         var ul = Number(t.ul_rate) || 0;
         var spStack = makeEl("div", "speed-stack mono num-cell");
         if (dl > 0 || ul > 0) {
-          if (dl > 0) spStack.appendChild(makeEl("span", "", "\u2193 " + fmtRate(dl)));
+)JUMPUP_HTML",
+    // Chunk 15 (13479 bytes)
+    R"JUMPUP_HTML(          if (dl > 0) spStack.appendChild(makeEl("span", "", "\u2193 " + fmtRate(dl)));
           if (ul > 0) spStack.appendChild(makeEl("span", dl > 0 ? "speed-ul-sub" : "", "\u2191 " + fmtRate(ul)));
         } else {
           spStack.appendChild(makeEl("span", "muted-text", "\u2014"));
@@ -6511,9 +6497,7 @@ select:focus {
     var ulPeakEl = $("insp-speed-ul-peak");
     var dlAvgEl = $("insp-speed-dl-avg");
     var ymaxEl = $("insp-speed-ymax");
-)JUMPUP_HTML",
-    // Chunk 16 (13464 bytes)
-    R"JUMPUP_HTML(    var ymidEl = $("insp-speed-ymid");
+    var ymidEl = $("insp-speed-ymid");
     var dlLine = $("insp-speed-dl-line");
     var ulLine = $("insp-speed-ul-line");
     var dlArea = $("insp-speed-dl-area");
@@ -6529,7 +6513,9 @@ select:focus {
     var peakDl = 0;
     var peakUl = 0;
     var sumDl = 0;
-    for (var i = 0; i < hist.length; i++) {
+)JUMPUP_HTML",
+    // Chunk 16 (13484 bytes)
+    R"JUMPUP_HTML(    for (var i = 0; i < hist.length; i++) {
       if (hist[i].dl > peakDl) peakDl = hist[i].dl;
       if (hist[i].ul > peakUl) peakUl = hist[i].ul;
       sumDl += hist[i].dl;
@@ -6837,35 +6823,61 @@ select:focus {
     setAddTorrentMode("file");
     if ($("magnet-input")) $("magnet-input").value = "";
     var reader = new FileReader();
-    reader.onload = function() {
-      var res = String(reader.result || "");
-      var comma = res.indexOf(",");
-      state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
-      state.selectedFileName = file.name || "selected.torrent";
-      if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
-      if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
-    };
+    state.selectedBase64 = "";
+    state.selectedFileName = file.name || "selected.torrent";
+    if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
+    if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
+    state.readingFilePromise = new Promise(function(resolve) {
+      reader.onload = function() {
+        var res = String(reader.result || "");
+        var comma = res.indexOf(",");
+        state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
+        state.readingFilePromise = null;
+        resolve();
+      };
+      reader.onerror = function() {
+        state.selectedBase64 = "";
+        state.readingFilePromise = null;
+        resolve();
+      };
+    });
     reader.readAsDataURL(file);
   }
 
   function clearSelectedFile() {
     state.selectedBase64 = "";
     state.selectedFileName = "";
+    state.readingFilePromise = null;
     if ($("file-picker")) $("file-picker").value = "";
     if ($("file-chosen-name")) $("file-chosen-name").textContent = "";
-)JUMPUP_HTML",
-    // Chunk 17 (13500 bytes)
-    R"JUMPUP_HTML(    if ($("btn-clear-file")) $("btn-clear-file").classList.add("hidden");
+    if ($("btn-clear-file")) $("btn-clear-file").classList.add("hidden");
   }
 
   async function submitAddTorrent() {
-    if (state.addingTorrent) return;
+)JUMPUP_HTML",
+    // Chunk 17 (13495 bytes)
+    R"JUMPUP_HTML(    if (state.addingTorrent) return;
     var magEl = $("magnet-input");
     var dirEl = $("save-dir-input");
+    var btn = $("btn-add-torrent");
+    var origBtnLabel = btn ? btn.textContent : "Add Torrent";
     var magnet = magEl ? magEl.value.trim() : "";
     var saveDir = dirEl ? dirEl.value.trim() : "";
 
     var isFileMode = state.addTorrentMode === "file";
+    if (isFileMode && state.readingFilePromise) {
+      state.addingTorrent = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Adding\u2026";
+      }
+      await state.readingFilePromise;
+      state.addingTorrent = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origBtnLabel;
+      }
+    }
     if (isFileMode) {
       if (!state.selectedBase64) {
         toast("Choose a .torrent file to add.", "warn");
@@ -6882,21 +6894,27 @@ select:focus {
     var payload = isFileMode ? { torrent_base64: state.selectedBase64 } : { magnet: magnet };
     if (saveDir) payload.save_dir = saveDir;
     state.addingTorrent = true;
-    var btn = $("btn-add-torrent");
-    if (btn) btn.disabled = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Adding\u2026";
+    }
     try {
       var res = await apiJson("/api/v1/torrents", "POST", payload);
       if (magEl) magEl.value = "";
       clearSelectedFile();
       closeAddModal();
-      toast("Added: " + ((res && (res.name || res.infohash)) || "OK"), "success");
+      var label = (res && (res.name || res.infohash)) || "OK";
+      toast(res && res.already_existed ? ("Already in queue: " + label) : ("Added: " + label), "success");
       refreshTorrents();
       refreshStatusOnly();
     } catch (err) {
       toast("Add failed: " + humanizeError(err), "error");
     } finally {
       state.addingTorrent = false;
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origBtnLabel;
+      }
     }
   }
 
@@ -7192,7 +7210,9 @@ select:focus {
         top.appendChild(left);
 
         var btnEn = makeEl("button", isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger", isDisabled ? "Enable" : "Pause");
-        btnEn.type = "button";
+)JUMPUP_HTML",
+    // Chunk 18 (13478 bytes)
+    R"JUMPUP_HTML(        btnEn.type = "button";
         btnEn.setAttribute("data-onb-toggle", name);
         btnEn.addEventListener("click", async function() {
           var action = isDisabled ? "enable" : "disable";
@@ -7202,9 +7222,7 @@ select:focus {
             if (upd) {
               for (var k = 0; k < state.interfaces.length; k++) {
                 var cur = state.interfaces[k];
-)JUMPUP_HTML",
-    // Chunk 18 (13496 bytes)
-    R"JUMPUP_HTML(                if ((cur.ifname || cur.name) === name || (cur.native_id && cur.native_id === routeId)) {
+                if ((cur.ifname || cur.name) === name || (cur.native_id && cur.native_id === routeId)) {
                   state.interfaces[k] = upd;
                   break;
                 }
@@ -7538,7 +7556,9 @@ select:focus {
       toast("Enter a new folder name", "warn");
       return;
     }
-    var btn = $("btn-dir-mkdir");
+)JUMPUP_HTML",
+    // Chunk 19 (13473 bytes)
+    R"JUMPUP_HTML(    var btn = $("btn-dir-mkdir");
     if (btn) btn.disabled = true;
     try {
       var res = await apiJson("/api/v1/fs/mkdir", "POST", {
@@ -7554,9 +7574,7 @@ select:focus {
       toast("Failed to create folder: " + humanizeError(err), "error");
     } finally {
       if (btn) btn.disabled = false;
-)JUMPUP_HTML",
-    // Chunk 19 (13487 bytes)
-    R"JUMPUP_HTML(    }
+    }
   }
 
   async function openNativeDirPicker() {
@@ -7868,7 +7886,9 @@ select:focus {
     if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
     if (tasks[2].status === "fulfilled" && tasks[2].value) { anyOk = true; renderTorrents(tasks[2].value.torrents || tasks[2].value); }
     if (tasks[3].status === "fulfilled" && tasks[3].value) { anyOk = true; renderAlerts(tasks[3].value.alerts || []); }
-    if (tasks[4].status === "fulfilled" && tasks[4].value) { anyOk = true; renderMptcp(tasks[4].value); }
+)JUMPUP_HTML",
+    // Chunk 20 (13482 bytes)
+    R"JUMPUP_HTML(    if (tasks[4].status === "fulfilled" && tasks[4].value) { anyOk = true; renderMptcp(tasks[4].value); }
     if (tasks[5].status === "fulfilled" && tasks[5].value) { anyOk = true; renderGeneralSettings(tasks[5].value); }
 
     if (!anyOk && !state.hadLiveSuccess) {
@@ -7877,9 +7897,7 @@ select:focus {
       var retryBtn = $("btn-offline-retry");
       if (retryBtn) retryBtn.classList.remove("hidden");
       var offBanner = $("offline-banner");
-)JUMPUP_HTML",
-    // Chunk 20 (13472 bytes)
-    R"JUMPUP_HTML(      if (offBanner) offBanner.classList.remove("hidden");
+      if (offBanner) offBanner.classList.remove("hidden");
     }
   }
 
@@ -7907,6 +7925,7 @@ select:focus {
       state.wsConnected = true;
       state.wsReconnecting = false;
       updateHeaderStatusBadge();
+      refreshCsrfToken();
       if (state.pollTimer) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
@@ -8191,7 +8210,9 @@ select:focus {
     document.addEventListener("click", function(ev) {
       if (!state.moreFiltersOpen) return;
       var wrap = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".more-filters-wrap") : null;
-      if (!wrap) setMoreFiltersOpen(false);
+)JUMPUP_HTML",
+    // Chunk 21 (10576 bytes)
+    R"JUMPUP_HTML(      if (!wrap) setMoreFiltersOpen(false);
     });
 
     var fltBtns = document.querySelectorAll(".filter-btn");
@@ -8205,9 +8226,7 @@ select:focus {
             var bdf = fltBtns[j].getAttribute("data-filter");
             if (bdf) fltBtns[j].classList.toggle("active", fltBtns[j] === btn);
           }
-)JUMPUP_HTML",
-    // Chunk 21 (10025 bytes)
-    R"JUMPUP_HTML(          setMoreFiltersOpen(false, true);
+          setMoreFiltersOpen(false, true);
           renderTorrents(state.torrents);
         });
       })(fltBtns[f]);

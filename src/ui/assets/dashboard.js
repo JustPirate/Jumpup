@@ -40,6 +40,7 @@
     addTorrentMode: "magnet",
     selectedBase64: "",
     selectedFileName: "",
+    readingFilePromise: null,
     addingTorrent: false,
     activeTab: "torrents",
     filterStatus: "all",
@@ -659,6 +660,15 @@
     if (tab === "settings") refreshSettings();
   }
 
+  async function refreshCsrfToken() {
+    try {
+      var res = await apiJson("/api/v1/auth/status", "GET", undefined, { skipAuthRedirect: true });
+      if (res && typeof res === "object" && res.csrf_token) {
+        state.csrfToken = res.csrf_token;
+      }
+    } catch (_e) {}
+  }
+
   async function apiJson(relPath, method, body, opts) {
     var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
     var url = cleanPath;
@@ -681,6 +691,11 @@
       data = txt ? JSON.parse(txt) : null;
     } catch (_e) {
       data = null;
+    }
+    if (resp.status === 403 && isMutating && data && data.error_code === "csrf_invalid" && !(opts && opts._csrfRetried)) {
+      await refreshCsrfToken();
+      var retryOpts = Object.assign({}, opts || {}, { _csrfRetried: true });
+      return apiJson(relPath, method, body, retryOpts);
     }
     if (resp.status === 401) {
       var authMsg = humanizeError(data || { error: "Authentication required" });
@@ -736,39 +751,10 @@
 
   function getActiveInterfaces(allList) {
     var list = Array.isArray(allList) ? allList : [];
-    var hasActiveTorrents = false;
-    var torrentPeersByWan = Object.create(null);
-    for (var tIdx = 0; tIdx < state.torrents.length; tIdx++) {
-      var tor = state.torrents[tIdx];
-      if (!tor || tor.paused || String(tor.state || "").toLowerCase() === "paused") continue;
-      if ((Number(tor.dl_rate) || 0) > 0 || (Number(tor.ul_rate) || 0) > 0 || (Number(tor.active_peers) || 0) > 0) {
-        hasActiveTorrents = true;
-      }
-      var pMap = tor.peers_by_wan || {};
-      var pKeys = Object.keys(pMap);
-      for (var pk = 0; pk < pKeys.length; pk++) {
-        var wk = pKeys[pk];
-        torrentPeersByWan[wk] = (torrentPeersByWan[wk] || 0) + (Number(pMap[wk]) || 0);
-      }
-    }
-
     var enabledUp = [];
-    var torrentUsed = [];
     for (var i = 0; i < list.length; i++) {
       var inf = list[i];
-      if (!isConnectionActive(inf)) continue;
-      var name = inf.ifname || inf.name || ("iface" + i);
-      enabledUp.push(inf);
-      var hasUsage = (Number(inf.active_peers) || 0) > 0 ||
-        (Number(inf.connecting_peers) || 0) > 0 ||
-        (Number(inf.torrent_rx_bps) || 0) > 0 ||
-        (Number(inf.torrent_tx_bps) || 0) > 0 ||
-        (torrentPeersByWan[name] || 0) > 0;
-      if (hasUsage) torrentUsed.push(inf);
-    }
-
-    if (hasActiveTorrents && torrentUsed.length > 0) {
-      return torrentUsed;
+      if (isConnectionActive(inf)) enabledUp.push(inf);
     }
     return enabledUp;
   }
@@ -3322,20 +3308,31 @@
     setAddTorrentMode("file");
     if ($("magnet-input")) $("magnet-input").value = "";
     var reader = new FileReader();
-    reader.onload = function() {
-      var res = String(reader.result || "");
-      var comma = res.indexOf(",");
-      state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
-      state.selectedFileName = file.name || "selected.torrent";
-      if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
-      if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
-    };
+    state.selectedBase64 = "";
+    state.selectedFileName = file.name || "selected.torrent";
+    if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
+    if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
+    state.readingFilePromise = new Promise(function(resolve) {
+      reader.onload = function() {
+        var res = String(reader.result || "");
+        var comma = res.indexOf(",");
+        state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
+        state.readingFilePromise = null;
+        resolve();
+      };
+      reader.onerror = function() {
+        state.selectedBase64 = "";
+        state.readingFilePromise = null;
+        resolve();
+      };
+    });
     reader.readAsDataURL(file);
   }
 
   function clearSelectedFile() {
     state.selectedBase64 = "";
     state.selectedFileName = "";
+    state.readingFilePromise = null;
     if ($("file-picker")) $("file-picker").value = "";
     if ($("file-chosen-name")) $("file-chosen-name").textContent = "";
     if ($("btn-clear-file")) $("btn-clear-file").classList.add("hidden");
@@ -3345,10 +3342,25 @@
     if (state.addingTorrent) return;
     var magEl = $("magnet-input");
     var dirEl = $("save-dir-input");
+    var btn = $("btn-add-torrent");
+    var origBtnLabel = btn ? btn.textContent : "Add Torrent";
     var magnet = magEl ? magEl.value.trim() : "";
     var saveDir = dirEl ? dirEl.value.trim() : "";
 
     var isFileMode = state.addTorrentMode === "file";
+    if (isFileMode && state.readingFilePromise) {
+      state.addingTorrent = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Adding\u2026";
+      }
+      await state.readingFilePromise;
+      state.addingTorrent = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origBtnLabel;
+      }
+    }
     if (isFileMode) {
       if (!state.selectedBase64) {
         toast("Choose a .torrent file to add.", "warn");
@@ -3365,21 +3377,27 @@
     var payload = isFileMode ? { torrent_base64: state.selectedBase64 } : { magnet: magnet };
     if (saveDir) payload.save_dir = saveDir;
     state.addingTorrent = true;
-    var btn = $("btn-add-torrent");
-    if (btn) btn.disabled = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Adding\u2026";
+    }
     try {
       var res = await apiJson("/api/v1/torrents", "POST", payload);
       if (magEl) magEl.value = "";
       clearSelectedFile();
       closeAddModal();
-      toast("Added: " + ((res && (res.name || res.infohash)) || "OK"), "success");
+      var label = (res && (res.name || res.infohash)) || "OK";
+      toast(res && res.already_existed ? ("Already in queue: " + label) : ("Added: " + label), "success");
       refreshTorrents();
       refreshStatusOnly();
     } catch (err) {
       toast("Add failed: " + humanizeError(err), "error");
     } finally {
       state.addingTorrent = false;
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origBtnLabel;
+      }
     }
   }
 
@@ -4384,6 +4402,7 @@
       state.wsConnected = true;
       state.wsReconnecting = false;
       updateHeaderStatusBadge();
+      refreshCsrfToken();
       if (state.pollTimer) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;

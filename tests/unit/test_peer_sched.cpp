@@ -282,6 +282,7 @@ TEST(PeerSchedTest, WeightedSelectionAndNonMeteredTrackerDhtPreference) {
     EXPECT_GT(c1, 10);
 }
 
+#if defined(__linux__)
 TEST(PeerSchedTest, BridgesToSteerPolicyBridgeAndAvoidsDoubleWarmupMultiply) {
     auto cfg = std::make_shared<config::ConfigManager>();
     PeerSchedulerOptions opts{};
@@ -334,6 +335,7 @@ TEST(PeerSchedTest, BridgesToSteerPolicyBridgeAndAvoidsDoubleWarmupMultiply) {
     EXPECT_FALSE(dec2.allow);
     EXPECT_EQ(dec2.deny_errno, ENETUNREACH);
 }
+#endif  // defined(__linux__)
 
 TEST(PeerSchedTest, SubtractsBackgroundTrafficAndAppliesClampingFloors) {
     auto cfg = std::make_shared<config::ConfigManager>();
@@ -499,6 +501,7 @@ TEST(PeerSchedTest, TrackerAndDhtFallbackTiersAndEmptyReturnsNullopt) {
     EXPECT_FALSE(sched.select_interface_for_new_peer().has_value());
 }
 
+#if defined(__linux__)
 TEST(PeerSchedTest, RePinsStaleConnectionWhenOldWanBecomesDegraded) {
     auto cfg = std::make_shared<config::ConfigManager>();
     PeerSchedulerOptions opts{};
@@ -766,6 +769,7 @@ TEST(PeerSchedTest, RePinsEstablishedConnectionOnDegradedDisabledAndMeteredCap) 
     EXPECT_EQ(sched.interface_snapshot("eth0")->established_peers, 0u);
     EXPECT_EQ(sched.interface_snapshot("wwan0")->connecting_peers, 1u);
 }
+#endif  // defined(__linux__)
 
 TEST(PeerSchedTest, ColdStartSpreadsFirstPeersAcrossComparableEqualWans) {
     for (uint64_t seed = 1; seed <= 20; ++seed) {

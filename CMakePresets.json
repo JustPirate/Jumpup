@@ -101,6 +101,7 @@
       "description": "Configure JumpUp on Windows using MSVC without Boost/libtorrent.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -110,7 +111,8 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "JUMPUP_ENABLE_ENGINE": "OFF",
         "JUMPUP_BUILD_TESTS": "ON",
-        "VCPKG_MANIFEST_MODE": "OFF"
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_MODE": "ON"
       }
     },
     {

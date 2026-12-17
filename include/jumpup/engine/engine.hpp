@@ -389,6 +389,11 @@ private:
                                   lt::resume_data_flags_t flags);
     void flush_resume_state_on_shutdown();
     void restore_persisted_torrents();
+    void enqueue_tracker_hostname_resolution(
+        std::vector<std::string> trackers,
+        std::vector<std::pair<std::string, int>> dht_nodes,
+        std::vector<std::string> handle_trackers);
+    void dns_loop();
     void pump_loop();
     void run_disk_check_internal(bool force_enospc = false,
                                  const std::filesystem::path& enospc_dir = {});
@@ -437,6 +442,17 @@ private:
     std::size_t pending_resume_saves_ = 0;
     bool shutting_down_resume_ = false;
     std::thread pump_thread_{};
+
+    struct PendingTrackerDns {
+        std::vector<std::string> trackers{};
+        std::vector<std::pair<std::string, int>> dht_nodes{};
+        std::vector<std::string> handle_trackers{};
+    };
+    std::mutex dns_mutex_{};
+    std::condition_variable dns_cv_{};
+    bool dns_stop_requested_ = false;
+    std::deque<PendingTrackerDns> pending_tracker_dns_{};
+    std::thread dns_thread_{};
 
     std::atomic<bool> all_wans_down_paused_{false};
     std::atomic<bool> warned_strict_unmarked_{false};

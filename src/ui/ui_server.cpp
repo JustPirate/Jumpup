@@ -641,11 +641,7 @@ std::string getenv_nonempty_str(const char* name) {
 }
 
 bool is_dir_writable(const std::filesystem::path& dir) noexcept {
-#if defined(_WIN32)
-    return ::_waccess(dir.c_str(), 2) == 0;
-#else
-    return ::access(dir.c_str(), W_OK | X_OK) == 0;
-#endif
+    return config::is_directory_writable(dir);
 }
 
 std::optional<std::filesystem::path> expand_browse_path(std::string_view raw) {
