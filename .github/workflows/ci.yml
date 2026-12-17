@@ -297,8 +297,6 @@ jobs:
 
   build-windows-msvc-engine:
     runs-on: windows-latest
-    env:
-      VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-archives,readwrite"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -319,6 +317,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:RUNNER_TEMP\vcpkg-archives,readwrite"
           cmake -B build-msvc-engine -G Ninja `
             -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
