@@ -40,3 +40,6 @@ hello.pub
 # Python
 __pycache__/
 *.pyc
+
+# Local design-tool cache
+.impeccable/
