@@ -5,6 +5,11 @@
 #include <fstream>
 #include <libmnl/libmnl.h>
 #include <net/if.h>  // Must precede <linux/if.h> for glibc/UAPI compat
+
+// libmnl < 1.0.5 (e.g., Debian bookworm) omits MNL_SOCKET_DUMP_SIZE (32 KiB).
+#ifndef MNL_SOCKET_DUMP_SIZE
+#define MNL_SOCKET_DUMP_SIZE 32768
+#endif
 #include <linux/if.h>
 #include <linux/if_link.h>
 #include <linux/netlink.h>
