@@ -1341,10 +1341,15 @@
     tourVideo.addEventListener("pause", syncTourPlayUi);
     tourVideo.addEventListener("ended", syncTourPlayUi);
     tourVideo.addEventListener("volumechange", syncTourMuteUi);
-    tourVideo.addEventListener("error", () => {
+    const handleTourVideoError = () => {
       tourVideoError = true;
       setLowBandwidth(lowBandwidthMode, false, "Video stream could not be loaded; displaying poster and storyboard.");
-    });
+    };
+    tourVideo.addEventListener("error", handleTourVideoError);
+    const lastSource = tourVideo.querySelector("source:last-of-type");
+    if (lastSource) {
+      lastSource.addEventListener("error", handleTourVideoError);
+    }
     if (tourVideo.textTracks && typeof tourVideo.textTracks.addEventListener === "function") {
       tourVideo.textTracks.addEventListener("addtrack", syncCaptionsTrack);
     }

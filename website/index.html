@@ -298,7 +298,7 @@
               <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="0">00:00 – 00:05.5</button> Multi-WAN discovery and direct <code>SO_MARK</code> policy routing across Ethernet, Wi-Fi, USB tether, and 5G/LTE routing tables 202 to 205.</li>
               <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="5.5">00:05.5 – 00:11.5</button> Embedded local Web UI with live per-WAN throughput telemetry, Dark and Light themes, and instant queue controls (illustrative UI preview from <code>jumpup_ui_browser_harness</code>).</li>
               <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="11.5">00:11.5 – 00:17.5</button> Per-torrent Inspector and Connections drawer: inspect TCP and uTP peer pinning, tracker health, and metered WAN caps.</li>
-              <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="17.5">00:17.5 – 00:23.0</button> Unprivileged <code>jumpup</code> daemon paired with <code>jumpup-nethelper</code> <code>nftables</code> anti-leak drops and verified <code>E1</code>, <code>E1b</code>, and <code>E3</code> dual-WAN recovery: <code>42.483 Mbps</code> average, <code>59.436 Mbps</code> peak.</li>
+              <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="17.5">00:17.5 – 00:23.0</button> Unprivileged <code>jumpup</code> daemon paired with <code>jumpup-nethelper</code> <code>nftables</code> anti-leak drops and verified <code>E1</code>, <code>E1b</code>, and <code>E3</code> dual-WAN runs: <code>42.483 Mbps</code> average, <code>59.436 Mbps</code> peak.</li>
             </ol>
           </div>
         </div>
@@ -1353,7 +1353,7 @@ jumpup-launch</pre>
               </div>
               <div class="bench-bar-col">
                 <div class="bench-bar-track">
-                  <div class="bench-bar-fill bench-bar-e1" id="bench-fill-e1" style="width: 63.7%"></div>
+                  <div class="bench-bar-fill bench-bar-e1" id="bench-fill-e1" style="width: 63.09%"></div>
                 </div>
               </div>
               <div class="bench-val-col mono" id="bench-val-e1">37.853 Mbps</div>
@@ -1366,7 +1366,7 @@ jumpup-launch</pre>
               </div>
               <div class="bench-bar-col">
                 <div class="bench-bar-track">
-                  <div class="bench-bar-fill bench-bar-e1b" id="bench-fill-e1b" style="width: 68.2%"></div>
+                  <div class="bench-bar-fill bench-bar-e1b" id="bench-fill-e1b" style="width: 67.54%"></div>
                 </div>
               </div>
               <div class="bench-val-col mono" id="bench-val-e1b">40.526 Mbps</div>
@@ -1379,7 +1379,7 @@ jumpup-launch</pre>
               </div>
               <div class="bench-bar-col">
                 <div class="bench-bar-track">
-                  <div class="bench-bar-fill bench-bar-e3" id="bench-fill-e3" style="width: 71.5%"></div>
+                  <div class="bench-bar-fill bench-bar-e3" id="bench-fill-e3" style="width: 70.81%"></div>
                 </div>
               </div>
               <div class="bench-val-col mono" id="bench-val-e3">42.483 Mbps</div>
@@ -1515,67 +1515,6 @@ jumpup-launch</pre>
           <h2>Read the source. Verify every claim.</h2>
           <p class="section-lead">
             Full specifications, dependency audits, packaging guides, and engineering rules on <code>origin/main</code>.
-          </p>
-        </div>
-
-        <!-- Real-Data Physical Dual-WAN Benchmark Visualizer (docs/TEST_RESULTS.md §4) -->
-        <div class="bench-visualizer reveal" id="benchmark-visualizer">
-          <div class="bench-head">
-            <div>
-              <h3>Controlled Dual-WAN Benchmark Comparison (<code>2026-12-25</code>)</h3>
-              <p class="panel-sub">
-                Measured on Arch Linux kernel <code>7.3.9-arch1-1</code> downloading <code>debian-13.8.0-amd64-netinst.iso</code> (<code>794,820,608 B</code>, SHA-256 verified). Remaining hardware experiments (<code>E2</code>, <code>E4</code>–<code>E10</code>) are explicitly marked <code>NOT TESTED</code> in the register below.
-              </p>
-            </div>
-            <div class="pill-group" role="group" aria-label="Benchmark comparison metric">
-              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="avg" aria-pressed="true">Average Throughput (Mbps)</button>
-              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="peak" aria-pressed="false">Peak Throughput (Mbps)</button>
-              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="time" aria-pressed="false">Completion Time (s)</button>
-            </div>
-          </div>
-
-          <div class="bench-chart" id="bench-chart" aria-live="polite">
-            <div class="bench-row" data-bench-id="E1">
-              <div class="bench-label-col">
-                <strong><code>E1</code> · <code>wlan0</code> Wi-Fi Only</strong>
-                <span class="bench-sub mono">9.22% CPU · 45.14 MiB RSS</span>
-              </div>
-              <div class="bench-bar-col">
-                <div class="bench-bar-track">
-                  <div class="bench-bar-fill bench-bar-e1" id="bench-fill-e1" style="width: 63.7%"></div>
-                </div>
-              </div>
-              <div class="bench-val-col mono" id="bench-val-e1">37.853 Mbps</div>
-            </div>
-
-            <div class="bench-row" data-bench-id="E1b">
-              <div class="bench-label-col">
-                <strong><code>E1b</code> · <code>enp0s20f0u2</code> USB Tether Only</strong>
-                <span class="bench-sub mono">16.96% CPU · 43.89 MiB RSS</span>
-              </div>
-              <div class="bench-bar-col">
-                <div class="bench-bar-track">
-                  <div class="bench-bar-fill bench-bar-e1b" id="bench-fill-e1b" style="width: 68.2%"></div>
-                </div>
-              </div>
-              <div class="bench-val-col mono" id="bench-val-e1b">40.526 Mbps</div>
-            </div>
-
-            <div class="bench-row" data-bench-id="E3">
-              <div class="bench-label-col">
-                <strong><code>E3</code> · <code>wlan0 + enp0s20f0u2</code> Dual-WAN</strong>
-                <span class="bench-sub mono" id="bench-e3-breakdown">wlan0 12.404 avg / 28.863 peak + USB 30.079 avg / 46.289 peak · 13.13% CPU · 47.35 MiB RSS</span>
-              </div>
-              <div class="bench-bar-col">
-                <div class="bench-bar-track">
-                  <div class="bench-bar-fill bench-bar-e3" id="bench-fill-e3" style="width: 71.5%"></div>
-                </div>
-              </div>
-              <div class="bench-val-col mono" id="bench-val-e3">42.483 Mbps</div>
-            </div>
-          </div>
-          <p class="panel-note" id="bench-summary-note">
-            Showing average throughput (Mbps) from <code>docs/TEST_RESULTS.md</code> §4. Dual-WAN <code>E3</code> reached <code>42.483 Mbps</code> average and <code>59.436 Mbps</code> peak, finishing in <code>183.23s</code>.
           </p>
         </div>
 
