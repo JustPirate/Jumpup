@@ -3,7 +3,11 @@
 #include "jumpup/common/crypto.hpp"
 #include "jumpup/platform/types.hpp"
 
+#if __has_include(<toml++/toml.hpp>)
 #include <toml++/toml.hpp>
+#else
+#include <toml++/toml.h>
+#endif
 
 #include <atomic>
 #include <cctype>
