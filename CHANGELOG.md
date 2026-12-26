@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Brand logo & cross-platform app icons (`docs/assets/jumpup-logo*.png`, `packaging/icons/jumpup.{svg,ico,icns}`, Web UI `.brand-mark`, `/icon-192.png` & `/icon-512.png` PWA manifest icons, and SNI `IconPixmap` fallback in `src/platform/linux/tray_sni.cpp`)
+- `THIRD_PARTY_NOTICES.md` with explicit OpenSSL linking exception for non-`libnftables` targets and corresponding-source archive bundling in `.github/workflows/release.yml`
+- Strict `0600`/`0700` file permissions in `config::save_config()` and `0600` POSIX permissions on `TelemetryStream` `AF_UNIX` sockets
+- IPv4 non-usable WAN filtering (`0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255`) in `is_usable_wan_ipv4()`
+
+### Changed
+- Decoupled `jumpup` daemon binary from `jumpup_platform_linux_fw` / `libnftables` (`cmake/daemon.cmake`, `src/app/main.cpp`), routing all Linux `ip rule`/`nftables` operations through `jumpup-nethelper` (including direct `--stdio` spawn when elevated)
+- Updated `packaging/desktop/jumpup.desktop.in` `OpenWebUI` action to invoke `jumpup-launch` instead of hardcoding `xdg-open http://127.0.0.1:8080`
+- Switched Linux portable/AppImage CI builds (`release.yml`) to `debian:bookworm` (`glibc 2.36`) with pinned `appimagetool` `1.9.1` SHA-256 verification and `~ubuntu24.04` `.deb` versioning; scoped v1.0 GA to Linux (`x86_64`) with Windows/macOS builds designated **Beta / Preview**
+
+### Fixed
+- **Audit Bugfix Pass (`BUG-01`–`BUG-50`, [docs/BUG_REPORT.md](docs/BUG_REPORT.md)):**
+  - **Socket steering & DNS/RST anti-leak (`BUG-01`, `BUG-02`, `BUG-15`, `BUG-42`):** Added `sendto()`, `sendmsg()`, and `getaddrinfo()` hooks (`libjumpup_steer.so` now exports `9` symbols) plus `CrossIfaceSourceGuard` (`RouteManager`/`nftables_builder`) to block DNS leaks and orphaned cross-WAN kernel TCP `RST` packets in consumer mode; fixed `::ffff:a.b.c.d` MPTCP redirect and high-FD (`>= 65536`) `HookKind::Close` tracking.
+  - **Thread-safety & lifecycle races (`BUG-03`–`BUG-09`, `BUG-17`–`BUG-20`, `BUG-32`, `BUG-33`, `BUG-40`):** Serialized `RecoveryManager::execute_actions()`, fixed `MptcpManager` probe/lifecycle/fwmark cleanup races, ordered `NetDiscover::start()` initial sync & cleared stale `cached_gateways_`, offloaded Linux/Windows tray callbacks so `stop()` from callbacks is safe and restartable, and fixed Windows WFP transaction staging (`WinAntiLeakController`) & watcher synchronization (`WinNetDiscovery`).
+  - **UI, Auth, Config & Engine polish (`BUG-14`, `BUG-16`, `BUG-21`, `BUG-24`–`BUG-28`, `BUG-34`–`BUG-39`, `BUG-41`, `BUG-43`–`BUG-45`):** Required auth on `POST /api/v1/auth/logout`, fixed Windows `WSAPoll` `POLLHUP` ordering and UTF-8 filesystem paths, preserved onboarding step-2 inputs and stopped chart duplicate sampling on UI interactions, opened temp configs atomically with `0600`, guarded `pkexec` on headless launches, aligned `ui.bind` & `INT64_MAX` validation, and fixed `BwMeter` / `PeerScheduler` / `RouteManager::status()` / `ProbeTransport` / macOS PAL edge cases.
+  - **CI, Packaging, E2E & Compiler/Doc Hygiene (`BUG-10`–`BUG-13`, `BUG-29`–`BUG-31`, `BUG-46`–`BUG-50`):** Fixed `ci.yml` `netns-e2e-selftest` build setup, `verify_packaging.sh` `makepkg` `root` drop, `CorruptPeerServer` IPv6 loopback fallback for macOS, `tests/e2e` `PATH`/spaced-path/doc assertions, Clang `-Wc99-extensions` in `desktop_notifier.cpp`, GCC `_FORTIFY_SOURCE` `-Wunused-result` in `tray_sni.cpp`, and synchronized stale architecture documentation.
+
+## [0.1.0] — Pre-Release Baseline
+
+### Added
 - Project architecture specification with Hybrid Networking design (Architecture C)
 - Core module implementations across Phases 1–4:
   - `net_discover` — interface detection via `rtnetlink` / NetworkManager D-Bus
@@ -28,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `platform` — 6-interface OS abstraction layer (Linux verified; Windows & macOS PAL backends, `CMakePresets.json`, and CI workflows added, live Windows/macOS builds & runtime `NOT TESTED`)
   - `app` (`jumpup`) — production daemon entrypoint (`--config`, `--ui-bind`, `--ui-port`, `--version`, `--help`)
   - `nethelper` (`jumpup-nethelper`) — privileged `CAP_NET_ADMIN` helper isolating `ip rule`, `nftables` anti-leak, and `ip mptcp` behind `AF_UNIX` / `systemd` socket activation / Polkit (`pkexec --stdio`) with automatic teardown on client exit
-  - `packaging` — `jumpup-launch` POSIX launcher, `.desktop` entry (`xdg-open http://127.0.0.1:8080`), SVG icon, `systemd` user/system units, Polkit policy, CMake install rules, `jumpup_packaging_tests`, and `tests/integration/test_nethelper_netns.sh`
+  - `packaging` — `jumpup-launch` POSIX launcher (`http://jumpup.localhost:<port>` / Chromium `--app` or `xdg-open`), `.desktop` entry (with `OpenWebUI` invoking `jumpup-launch`), SVG icon, `systemd` user/system units, Polkit policy, CMake install rules, `jumpup_packaging_tests`, and `tests/integration/test_nethelper_netns.sh`
 - Eliminated manual `LD_PRELOAD` requirement by linking `libjumpup_steer.so` with `BUILD_RPATH`/`INSTALL_RPATH` and enabling `SteerMode::Bind` unprivileged fallback steering
 - Removed temporary M3.3 `jumpup_ui_preview` binary and `preview_mode` simulation plumbing (`MOCK.md` Priority 1)
 - CMake build system with Ninja support and `CMakePresets.json` / MinGW-w64 toolchain

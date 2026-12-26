@@ -17,7 +17,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 | **Phase 2** | Discovery, Health Monitor & Bandwidth Engine | **FINISHED** | 100% |
 | **Phase 3** | Dynamic Peer Scheduler, Torrent Engine, Recovery, Config, UI, Daemon | **FINISHED** | 100% |
 | **Phase 4** | Multipath Networking Module (`mptcp_mod` & optional VPS) | **FINISHED** | 100% |
-| **Phase 5** | Real-World Hardware Benchmarking & Hardening | **IN PROGRESS (Wi-Fi + USB Live Hardware Validated; Ethernet/3-WAN/VPS/>=4h Soak `NOT TESTED`)** | E1 (`E1_wifi`/`E1_usb`), E3 (Wi-Fi+USB), E5/E6, Metered, E7, E9, 5-min E10 PASS; E2, E4, E8, >=4h E10 `NOT TESTED` |
+| **Phase 5** | Real-World Hardware Benchmarking & Hardening | **In Progress (`E1`, `E1b`, `E3` PASSED; `E2`, `E4`–`E10` `NOT TESTED`)** | `E1`/`E1b`/`E3` verified `2026-12-25` (`debian-13.8.0-amd64-netinst.iso`); live 3-WAN observed `2026-12-26`; remaining formal ISO runs `NOT TESTED` |
 
 ---
 
@@ -119,18 +119,18 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 6. Phase 5: Real-World Testing & Benchmarking (Wi-Fi + USB Live Validated; Ethernet/3-WAN/VPS/>=4h Soak `NOT TESTED`)
-- [ ] **Real-World Test Suite (`docs/REAL_WORLD_TEST_PLAN.md` & `docs/TEST_RESULTS.md` §4)** *(Live hardware run executed `2026-12-10/11` on Arch Linux `7.3.6-arch1-1` with `wlan0` `mt7921e` + smartphone USB tether `enp0s20f0u2` `rndis_host`; `enp63s0` `NO-CARRIER`, `wwan0` absent, no remote MPTCP VPS)*
-  - [x] **E1 / E1b:** Single-WAN baselines (`E1_wifi` `37.394 Mbps` avg, `0` JumpUp packets on disabled USB; `E1_usb` `39.065 Mbps` avg, `0` JumpUp packets on disabled Wi-Fi) — **PASS**
-  - [ ] **E2:** Single-WAN Wired Ethernet baseline (`enp63s0`) — **`NOT TESTED`** (`enp63s0` `NO-CARRIER`)
-  - [ ] **E3:** Two-Interface Operation — **PARTIAL PASS** (`E3_wifi_usb` `wlan0` + `enp0s20f0u2`: **`56.498 Mbps`** agg avg / `90.712 Mbps` peak, active sockets across both WANs **PASS**; `E3` with Wired Ethernet `wlan0` + `enp63s0` **`NOT TESTED`**)
-  - [ ] **E4:** Three-Interface Operation (Wi-Fi + Ethernet + USB Tether) — **`NOT TESTED`** (`enp63s0` `NO-CARRIER`, `wwan0` absent)
-  - [x] **E5 + E6:** Mid-Download Interface Failure & Recovery (`E5_E6_failover_recovery`: `wlan0` disconnect -> `DOWN` in `1.22s`, USB continuous download without stall; reconnect -> `WARMUP` & traffic resumed in `+5.42s`, `69.429 Mbps` agg avg) — **PASS** *(Ethernet unplug/replug **`NOT TESTED`**)*
-  - [x] **Metered Cap Enforcement:** `Metered_cap_usb` (`50 MB` cap on `enp0s20f0u2` triggered at `t=20.39s` / `55.25 MB`, USB sockets aborted, `0` JumpUp USB peers for remainder `t=21..198.9s`) — **PASS**
-  - [x] **E7:** TCP vs. uTP Comparison over dual-WAN (`E7_tcp_only` `54.980 Mbps` agg avg / `125.13s` vs. `E7_utp_only` `30.703 Mbps` agg avg / `250.43s`) — **PASS**
+### 6. Phase 5: Real-World Testing & Benchmarking (In Progress: `E1`, `E1b`, `E3` `PASSED`; Remaining `NOT TESTED`)
+- [ ] **Real-World Test Suite (`docs/REAL_WORLD_TEST_PLAN.md` & `docs/TEST_RESULTS.md` §4)**
+  - [x] **E1 / E1b:** Single-WAN baselines (`wlan0` Wi-Fi `37.853 Mbps` avg / `206.27s`; `enp0s20f0u2` USB tether `40.526 Mbps` avg / `201.64s`, `debian-13.8.0-amd64-netinst.iso`, `2026-12-25`) — **PASSED**
+  - [ ] **E2:** Single-WAN Wired Ethernet baseline (`enp63s0`) — **`NOT TESTED`** (pending dedicated official-ISO run)
+  - [x] **E3:** Two-Interface Operation (`wlan0 + enp0s20f0u2` `42.483 Mbps` avg / `59.436 Mbps` peak / `183.23s`, `debian-13.8.0-amd64-netinst.iso`, `2026-12-25`) — **PASSED** *(wired `wlan0 + enp63s0` variant pending)*
+  - [ ] **E4:** Three-Interface Operation (`enp63s0 + wlan0 + enp0s20f0u2`) — **`NOT TESTED`** *(live 3-WAN peer distribution observed in progress on `2026-12-26`; formal completed official-ISO run pending)*
+  - [ ] **E5 + E6:** Mid-Download Interface Failure & Recovery — **`NOT TESTED`** (stopped mid-run before completion on `2026-12-25`)
+  - [ ] **Metered Cap Enforcement:** `Metered_cap_usb` (`50 MB` cap on `enp0s20f0u2`) — **`NOT TESTED`**
+  - [ ] **E7:** TCP vs. uTP Comparison — **`NOT TESTED`**
   - [ ] **E8:** Remote MPTCP VPS Tunnel (kept as optional advanced feature) — **`NOT TESTED`** (no VPS configured)
-  - [x] **E9:** Multiple Simultaneous Torrents (3 official Linux ISOs concurrently over `wlan0` + `enp0s20f0u2`: `140.825 Mbps` agg avg, `220.990 Mbps` peak, `66` + `67` sockets) — **PASS**
-  - [ ] **E10:** Long-Duration Stability — **PARTIAL / `NOT TESTED`** (`E10_short_soak` `300.46s` ~5-min live dual-WAN seeding soak **PASS**, RSS stable `26.80 -> 30.20 MiB`, clean teardown; **full `>= 4 hours` active E10 remains `NOT TESTED`**)
+  - [ ] **E9:** Multiple Simultaneous Torrents (3 official Linux ISOs) — **`NOT TESTED`**
+  - [ ] **E10:** Long-Duration Stability (`>= 4 hours`) — **`NOT TESTED`** (pending sustained run)
 - [x] **Step 3 Live Hardware Bugfixes & Regression Tests (`c3dee09`, `091bf16`, `8577243`, `87ce2e4`)**
   - [x] `c3dee09` / `091bf16`: Scope consumer non-`strict_unmarked` `nftables` `jumpup_antileak` drops to JumpUp `fwmark` (`0x1000..0xffff`) so host OS traffic on disabled interfaces is not blocked, and ignore unusable link-local WAN addresses across `platform`, `net_discover`, `health_mon`, and `engine`
   - [x] `8577243` / `87ce2e4`: Default `health.probe_targets` to port 443 endpoints (`1.1.1.1:443`, `8.8.8.8:443`, `9.9.9.9:443`) to avoid port-80 ISP interference
@@ -197,14 +197,14 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 12. Category 5: Real-World Hardware & Cross-Platform Validation (In Progress)
+### 12. Category 5: Real-World Hardware & Cross-Platform Validation (In Progress: `E1`, `E1b`, `E3` `PASSED`; Remaining `NOT TESTED`)
 - [ ] **Physical Multi-WAN Hardware Benchmarks (`docs/REAL_WORLD_TEST_PLAN.md` & `docs/TEST_RESULTS.md` §4)**
-  - [x] Completed live Wi-Fi (`wlan0`) + USB tether (`enp0s20f0u2`) validation (`E1_wifi`, `E1_usb`, `E3_wifi_usb`, `E5_E6_failover_recovery`, `Metered_cap_usb`, `E7_tcp_only`/`E7_utp_only`, `E9_multi_torrent`, `E10_short_soak` ~5 min) and verified Step 3 bugfixes (`c3dee09`/`091bf16`/`8577243`/`87ce2e4`)
-  - [ ] Remaining **`NOT TESTED`** hardware runs (Tomorrow Hardware Checklist): `E2` (Wired Ethernet `enp63s0`), `E3` (`wlan0` + `enp63s0`), `E4` (3-WAN), optional `E8` (remote MPTCP VPS, kept as optional advanced feature), and optional full `>= 4 hours` `E10` soak
+  - [x] Verify `E1` (`wlan0`), `E1b` (`enp0s20f0u2`), and `E3` (`wlan0 + enp0s20f0u2`) on `debian-13.8.0-amd64-netinst.iso` (`2026-12-25`) plus live 3-WAN consumer observation on `enp63s0 + wlan0 + enp0s20f0u2` (`2026-12-26`)
+  - [ ] Run formal official-ISO completions for `E2`, `E4`, `E5+E6`, `Metered_cap_usb`, `E7`, `E9`, and `E10` soak (`>= 4 hours`); `wwan0` and optional `E8` (remote MPTCP VPS) remain **`NOT TESTED`**
 - [ ] **Alternative Network Stack Verification**
-  - [ ] Verify live host behavior under `systemd-networkd` and `mptcpd` — currently **`NOT TESTED`** (`NetworkManager` + kernel path manager active on test host)
+  - [ ] `NetworkManager+systemd-networkd` coexistence (`ju-sd0`) verified live on `2026-12-25`; standalone `systemd-networkd` (with `NetworkManager` disabled) and `mptcpd` remain **`NOT TESTED`**
 - [x] **Windows & macOS Release Scope Decision**
-  - [x] **v1.0 consumer release explicitly scoped as Linux-only**; existing Windows/macOS PAL code in `src/platform/{windows,macos}/` remains untouched, with live Windows/macOS builds, runtime validation, and native installers (`.msi`/NSIS, `.dmg`) **`NOT TESTED`** and deferred post-v1.0
+  - [x] **v1.0 GA release explicitly scoped to Linux (`x86_64`)**; Windows and macOS PAL & packaging builds are designated **Beta / Preview** (`NOT TESTED` on native hardware, unsigned/ad-hoc signed)
 
 ---
 
@@ -221,7 +221,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 ---
 
 ### 14. Category 7: Consumer Web UI & App-Window Polish (Finished)
-- [x] **Browser Tab Identity & Standalone App Window (`src/ui/`, `packaging/bin/jumpup-launch.in`, `tools/sync_dashboard_assets.py`)** *(Verified via `18/18` `jumpup_ui_tests`, `15/15` `jumpup_packaging_tests`, `11/11` `ctest` suites, `tools/sync_dashboard_assets.py --check` (`5` source files; `20` chunks), `verify_dashboard_browser.mjs --run-spa-check` (`console_errors: 0`, `page_errors: 0`, `spa_e2e_check: "passed"`), and live `jumpup-launch` PATH-isolated `--app=` / `xdg-open` fallback checks)*
+- [x] **Browser Tab Identity & Standalone App Window (`src/ui/`, `packaging/bin/jumpup-launch.in`, `tools/sync_dashboard_assets.py`)** *(Verified via `jumpup_ui_tests`, `jumpup_packaging_tests`, `11/11` `ctest` suites, `tools/sync_dashboard_assets.py --check` (`7` source files; `24` text chunks + `2` PNG icon byte arrays), `verify_dashboard_browser.mjs --run-spa-check`, and live `jumpup-launch` checks)*
   - [x] Short live `<title>` in browser tabs (`JumpUp` when idle; `↓ <rate> · JumpUp` / `↑ <rate> · JumpUp` / `<N> active · JumpUp` when transferring) instead of truncated `JumpUp — Multi-WAN Mis...`
   - [x] Serve `GET /favicon.svg` (`packaging/icons/jumpup.svg`) and `GET /manifest.webmanifest` (`src/ui/assets/manifest.webmanifest`) from `UiServer`, embedded into `src/ui/dashboard_assets.hpp` via `tools/sync_dashboard_assets.py` and linked from `index.html`
   - [x] Launch in standalone app-window mode (`--app=...` on Brave/Chromium/Chrome in `PATH` when GUI display is present, with `--no-app` / `JUMPUP_LAUNCH_APP=0`, `xdg-open`, and stdout fallback) so `127.0.0.1:8080` is hidden like a native desktop app
@@ -271,3 +271,10 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 - [x] Create user-runnable verification kits (`tests/windows/verify_windows.ps1` + `tests/windows/README.md`, `tests/macos/verify_macos.sh` + `tests/macos/README.md`) and update `docs/PACKAGING.md` & `docs/REAL_WORLD_TEST_PLAN.md` *(`bash -n tests/macos/verify_macos.sh` validated on Linux)*
 - [ ] **Windows Machine Verification (`NOT TESTED`):** Run `powershell -ExecutionPolicy Bypass -File tests\windows\verify_windows.ps1` (build, `ctest`, `ZIP;NSIS` DLL check, `jumpup.localhost` / `__drives__` / `{GUID}` UI smoke), then run `-RunElevatedChecks` (Admin WFP filter & cleanup) and `-RunMultiWanLive -DownloadTorrentPath <iso.torrent>` across 2+ real WAN adapters
 - [ ] **macOS Machine Verification (`NOT TESTED`):** Run `bash tests/macos/verify_macos.sh` (Homebrew build, `ctest`, `JumpUp.app` + `.dmg` `otool -L`/`codesign` check, `jumpup.localhost` UI smoke), then run `--run-picker`, `--run-elevated` (`sudo` + `--pf-uid`), and `--run-multiwan --torrent <iso.torrent>` across 2+ real `en*` WAN interfaces
+
+---
+
+### 16. Post-Audit Bugfix Pass (`BUG-01`–`BUG-50`, `2026-12-17`)
+- [x] Audited all `303/303` non-`.git` files and cataloged `50` findings (`15` High, `16` Medium, `19` Low) in `docs/BUG_REPORT.md`
+- [x] Resolved `BUG-01`–`BUG-50` plus cross-WAN kernel `RST` protection (`CrossIfaceSourceGuard` under `BUG-15`) and added regression unit coverage across `12` test suites (`jumpup_unit_tests` `189/189`)
+- [x] Re-verified on Arch Linux (`GCC 16.2.1` & `Clang 23.1.7` `129/129` targets `0` warnings, `10/10` CTest suites `-E jumpup_nethelper_tests`, `11/11` `jumpup_nethelper_tests` `-RealBinaryStartupRecoveryAcrossModes`, `4/4` `netns` integration scripts, `6/6` targeted `tests/e2e`, `6/6` targeted `tests/e2e_full`, `verify_dashboard_browser.mjs --run-spa-check`, and `tests/packaging/verify_packaging.sh`; Windows/macOS and `.deb`/`.rpm`/`.AppImage` remain `NOT TESTED` natively)

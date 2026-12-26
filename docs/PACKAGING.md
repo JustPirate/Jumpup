@@ -1,8 +1,8 @@
 # JumpUp Packaging & Release Distribution Guide
 
-**Platform Scope:** **Linux** (`x86_64`) is the primary verified platform. **Windows** (`x64` MSVC + `vcpkg`, NSIS `.exe` + portable `.zip`) and **macOS** (AppleClang + Homebrew, `JumpUp.app` + `.dmg`/`.tar.gz`) packaging rules, presets (`CMakePresets.json`), `vcpkg.json`, and release jobs are implemented in the repository; live native Windows/macOS builds, installers (`.exe`/`.dmg`), and runtime execution remain **`NOT TESTED`** on the Arch Linux host until run on native Windows/macOS machines or GitHub Actions runners.
+**Platform Scope:** **Linux** (`x86_64`) is the v1.0 GA target platform. **Windows** (`x64` MSVC + `vcpkg`, NSIS `.exe` + portable `.zip`) and **macOS** (AppleClang + Homebrew, `JumpUp.app` + `.dmg`/`.tar.gz`) packaging rules, presets (`CMakePresets.json`), `vcpkg.json`, and release jobs are **Beta / Preview**; live native Windows/macOS builds, installers (`.exe`/`.dmg`), and runtime execution remain **`NOT TESTED`** on the Arch Linux host (and are currently unsigned/ad-hoc signed — SmartScreen/Gatekeeper warnings apply).
 
-**License:** **`GPL-2.0-only`** (`LICENSE`). `jumpup` and `jumpup-nethelper` link against `libnftables` (`GPL-2.0-only`) and `libnftnl` (`GPL-2.0-or-later`). All packages, specs, and archives declare `GPL-2.0-only` and include `LICENSE`.
+**License:** **`GPL-2.0-only`** (`LICENSE`) with an **OpenSSL Linking Exception** for non-`libnftables` targets (`THIRD_PARTY_NOTICES.md`). `libnftables` (`GPL-2.0-only`) is strictly isolated inside `jumpup-nethelper` (zero OpenSSL linkage), while `jumpup` communicates via IPC. All packages install both `LICENSE` and `THIRD_PARTY_NOTICES.md`, and `release.yml` bundles the corresponding source tarball (`Jumpup-<ver>-source.tar.gz`).
 
 **Base Version Preservation:** `CMakeLists.txt` (`project(jumpup VERSION 0.1.0 LANGUAGES CXX)`) and `--version` strings (`jumpup 0.1.0`) remain pinned to `0.1.0` for unit test invariants, while tag-driven release builds override package versions (`pkgver`, `debian/changelog`, `Version:`, `build_portable.sh --version`, `build_appimage.sh --version`) from the `v*` tag at package-build time.
 
@@ -22,7 +22,7 @@ Under `CMAKE_INSTALL_PREFIX` (typically `/usr` for distro packages):
 | `systemd` user unit | `${JUMPUP_SYSTEMD_USER_UNIT_DIR}/jumpup.service` | Cache var defaults to `lib/systemd/user` (`RestartPreventExitStatus=77`) |
 | Polkit policy | `${CMAKE_INSTALL_DATADIR}/polkit-1/actions/org.jumpup.nethelper.policy` | Pins `org.freedesktop.policykit.exec.path` to `@CMAKE_INSTALL_FULL_LIBEXECDIR@/jumpup/jumpup-nethelper` |
 | Desktop & icon | `${CMAKE_INSTALL_DATADIR}/applications/jumpup.desktop`, `icons/hicolor/scalable/apps/jumpup.svg` | Registers `magnet:` and `.torrent` handlers |
-| License | `${CMAKE_INSTALL_DATADIR}/licenses/jumpup/LICENSE` | `GPL-2.0-only` license text |
+| License & notices | `${CMAKE_INSTALL_DATADIR}/licenses/jumpup/{LICENSE,THIRD_PARTY_NOTICES.md}` | `GPL-2.0-only` text + OpenSSL linking exception & dependency notices |
 
 `cmake/cpack.cmake` and `cmake/CPackProjectConfig.cmake.in` configure CPack with generator-specific install prefixes (`/` for `TXZ`/`TGZ` portable archives, `/usr` for `DEB`/`RPM`), `CPACK_STRIP_FILES=TRUE`, `CPACK_DEBIAN_PACKAGE_SHLIBDEPS=ON` with `packaging/debian/{postinst,prerm,postrm}`, and Fedora `RPM` exclude-directory rules.
 
@@ -72,7 +72,7 @@ cp packaging/arch/PKGBUILD packaging/arch/jumpup.install "$WORKDIR/"
 
 - **Source & binary control (`packaging/debian/control`):**
   - `Build-Depends`: `debhelper-compat (= 13)`, `cmake (>= 3.22)`, `ninja-build`, `pkgconf`, `libboost-dev`, `libtorrent-rasterbar-dev`, `libmnl-dev`, `libnftables-dev`, `libtomlplusplus-dev`, `libsystemd-dev`, `libssl-dev`, `zlib1g-dev`
-  - `Depends`: `${shlibs:Depends}`, `${misc:Depends}`, `polkitd | policykit-1`, `pkexec | policykit-1`, `iproute2`, `nftables`, `curl`, `xdg-utils`, `systemd`
+  - `Depends`: `${shlibs:Depends}`, `${misc:Depends}`, `polkitd | policykit-1`, `pkexec | policykit-1`, `iproute2`, `nftables`, `curl`, `xdg-utils`, `hicolor-icon-theme`, `systemd`
   - `Recommends`: `zenity`, `mptcpd`, `libnotify-bin`
   - Using `${shlibs:Depends}` automatically resolves distro-specific shared-library SONAME/ABI transitions (such as `t64` time_t suffixes on Ubuntu 24.04+ vs Debian 12) without hardcoding package suffixes.
 - **Build & debhelper rules (`packaging/debian/rules`):**
@@ -162,7 +162,7 @@ rpmbuild -ba ~/rpmbuild/SPECS/jumpup.spec
 
 - `build_appimage.sh` supports `--dir-only` (assembles and validates `AppDir`, `AppRun`, `jumpup.desktop`, `jumpup.svg`/`.DirIcon`, and `install-helper.sh` without requiring `appimagetool`), `--bundle-libs`, and `--appimagetool <path>`.
 - **Library bundling & `GPL-2.0-only` obligations:** When `--bundle-libs` is passed (as used in release CI), `build_appimage.sh` copies non-core shared dependencies into `AppDir/usr/lib/` while excluding core glibc/C++ runtime libraries (`linux-vdso.so*`, `ld-linux*.so*`, `libc.so*`, `libm.so*`, `libpthread.so*`, `libdl.so*`, `librt.so*`, `libresolv.so*`, `libutil.so*`, `libanl.so*`, `libnsl.so*`, `libnss_*.so*`, `libstdc++.so*`, `libgcc_s.so*`, `libjumpup_steer.so*`). Because bundled dependencies include `libnftables` (`GPL-2.0-only`) and `libnftnl` / `libgmp` / `libzstd` (`GPL-2.0-or-later` / `GPL-2.0-only`), distributing `--bundle-libs` artifacts triggers **`GPL-2.0-only` corresponding-source distribution obligations** (retain/provide the exact matching source tarballs alongside the release).
-- **Local Verification Status:** `AppDir` assembly and validation (`--dir-only`) run natively on Arch Linux; final SquashFS `.AppImage` binary creation (`appimagetool`) runs in `.github/workflows/release.yml` (`ubuntu:24.04`) and is **`NOT TESTED`** locally on Arch (`appimagetool` absent).
+- **Local Verification Status:** `AppDir` assembly and validation (`--dir-only`) run natively on Arch Linux; final SquashFS `.AppImage` binary creation (`appimagetool` `1.9.1`, SHA-256 verified) runs in `.github/workflows/release.yml` (`debian:bookworm`, `glibc 2.36` baseline) and is **`NOT TESTED`** locally on Arch (`appimagetool` absent).
 
 ---
 
@@ -173,12 +173,12 @@ The release workflow runs on `v*` tag pushes and manual `workflow_dispatch` (wit
 1. **Source staging:** Linux jobs validate `VERSION="${TAG#v}"` and create a deterministic `Jumpup-${VERSION}.tar.gz` from `HEAD` via `git archive` (Windows/macOS jobs check out directly and pass `-DCPACK_PACKAGE_VERSION="$VERSION"`).
 2. **Parallel build jobs:**
    - `build-arch` (`archlinux:latest`): Builds `jumpup-*.pkg.tar.zst` via `makepkg -s --noconfirm` under a non-root `builder` user and inspects the archive layout.
-   - `build-deb` (`ubuntu:24.04`): Copies `packaging/debian/` to `debian/`, updates `debian/changelog` to `${VERSION}-1`, installs `Build-Depends`, runs `dpkg-buildpackage -us -uc -b`, and inspects `dpkg-deb --info`/`--contents`.
+   - `build-deb` (`ubuntu:24.04`): Copies `packaging/debian/` to `debian/`, updates `debian/changelog` to `${VERSION}~ubuntu24.04-1`, installs `Build-Depends`, runs `dpkg-buildpackage -us -uc -b`, and inspects `dpkg-deb --info`/`--contents`.
    - `build-rpm` (`fedora:latest`): Updates `Version:` in `jumpup.spec`, installs `BuildRequires` via `dnf builddep`, runs `rpmbuild -ba`, and inspects `rpm -qip`/`-qlp`.
-   - `build-portable-appimage` (`ubuntu:24.04`): Runs `packaging/portable/build_portable.sh --version "$VERSION"` for `.tar.xz`, downloads `appimagetool`, and runs `packaging/appimage/build_appimage.sh --version "$VERSION" --bundle-libs` with `APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64`.
-   - `build-windows` (`windows-latest`, MSVC + `vcpkg` `engine` feature): Builds with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "NSIS;ZIP"` to produce `.exe` and `.zip` packages. *(`NOT TESTED` locally on Linux host.)*
-   - `build-macos` (`macos-latest`, AppleClang + Homebrew): Installs `boost`, `openssl@3`, `libtorrent-rasterbar`, `tomlplusplus`, `googletest`, builds `JumpUp.app` with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "DragNDrop;TGZ"` to produce `.dmg` and `.tar.gz` packages. *(`NOT TESTED` locally on Linux host.)*
-3. **`publish-release`:** Downloads all 6 job artifacts, generates and verifies `SHA256SUMS` (`sha256sum -c SHA256SUMS`), uploads the combined `jumpup-release-bundle` artifact, and publishes the GitHub Release via `softprops/action-gh-release@v2` on `refs/tags/v*` pushes.
+   - `build-portable-appimage` (`debian:bookworm`, `glibc 2.36`): Runs `packaging/portable/build_portable.sh --version "$VERSION"` for `.tar.xz`, downloads & SHA-256-verifies pinned `appimagetool` `1.9.1`, and runs `packaging/appimage/build_appimage.sh --version "$VERSION" --bundle-libs` with `APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64`.
+   - `build-windows` (`windows-latest`, MSVC + `vcpkg` `engine` feature, **Beta / Preview**): Builds with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "NSIS;ZIP"` to produce unsigned `.exe` and `.zip` packages. *(`NOT TESTED` locally on Linux host.)*
+   - `build-macos` (`macos-latest`, AppleClang + Homebrew, **Beta / Preview**): Installs `boost`, `openssl@3`, `libtorrent-rasterbar`, `tomlplusplus`, `googletest`, builds `JumpUp.app` with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "DragNDrop;TGZ"` to produce ad-hoc signed `.dmg` and `.tar.gz` packages. *(`NOT TESTED` locally on Linux host.)*
+3. **`publish-release`:** Downloads all 6 job artifacts, bundles `Jumpup-${VERSION}-source.tar.gz`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` (`GPL-2.0-only` §3), generates and verifies `SHA256SUMS` (`sha256sum -c SHA256SUMS`), uploads the combined `jumpup-release-bundle` artifact, and publishes the GitHub Release via `softprops/action-gh-release@v2` on `refs/tags/v*` pushes.
 
 ---
 

@@ -145,4 +145,4 @@
     - *BBR* (model-based, `BtlBw` + `RTprop`) ignores random non-congestion loss and prevents bufferbloat, maintaining higher throughput on cellular links—though it can crowd out CUBIC flows on shared bottlenecks.
   - **NAT, CGNAT, and Asymmetric Links:**
     - Cellular (4G/5G) ISPs almost universally deploy **Carrier-Grade NAT (CGNAT, RFC 6598)**, blocking unsolicited incoming peer connections (making the client "passive"/non-connectable on that WAN unless using a VPS tunnel or hole-punching).
-    - Asymmetric upload/download (e.g., 100 Mbps down / 10 Mbps up) limits tit-for-tat upload reciprocation in BitTorrent swarms if upload saturation causes ACK starvation on TCP downloads.
+    - Asymmetric upload/download capacity limits tit-for-tat upload reciprocation in BitTorrent swarms if upload saturation causes ACK starvation on TCP downloads.

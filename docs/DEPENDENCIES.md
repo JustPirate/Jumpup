@@ -43,7 +43,7 @@
 | Arch Package | Host Status | Exact Observed Version | Minimum Version | Exact `pacman` `Licenses` | CMake / `pkg-config` | Rationale |
 |---|---|---|---|---|---|---|
 | `libtorrent-rasterbar` | Installed | `1:2.1.3-1` (`LIBTORRENT_VERSION "2.1.3.0"`, `LIBTORRENT_REVISION "93946d603"`) | `2.0.10` | `BSD-3-Clause` | `LibtorrentRasterbar::torrent-rasterbar` / `libtorrent-rasterbar` (`2.1.3`) | Core BitTorrent protocol, piece picker, BEP 3/29/52, DHT, and tracker engine (`/usr/include/libtorrent/version.hpp:25-26`). |
-| `boost` | Installed | `1.92.0-2` | `1.83` | `BSL-1.0` | `Boost::headers` (via `find_package(Boost)`) | Headers unconditionally required by `/usr/lib/cmake/LibtorrentRasterbar/LibtorrentRasterbarConfig.cmake` (`find_dependency(Boost)`) and `/usr/include/libtorrent/**` (`<boost/config.hpp>`, `<boost/version.hpp>`, `<boost/asio.hpp>`, `<boost/system/error_code.hpp>`, `<boost/intrusive/list.hpp>`, `<boost/pool/object_pool.hpp>`, `<boost/beast/core.hpp>`, `<boost/json.hpp>`, `<boost/multi_index_container.hpp>`, `<boost/container/map.hpp>`). |
+| `boost` | Installed | `1.92.0-2` | `1.83` | `BSL-1.0` | `Boost::headers` (via `find_package(Boost)`) | Headers required by `/usr/lib/cmake/LibtorrentRasterbar/LibtorrentRasterbarConfig.cmake` (`find_dependency(Boost)`) and `/usr/include/libtorrent/**` (plus `boost::asio::ip::tcp::resolver` / `boost::asio::error` in `jumpup_engine`). Non-engine targets (`jumpup_common`, `jumpup_stats`, `jumpup_ui`, `jumpup-nethelper`) use zero Boost headers. |
 | `boost-libs` | Installed | `1.92.0-2` | `1.83` | `BSL-1.0` | Runtime shared libraries | Runtime Boost libraries linked by `libtorrent-rasterbar`. |
 | `openssl` | Installed | `4.1.0-1` | `3.0` | `Apache-2.0` | `OpenSSL::SSL` / `openssl` (`4.1.0`) | TLS/crypto support for `libtorrent-rasterbar` (`TORRENT_USE_OPENSSL`, HTTPS trackers). |
 | `zlib` | Installed | `1:1.4-1` | `1.2.13` | `Zlib` | `zlib` (`1.4`) | Compression support required by `libtorrent-rasterbar` / HTTP trackers. |
@@ -71,8 +71,7 @@ Observed directly via `ldd /usr/lib/libtorrent-rasterbar.so /usr/lib/libnftables
 | `python` | Installed | `3.14.10-1` | `3.11` | `PSF-2.0` | `python3` | Runs JSON/YAML/socket assertions in `tests/e2e/` and CI validation. |
 | `nodejs` | Installed | `26.13.1-2` | `20.0` | `MIT` | `node` | Executes headless SPA DOM/JS/WebSocket E2E checks (`tests/e2e_full/lib/spa_e2e_check.mjs`). |
 | `tcpdump` | Installed | `4.99.7-2` | `4.99` | `BSD-3-Clause` | `tcpdump` | Packet-capture leak verification (`RULES.md` §3.12, `REAL_WORLD_TEST_PLAN.md` §2); `tests/e2e/run_e2e.sh` falls back to `e2e_af_packet_probe` when `tcpdump` is absent in minimal environments. |
-| `curl` | Installed | `8.23.0-2` | `8.0` | `curl` | `libcurl` (`8.23.0`) / `curl` CLI | HTTP/tracker diagnostics and API verification. |
-| `libmicrohttpd` | Installed | `1.0.11-1` | `1.0.0` | `LGPL-2.1-or-later` | `libmicrohttpd` (`1.0.11`) | Optional lightweight embedded HTTP library (`/usr/include/microhttpd.h`) alongside `Boost.Beast`. |
+| `curl` | Installed | `8.23.0-2` | `8.0` | `curl` | `libcurl` (`8.23.0`) / `curl` CLI | HTTP/tracker diagnostics and API verification. *(Note: embedded UI HTTP/WebSocket uses in-tree C++20 `UiServer` sockets; `libmicrohttpd` and `Boost.Beast` are not used by any CMake target.)* |
 | `wireshark-cli` | Not installed on host (`extra`) | `4.7.4-2` (`pacman -Si`) | `4.2` | `GPL-2.0-only` | `tshark` | Optional dissected BitTorrent/uTP/DNS leak verification (`RULES.md` §3.12). |
 | `sysstat` | Not installed on host (`extra`) | `12.8.0-1` (`pacman -Si`) | `12.7` | `GPL-2.0-only` | `pidstat` | Per-process CPU and RSS memory monitoring (`REAL_WORLD_TEST_PLAN.md` §2). |
 | `iperf3` | Not installed on host (`extra`) | `3.22.1-1` (`pacman -Si`) | `3.16` | `BSD-3-Clause` | `iperf3` | Optional baseline link sanity checks (never substituted for real BitTorrent swarms). |
@@ -81,13 +80,13 @@ Observed directly via `ldd /usr/lib/libtorrent-rasterbar.so /usr/lib/libnftables
 
 ## 5. License Vetting Notes (`RULES.md` §2.7)
 
-- **Copyleft Impact (`GPL-2.0-only` / `GPL-2.0-or-later`):**
+- **Copyleft Impact & Isolation (`GPL-2.0-only` + OpenSSL Exception):**
   - `nftables` (`libnftables`, verified in `/usr/include/nftables/libnftables.h`) is licensed under **`GPL-2.0-only`**, and `libnftnl` / `libnetfilter_conntrack` are licensed under **`GPL-2.0-or-later`** (with transitive `gmp` under `GPL-2.0-or-later  LGPL-3.0-or-later` and `zstd` under `BSD-3-Clause  GPL-2.0-only`).
-  - Any JumpUp binary or shared library that directly links against `libnftables` (`-lnftables`) or `libnftnl` (`-lnftnl`) must be distributed under a **GPL-2.0-compatible license** (e.g., `GPL-2.0-only` or `GPL-2.0-or-later`).
-  - If permissive licensing for the main binary is ever required in future phases, firewall management can alternatively be isolated behind an external GPL-2.0 helper process or `/usr/bin/nft` subprocess boundary.
+  - `libnftables` linkage is strictly isolated inside `jumpup-nethelper` (`jumpup_route`) and `jumpup_route_cli`, which have **zero** `OpenSSL`, `libtorrent-rasterbar`, or `Boost` linkage and remain strictly `GPL-2.0-only`.
+  - The `jumpup` daemon (`cmake/daemon.cmake`) links `jumpup_platform_core` (zero `libnftables`) and delegates all routing/firewall operations to `jumpup-nethelper` over IPC; `THIRD_PARTY_NOTICES.md` grants an explicit **OpenSSL Linking Exception** permitting non-`libnftables` JumpUp targets to link `OpenSSL 3` (`Apache-2.0`, via `libtorrent-rasterbar`).
 - **Permissive & Weak-Copyleft Libraries:**
-  - `libmnl` (`LGPL2.1`), `libnl` (`LGPL-2.1-only`), and `libmicrohttpd` (`LGPL-2.1-or-later`) permit dynamic linking without imposing GPL terms on the caller, provided LGPL requirements are respected.
-  - `libtorrent-rasterbar` (`BSD-3-Clause`), `gtest` (`BSD-3-Clause`), `boost`/`boost-libs` (`BSL-1.0`), `openssl` (`Apache-2.0`), `zlib` (`Zlib`), `brotli` (`MIT`), `jansson` (`MIT`), `tomlplusplus` (`MIT`), `nodejs` (`MIT`), and `curl` (`curl`) are permissive licenses compatible with both permissive and GPL-2.0-only distributions.
+  - `libmnl` (`LGPL2.1`), `libnl` (`LGPL-2.1-only`), and `libsystemd` (`LGPL-2.1-or-later`) permit dynamic linking without imposing GPL terms on the caller, provided LGPL requirements are respected.
+  - `libtorrent-rasterbar` (`BSD-3-Clause`), `gtest` (`BSD-3-Clause`), `boost`/`boost-libs` (`BSL-1.0`), `zlib` (`Zlib`), `brotli` (`MIT`), `jansson` (`MIT`), `tomlplusplus` (`MIT`), `nodejs` (`MIT`), and `curl` (`curl`) are permissive and compatible with `GPL-2.0-only`; `openssl` (`Apache-2.0`) is incompatible with unexcepted `GPL-2.0-only` and is therefore used only by targets covered by JumpUp's OpenSSL Linking Exception (never linked with `libnftables`).
 
 ---
 
@@ -105,24 +104,25 @@ pacman -Syu --noconfirm --needed \
 
 ---
 
-## 7. Cross-Platform Dependencies & Build Limits (Windows & macOS)
+## 7. Cross-Platform Dependencies & Build Limits (Windows & macOS — Beta / Preview)
 
-> **Verification & Honesty Notice (`RULES.md` §1.1, §1.6, §3.13):** All live builds and runtime executions on **Windows** and **macOS** are **`NOT TESTED`** on the Arch Linux build host. The dependency lists below match `CMakeLists.txt`, `cmake/platform.cmake`, `cmake/config.cmake`, `CMakePresets.json`, and `.github/workflows/ci.yml` for cross-platform CI compilation.
+> **Verification & Honesty Notice (`RULES.md` §1.1, §1.6, §3.13):** Linux (`x86_64`) is the v1.0 GA target. Windows and macOS support is **Beta / Preview** — all live builds and runtime executions on **Windows** and **macOS** remain **`NOT TESTED`** on the Arch Linux build host. The dependency lists below match `CMakeLists.txt`, `cmake/platform.cmake`, `cmake/config.cmake`, `vcpkg.json`, `CMakePresets.json`, and `.github/workflows/ci.yml`.
 
-### 7.1 Windows (`vcpkg` / `MSYS2 mingw-w64`)
+### 7.1 Windows (`vcpkg` / `MSYS2 UCRT64`)
 
-- **MSVC + `vcpkg` (`windows-msvc` preset, `x64-windows` triplet):**
-  - `vcpkg install tomlplusplus:x64-windows gtest:x64-windows`
+- **MSVC + `vcpkg` (`windows-msvc` / `windows-msvc-engine` presets, `x64-windows` triplet):**
+  - Base (`Engine=OFF`): `vcpkg install tomlplusplus:x64-windows gtest:x64-windows`
+  - Engine (`Engine=ON`, via `vcpkg.json` `"engine"` feature): additionally installs `libtorrent` and `openssl`.
   - Build tools: MSVC C++20 compiler, `cmake` (`>= 3.22`), `ninja`.
-- **MSYS2 `mingw-w64` (`MINGW64` environment / `windows-mingw` preset):**
-  - Packages: `mingw-w64-x86_64-gcc`, `mingw-w64-x86_64-cmake`, `mingw-w64-x86_64-ninja`, `mingw-w64-x86_64-gtest`, `mingw-w64-x86_64-tomlplusplus`.
+- **MSYS2 `UCRT64` (`windows-mingw` preset):**
+  - Packages: `mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-cmake`, `mingw-w64-ucrt-x86_64-ninja`, `mingw-w64-ucrt-x86_64-gtest`, `mingw-w64-ucrt-x86_64-tomlplusplus`.
 - **Windows SDK System Libraries (`cmake/platform.cmake`, `cmake/ui.cmake`, `cmake/daemon.cmake`):**
   - `ws2_32` — Winsock2 (`IP_UNICAST_IF`, `IPV6_UNICAST_IF`, `bind()`, sockets).
   - `iphlpapi` — IP Helper API (`NotifyIpInterfaceChange`, `GetAdaptersAddresses`, `GetIfEntry2`, `CreateIpForwardEntry2`, `SetIpInterfaceEntry`).
   - `fwpuclnt` — Windows Filtering Platform (`WFP`: `FwpmEngineOpen0`, `FwpmFilterAdd0`).
   - `rpcrt4` — `UuidFromStringA` for adapter `{GUID}` parsing.
 - **Engine & Protocol Limits on Windows:**
-  - Portable CI jobs (`build-windows-msvc`, `build-windows-mingw`) configure with `-DJUMPUP_ENABLE_ENGINE=OFF` (building `jumpup_common`, `jumpup_platform_core`, core modules, `jumpup_ui`, `jumpup` daemon CLI, and `jumpup_unit_tests` **without** `Boost` or `libtorrent-rasterbar`).
+  - Portable CI jobs (`build-windows-msvc`, `build-windows-mingw`) configure with `-DJUMPUP_ENABLE_ENGINE=OFF` (building `jumpup_common`, `jumpup_platform_core`, core modules, `jumpup_ui`, `jumpup` daemon CLI, and `jumpup_unit_tests` **without** `Boost` or `libtorrent-rasterbar`), while `build-windows-msvc-engine` / `windows-msvc-engine` configure `-DJUMPUP_ENABLE_ENGINE=ON` using `vcpkg.json`'s `"engine"` feature (`libtorrent` + `openssl`).
   - `MPTCP` (`IPPROTO_MPTCP`) is **unsupported** on Windows (`mptcp_supported=false`).
   - **Host Test Status:** Windows live builds and runtime execution are **`NOT TESTED`** on the Arch Linux host.
 
@@ -136,6 +136,6 @@ pacman -Syu --noconfirm --needed \
   - `CoreFoundation` framework — `CFRunLoop` / `CFString` support for `SystemConfiguration`.
   - `/sbin/pfctl` — Packet Filter (`pf`) anchor (`com.apple/jumpup_antileak`) used for `route-to` and anti-leak rules (requires `root`).
 - **Engine & Protocol Limits on macOS:**
-  - Portable CI job (`build-macos-clang`) configures with `-DJUMPUP_ENABLE_ENGINE=OFF` (building portable core modules, `jumpup_platform_core`, `jumpup_ui`, `jumpup` daemon CLI, and `jumpup_unit_tests` **without** `Boost` or `libtorrent-rasterbar`).
+  - Portable CI job (`build-macos-clang`) configures with `-DJUMPUP_ENABLE_ENGINE=OFF` (building portable core modules, `jumpup_platform_core`, `jumpup_ui`, `jumpup` daemon CLI, and `jumpup_unit_tests` **without** `Boost` or `libtorrent-rasterbar`), while `build-macos-engine` / `macos-clang-engine` configure `-DJUMPUP_ENABLE_ENGINE=ON` using Homebrew `libtorrent-rasterbar`, `boost`, and `openssl@3`.
   - `MPTCP` (`IPPROTO_MPTCP`) is **unsupported** on macOS (`mptcp_supported=false`).
   - **Host Test Status:** macOS live builds and runtime execution are **`NOT TESTED`** on the Arch Linux host.

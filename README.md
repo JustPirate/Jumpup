@@ -1,6 +1,11 @@
 <div align="center">
 
-# ⚡ JumpUp
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/jumpup-logo.png" />
+  <img src="docs/assets/jumpup-logo-transparent.png" alt="JumpUp" width="260" />
+</picture>
+
+# JumpUp
 
 ### Aggregate bandwidth across every internet connection you have.
 
@@ -29,11 +34,11 @@ You have multiple internet connections — Ethernet, Wi-Fi, a phone tethered ove
 JumpUp binds each BitTorrent peer connection to a different network interface using Linux kernel primitives. No VPN. No tunnel. No VPS. Just pure, direct, multi-path downloading.
 
 ```
-    Peer A ──── enp3s0 (Ethernet 100 Mbps) ────┐
-    Peer B ──── wlan0  (Wi-Fi 50 Mbps)     ────┤
-    Peer C ──── usb0   (USB Tether 30 Mbps) ────┼──▶  JumpUp  ──▶  Your File
-    Peer D ──── wwan0  (5G 80 Mbps)         ────┤      ⚡           (260 Mbps)
-    Peer E ──── enp3s0 (Ethernet)           ────┘
+    Peer A ──── enp3s0 (Ethernet)   ────┐
+    Peer B ──── wlan0  (Wi-Fi)      ────┤
+    Peer C ──── usb0   (USB Tether) ────┼──▶  JumpUp  ──▶  Your File
+    Peer D ──── wwan0  (4G / 5G)    ────┤      ▲       (Multi-WAN Aggregation)
+    Peer E ──── enp3s0 (Ethernet)   ────┘
 ```
 
 > **How?** Each outgoing peer connection gets a socket mark (`SO_MARK`) that routes it through a specific interface via Linux Policy-Based Routing. Different peers download different pieces across different links concurrently.
@@ -177,11 +182,11 @@ sudo cmake --install build
 # Enable the socket-activated privileged helper (recommended for zero-prompt launch)
 sudo systemctl enable --now jumpup-nethelper.socket
 
-# Launch JumpUp (starts the daemon if needed and opens http://127.0.0.1:8080)
+# Launch JumpUp (starts the daemon if needed and opens http://jumpup.localhost:8080 in app-window mode)
 jumpup-launch
 ```
 
-You can also launch **JumpUp** directly from your desktop application menu, or open **`http://127.0.0.1:8080`** in your browser once running.
+You can also launch **JumpUp** directly from your desktop application menu, or open **`http://jumpup.localhost:8080`** (or `http://127.0.0.1:8080`) in your browser once running.
 
 To start the unprivileged `jumpup` daemon automatically on login:
 
@@ -193,7 +198,7 @@ systemctl --user enable --now jumpup.service
 
 - `jumpup` runs `libtorrent`, peer/piece scheduling, health probing, and the local Web UI **unprivileged** (no `root`, no `CAP_NET_ADMIN`, and no manual `LD_PRELOAD` — `libjumpup_steer.so` is linked with `INSTALL_RPATH`).
 - Privileged routing (`ip rule`), `nftables` anti-leak rules, and `ip mptcp` operations are delegated to `jumpup-nethelper` over `/run/jumpup/nethelper.sock` (via `jumpup-nethelper.socket`), or via Polkit (`pkexec`) if the socket unit is not enabled.
-- `jumpup-launch` reads `[ui]` `bind` and `port` from `$XDG_CONFIG_HOME/jumpup/config.toml` or `~/.config/jumpup/config.toml` (defaulting to `http://127.0.0.1:8080`), starts `jumpup.service` (or `jumpup --non-interactive` in the background if `systemd --user` is unavailable, logging to `${XDG_STATE_HOME:-~/.local/state}/jumpup/launcher.log`), waits until the Web UI responds, and opens it via `xdg-open`.
+- `jumpup-launch` reads `[ui]` `bind` and `port` from `$XDG_CONFIG_HOME/jumpup/config.toml` or `~/.config/jumpup/config.toml` (normalizing wildcard binds to `jumpup.localhost`, default `http://jumpup.localhost:8080`), starts `jumpup.service` (or `jumpup --non-interactive` in the background if `systemd --user` is unavailable, logging to `${XDG_STATE_HOME:-~/.local/state}/jumpup/launcher.log`), waits until the Web UI responds, and opens it as a standalone app window (`--app=...` via Chromium/Brave/Chrome, falling back to `xdg-open`).
 
 ### 4. Configuration
 
@@ -209,14 +214,17 @@ On first run without an existing configuration file, `jumpup` automatically crea
 
 ## 📦 Packages & Releases
 
-The **v1.0** consumer release is scoped exclusively to **Linux (`x86_64`)** (Windows and macOS PAL backends remain deferred post-v1.0). Prebuilt release artifacts and checksums (`SHA256SUMS`) are published on [GitHub Releases](https://github.com/JustPirate/Jumpup/releases) via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+The **v1.0 GA** release is scoped to **Linux (`x86_64`)**. Experimental **Windows (`x64`)** and **macOS** installers/builds are published as **Beta / Preview** (`NOT TESTED` on native hardware; unsigned/ad-hoc signed). Prebuilt release artifacts, corresponding source archives, and checksums (`SHA256SUMS`) are published on [GitHub Releases](https://github.com/JustPirate/Jumpup/releases) via [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 - **Native Distro Packages (`Arch`, `Debian/Ubuntu`, `Fedora`):**
   - **Arch Linux** ([`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)): Build with `makepkg` or install the `.pkg.tar.zst` package. Uses Polkit (`pkexec`) out of the box; `jumpup-nethelper.socket` (`SocketMode=0666`) is intentionally **not** auto-enabled on install (opt in with `sudo systemctl enable --now jumpup-nethelper.socket`).
   - **Debian / Ubuntu** ([`packaging/debian/`](packaging/debian/control)): `.deb` built in CI on `ubuntu:24.04` (`--no-enable --no-start` systemd security invariant).
   - **Fedora** ([`packaging/rpm/jumpup.spec`](packaging/rpm/jumpup.spec)): `.rpm` built in CI on `fedora:latest` following vendor systemd presets.
 - **Portable Tarball & AppImage ([`packaging/portable/`](packaging/portable/build_portable.sh), [`packaging/appimage/`](packaging/appimage/build_appimage.sh)):**
+  - Built on `debian:bookworm` (`glibc 2.36` baseline) in release CI.
   - `jumpup` requires `jumpup-nethelper` or `CAP_NET_ADMIN` (exiting with code `77` on `EPERM`). Because Polkit requires `/usr/share/polkit-1/actions/org.jumpup.nethelper.policy` and FUSE-mounted AppImages (`/tmp/.mount_*`) are inaccessible to `pkexec`/`root`, extract the tarball or run `--appimage-extract` and execute `sudo ./install-helper.sh` once (or run `jumpup-nethelper --socket ...` manually and pass `--nethelper-sock`).
+- **Windows & macOS (Beta / Preview):**
+  - Windows (`NSIS .exe`, portable `.zip`) and macOS (`.dmg`, `.tar.gz`) packaging definitions are provided as **Beta / Preview** builds (`NOT TESTED` locally on Linux; lack Authenticode / Apple Developer ID notarization, so SmartScreen/Gatekeeper warnings will appear).
 
 See the full **[Packaging & Release Guide](docs/PACKAGING.md)** for build instructions, dependency mappings, Polkit/FUSE constraints, and `GPL-2.0-only` bundling notes.
 
@@ -326,7 +334,7 @@ JumpUp has a layered test suite — from fast unit tests to full multi-WAN simul
 | **E2E** | `tests/e2e/` | Multi-WAN simulation in isolated namespaces | `CAP_NET_ADMIN` |
 | **E2E Full** | `tests/e2e_full/` | Full stack with gateway services | `CAP_NET_ADMIN` |
 
-> **Note:** Performance and real-hardware tests follow [REAL_WORLD_TEST_PLAN.md](docs/REAL_WORLD_TEST_PLAN.md). Results that cannot be verified on available hardware are marked `NOT TESTED`, never fabricated. Physical hardware benchmarks (`E1`–`E10`) and live Windows/macOS compilation & runtime execution remain **`NOT TESTED`** on the Arch Linux development host.
+> **Note:** Performance and real-hardware tests follow [REAL_WORLD_TEST_PLAN.md](docs/REAL_WORLD_TEST_PLAN.md). Results that cannot be verified on available hardware are marked `NOT TESTED`, never fabricated. On Linux, controlled hardware benchmarks `E1`, `E1b`, and `E3` (`debian-13.8.0-amd64-netinst.iso`) passed (`2026-12-25`); `E2`, `E4`–`E10`, and live Windows/macOS compilation & runtime execution remain **`NOT TESTED`** on the Arch Linux development host.
 
 ---
 
@@ -354,6 +362,7 @@ JumpUp has a layered test suite — from fast unit tests to full multi-WAN simul
 | 🧪 [Real World Test Plan](docs/REAL_WORLD_TEST_PLAN.md) | Multi-hardware test procedures with specific torrents and swarm conditions |
 | 📊 [Phase 1 Findings](docs/PHASE1_FINDINGS.md) | Initial implementation results and validated assumptions |
 | ✅ [Test Results](docs/TEST_RESULTS.md) | Recorded, repeatable test outcomes |
+| 🐛 [Bug Audit Report](docs/BUG_REPORT.md) | 50-bug recursive audit (`BUG-01`–`BUG-50`) and post-fix verification log |
 | 📏 [Project Rules](RULES.md) | Non-negotiable engineering integrity rules |
 
 ---
@@ -378,9 +387,9 @@ ctest --test-dir build --output-on-failure  # All tests must pass
 
 ## 📄 License
 
-This project is licensed under the **GNU General Public License v2.0** — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **GNU General Public License v2.0 (`GPL-2.0-only`)** with an **OpenSSL Linking Exception** for non-`libnftables` targets — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-JumpUp links against `libnftables` (GPL-2.0-only) and `libnftnl` (GPL-2.0-or-later), which require GPL-2.0-compatible distribution. See [DEPENDENCIES.md](docs/DEPENDENCIES.md#5-license-vetting-notes-rulesmd-27) for the full license analysis of all dependencies.
+`libnftables` (`GPL-2.0-only`) and `libnftnl` (`GPL-2.0-or-later`) are strictly isolated inside `jumpup-nethelper` (`jumpup_route`), which has zero OpenSSL linkage; the `jumpup` daemon communicates with `jumpup-nethelper` exclusively over IPC and is covered by the OpenSSL linking exception for `libtorrent-rasterbar` + OpenSSL 3 (`Apache-2.0`). See [DEPENDENCIES.md](docs/DEPENDENCIES.md#5-license-vetting-notes-rulesmd-27) for the full dependency license analysis.
 
 ---
 

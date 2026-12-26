@@ -2,7 +2,7 @@
 
 **Project Name:** JumpUp  
 **Target Platform:** Arch Linux (`x86_64`, Linux kernel 6.x / 7.x)  
-**Status:** Architecture & Design Specification (Phases 0–4 Implemented; Hardware Benchmarks `E1`–`E10` `NOT TESTED`)  
+**Status:** Architecture & Design Specification (Phases 0–4 Implemented; Hardware Benchmarks `E1`, `E1b`, `E3` `PASSED`, `E2`/`E4`–`E10` `NOT TESTED`)  
 **Date:** 2026-11-28  
 
 ---
@@ -153,7 +153,7 @@ sequenceDiagram
 
 ## 4. Intelligent Bandwidth-Aware Peer Scheduler
 
-Simple round-robin scheduling fails on heterogeneous WANs (e.g., sending 50% of peers to a congested 10 Mbps 4G link and 50% to a 300 Mbps Ethernet link). JumpUp uses a **Dynamic Score-Based Weighted Scheduler with Hysteresis**.
+Simple round-robin scheduling fails on heterogeneous WANs (e.g., sending half of all peers to a congested cellular link and half to a fast wired Ethernet link). JumpUp uses a **Dynamic Score-Based Weighted Scheduler with Hysteresis**.
 
 ### 4.1 Inputs per Interface $i$
 - $B_{\text{avail}, i}$: Estimated available download capacity (EWMA of observed peak/goodput minus current non-torrent background traffic).
@@ -223,7 +223,7 @@ def select_interface_for_new_peer(interfaces, now):
 ```
 
 ### 4.4 Algorithm Limitations
-- **Cold-Start Uncertainty:** Before peers transfer data on a newly discovered interface, $B_{\text{avail}, i}$ is unknown; JumpUp must seed an initial conservative default (e.g., 10 Mbps) and let observed peer goodput calibrate it.
+- **Cold-Start Uncertainty:** Before peers transfer data on a newly discovered interface, $B_{\text{avail}, i}$ is unknown; JumpUp seeds an initial configurable default (`SchedulerConfig::initial_capacity_mbps`) and lets observed peer goodput calibrate it.
 - **Swarm Bottlenecks:** If the swarm itself is slow, `ewma_dl_capacity_mbps` reflects swarm speed rather than ISP line speed.
 - **Short-Lived Connections:** Rapidly failing peers can skew $N_i$ momentarily; `N_i` must track *established* vs *connecting* sockets separately.
 
@@ -302,7 +302,7 @@ JumpUp will expose a lightweight local Web Dashboard (and optional TUI) with rea
 
 JumpUp's primary production and benchmark target remains **Arch Linux**, while portable core modules (`common`, `config`, `diag`, `net_discover`, `health_mon`, `bw_meter`, `peer_sched`, `piece_sched`, `recovery_mgr`, `verifier`, `mptcp`, `stats`, `ui`) and the `jumpup` daemon isolate OS-specific networking behind the **Platform Abstraction Layer (PAL)** in `include/jumpup/platform/` and `src/platform/{common,linux,windows,macos}/`.
 
-> **Verification & Honesty Notice (`RULES.md` §1.1, §1.6, §3.13):** Only the **Linux** backend and full engine integration have been compiled and executed at runtime on the Arch Linux build host (`tests/unit`, `tests/e2e`, `tests/e2e_full` in isolated network namespaces). **Windows** and **macOS** live runtime execution, kernel/firewall enforcement, and `JUMPUP_ENABLE_ENGINE=ON` engine builds are **`NOT TESTED`** on the Arch Linux host; cross-platform support for Windows and macOS currently covers PAL implementation, CMake/preset configuration (`CMakePresets.json`), and `.github/workflows/ci.yml` CI compilation with `JUMPUP_ENABLE_ENGINE=OFF`.
+> **Verification & Honesty Notice (`RULES.md` §1.1, §1.6, §3.13):** Only the **Linux** backend and full engine integration have been compiled and executed at runtime on the Arch Linux build host (`tests/unit`, `tests/e2e`, `tests/e2e_full` in isolated network namespaces). **Windows** and **macOS** live runtime execution and kernel/firewall enforcement are **`NOT TESTED`** on the Arch Linux host; cross-platform support for Windows and macOS currently covers PAL implementation, CMake/preset configuration (`CMakePresets.json`), and `.github/workflows/ci.yml` / `.github/workflows/release.yml` CI compilation for both portable (`JUMPUP_ENABLE_ENGINE=OFF`) and engine (`JUMPUP_ENABLE_ENGINE=ON`, e.g., `windows-msvc-engine` and `macos-clang-engine`) configurations.
 
 ### 10.1 Platform Abstraction Layer (PAL) & Licensing Boundary
 - **Six Core PAL Interfaces (`include/jumpup/platform/interfaces.hpp`):**
@@ -327,7 +327,7 @@ JumpUp's primary production and benchmark target remains **Arch Linux**, while p
 - **Discovery & Counters:** Windows **IP Helper API** (`NotifyIpInterfaceChange` for asynchronous interface change notifications without calling `GetAdaptersAddresses` inside the callback, `GetAdaptersAddresses` for adapter/IP/gateway enumeration, and `GetIfEntry2` for link state and `InOctets`/`OutOctets` byte counters). Interfaces are identified by uppercase `{GUID}` `native_id` and `NET_LUID`.
 - **Socket Steering:** **Winsock2** (`ws2_32`) `setsockopt` with `IP_UNICAST_IF` (network byte order via `htonl`) for IPv4, `IPV6_UNICAST_IF` (host byte order) for IPv6, and source IP `bind()`. Because Windows lacks Linux `SO_MARK` / `fwmark` PBR tables and `LD_PRELOAD` `SteerPolicyBridge` (`pbr_supported=false`, `fwmark_supported=false`, `per_connect_hook_supported=false`), `TorrentEngine` falls back to populating `libtorrent`'s score-weighted `outgoing_interfaces` list using uppercase `{GUID}` device IDs.
 - **Routing & Anti-Leak:** `WinRouteController` manages per-interface default routes and metrics via `CreateIpForwardEntry2` / `SetIpInterfaceEntry` / `DeleteIpForwardEntry2`. `WinAntiLeakController` uses **WFP** (**Windows Filtering Platform**, `fwpuclnt`: `FwpmEngineOpen0`, `FwpmTransactionBegin0`, `FwpmFilterAdd0`) inside a `FWPM_SESSION_FLAG_DYNAMIC` session scoped by `FWPM_CONDITION_ALE_APP_ID` (`FwpmGetAppIdFromFileName0`) so JumpUp filters automatically clean up on process exit. Both route modification and WFP require elevated Administrator/UAC privileges (`EACCES` otherwise).
-- **IPC, Lifecycle & Build Limits:** Telemetry IPC uses Windows **Named Pipes** (`CreateNamedPipeA` / `ConnectNamedPipe` at `\\.\pipe\...`); daemon shutdown uses `SetConsoleCtrlHandler`. CI builds (`build-windows-msvc` and `build-windows-mingw` in `.github/workflows/ci.yml` and `CMakePresets.json`) target portable non-engine targets with **`JUMPUP_ENABLE_ENGINE=OFF`** (no `Boost` / `libtorrent-rasterbar`). `MPTCP` (`IPPROTO_MPTCP`) is unsupported (`mptcp_supported=false`).
+- **IPC, Lifecycle & Build Limits:** Telemetry IPC uses Windows **Named Pipes** (`CreateNamedPipeA` / `ConnectNamedPipe` at `\\.\pipe\...`); daemon shutdown uses `SetConsoleCtrlHandler`. Portable CI jobs (`build-windows-msvc` and `build-windows-mingw` in `.github/workflows/ci.yml` and `CMakePresets.json`) compile with `JUMPUP_ENABLE_ENGINE=OFF` (no `Boost` / `libtorrent-rasterbar`), while `build-windows-msvc-engine` / `windows-msvc-engine` compile full engine support (`JUMPUP_ENABLE_ENGINE=ON`, `vcpkg` `engine` feature). `MPTCP` (`IPPROTO_MPTCP`) is unsupported (`mptcp_supported=false`).
 
 #### macOS (`src/platform/macos/` — Live Runtime `NOT TESTED` on Arch Linux Host)
 - **Discovery & Counters:** **SystemConfiguration** (`SCDynamicStore` notifications) combined with `getifaddrs` for interface/address enumeration and routing sockets (`sysctl` `CTL_NET`, `PF_ROUTE`, `NET_RT_IFLIST2`) for passive `if_data64` interface byte/packet counters.
@@ -336,7 +336,7 @@ JumpUp's primary production and benchmark target remains **Arch Linux**, while p
   - `MacRouteController` and `MacAntiLeakController` share `MacPfAnchorManager`, which loads rules into `/sbin/pfctl` under anchor `com.apple/jumpup_antileak` using `pass out quick ... route-to (<iface> <gateway>)` and `block drop out quick ...` (`uid`-scoped when configured), requiring `root` privileges (`geteuid() == 0`, returning `EPERM` otherwise).
   - **Explicit `pf` Constraints:** Unlike Linux `ip rule` + `SO_MARK` PBR tables, macOS `pf` does not provide per-socket `fwmark` policy routing tables; `pf` `route-to` operates at packet-filter state creation time on anchored rules, relies on `pf` being enabled with a valid anchor token (`pfctl -E` / `-X`), and cannot transparently steer arbitrary unprivileged per-connect sockets without root or privilege separation.
   - **`NetworkExtension` Concept:** On sandboxed or non-root macOS distributions (e.g., signed App Store / system extension builds), Apple's `NetworkExtension` framework (`NEAppProxyProvider` / `NEFilterDataProvider` / `NWParameters.requiredInterface`) provides per-flow interface binding and content filtering without invoking `/sbin/pfctl`, but requires Apple Developer signing, provisioning entitlements, and a system extension bundle; JumpUp therefore uses `pf` (`pfctl` anchor) in its open-source C++ PAL rather than `NetworkExtension`.
-- **IPC, Lifecycle & Build Limits:** Telemetry IPC uses `AF_UNIX` stream sockets (enforcing the BSD/macOS `< 104`-byte `sockaddr_un.sun_path` limit); lifecycle uses POSIX signal handling. CI (`build-macos-clang` with AppleClang and Ninja) compiles portable targets with **`JUMPUP_ENABLE_ENGINE=OFF`** (no `Boost` / `libtorrent-rasterbar`). `MPTCP` (`IPPROTO_MPTCP`) is unsupported (`mptcp_supported=false`).
+- **IPC, Lifecycle & Build Limits:** Telemetry IPC uses `AF_UNIX` stream sockets (enforcing the BSD/macOS `< 104`-byte `sockaddr_un.sun_path` limit); lifecycle uses POSIX signal handling. Portable CI job `build-macos-clang` (AppleClang + Ninja) compiles with `JUMPUP_ENABLE_ENGINE=OFF` (no `Boost` / `libtorrent-rasterbar`), while `build-macos-engine` / `macos-clang-engine` compile full engine support (`JUMPUP_ENABLE_ENGINE=ON` via Homebrew `libtorrent-rasterbar` + `boost`). `MPTCP` (`IPPROTO_MPTCP`) is unsupported (`mptcp_supported=false`).
 
 ### 10.3 Cross-OS Capability & Mechanism Matrix
 
@@ -350,7 +350,7 @@ JumpUp's primary production and benchmark target remains **Arch Linux**, while p
 | **Anti-Leak Firewall** | `nftables` (`inet jumpup_antileak`) | `WFP` (`FwpmEngineOpen0` / `FwpmFilterAdd0`) | `pf` (`com.apple/jumpup_antileak`); `NetworkExtension` conceptual only |
 | **MPTCP (`IPPROTO_MPTCP`)** | Supported when kernel `net.mptcp.enabled=1` | Unsupported (`false`) | Unsupported (`false`) |
 | **Telemetry IPC & Signals** | `AF_UNIX`, POSIX signals | Windows `Named Pipes` (`\\.\pipe\...`), `SetConsoleCtrlHandler` | `AF_UNIX` (`< 104` bytes), POSIX signals |
-| **CI Engine Build Status** | `JUMPUP_ENABLE_ENGINE=ON` & `OFF` (GCC/Clang/ASan/netns) | `JUMPUP_ENABLE_ENGINE=OFF` (MSVC + MinGW-w64) | `JUMPUP_ENABLE_ENGINE=OFF` (AppleClang) |
+| **CI Engine Build Status** | `JUMPUP_ENABLE_ENGINE=ON` & `OFF` (GCC/Clang/ASan/netns) | `JUMPUP_ENABLE_ENGINE=OFF` (`windows-msvc`/`windows-mingw`) & `ON` (`windows-msvc-engine`) | `JUMPUP_ENABLE_ENGINE=OFF` (`macos-clang`) & `ON` (`macos-clang-engine`) |
 | **Runtime Verification** | Unit + Netns E2E Verified (`tests/e2e_full`) | **`NOT TESTED`** on Arch Linux host | **`NOT TESTED`** on Arch Linux host |
 
 ---
@@ -368,7 +368,7 @@ To run consumer-ready on desktop Linux without running `libtorrent` or `UiServer
    - `jumpup` links `jumpup_steer` (`libjumpup_steer.so`) via `-Wl,--no-as-needed` with both `BUILD_RPATH` and `INSTALL_RPATH` (`$ORIGIN/<rel_libdir>`), activating `SteerPolicyBridge` symbol interposition automatically for all peer, tracker, and DHT sockets without `LD_PRELOAD`.
    - When `SO_MARK` fails with `EPERM`/`EACCES` under unprivileged execution, `SteerPolicyBridge` operates in `SteerMode::Bind` (`allow_unpriv_fallback`), steering sockets via `SO_BINDTODEVICE` + source-IP `bind()` (rate-limiting fallback warnings to once per process unless `JUMPUP_STEER_LOG` is set). `LinuxProbeTransport` and `MptcpManager` similarly fall back to interface/source-IP binding on `SO_MARK` `EPERM`/`EACCES`, and `EngineOptions::allow_strict_unmarked` guards against unprivileged `strict_unmarked` drop-all clamps.
 3. **Desktop Entry, Launcher, & `systemd` Packaging (`packaging/`, `cmake/packaging.cmake`):**
-   - `packaging/desktop/jumpup.desktop.in`: application menu entry invoking `jumpup-launch` plus `OpenWebUI` desktop action (`xdg-open http://127.0.0.1:8080`).
-   - `packaging/bin/jumpup-launch.in`: POSIX `sh` launcher resolving `[ui]` `bind`/`port` from XDG `config.toml` (normalizing `0.0.0.0` -> `127.0.0.1` and `::` -> `[::1]`), starting `jumpup.service` (or background `jumpup --non-interactive`) if the UI is not yet responding, polling readiness, and opening the browser via `xdg-open`.
+   - `packaging/desktop/jumpup.desktop.in`: application menu entry invoking `@CMAKE_INSTALL_FULL_BINDIR@/jumpup-launch %U` plus `OpenWebUI` desktop action invoking `@CMAKE_INSTALL_FULL_BINDIR@/jumpup-launch`.
+   - `packaging/bin/jumpup-launch.in`: POSIX `sh` launcher resolving `[ui]` `bind`/`port` from XDG `config.toml` (normalizing `0.0.0.0` -> `127.0.0.1` and `::` -> `[::1]` for readiness polling, opening `http://jumpup.localhost:${UI_PORT}` for loopback/`::` binds or `http://${UI_HOST}:${UI_PORT}` otherwise), starting `jumpup.service` (or background `jumpup --non-interactive`) if the UI is not yet responding, polling readiness, and launching the browser via Chromium-family `--app=` mode when available in GUI sessions or `xdg-open` fallback.
    - `packaging/systemd/`: `jumpup.service.in` (`systemd --user`), `jumpup-nethelper.socket`, `jumpup-nethelper.service.in` (`CapabilityBoundingSet=CAP_NET_ADMIN`, `NoNewPrivileges=yes`, `--systemd`).
    - `packaging/polkit/org.jumpup.nethelper.policy.in` and `packaging/icons/jumpup.svg`.
