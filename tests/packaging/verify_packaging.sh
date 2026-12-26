@@ -363,7 +363,12 @@ if command -v makepkg >/dev/null 2>&1; then
         if [ "$(id -u)" -eq 0 ]; then
             chmod 0755 "$WORK_ROOT"
             chown -R nobody "$ARCH_PKG_DIR"
-            su -s /bin/bash nobody -c "HOME='$ARCH_PKG_DIR' makepkg --noconfirm"
+            if command -v setpriv >/dev/null 2>&1; then
+                setpriv --reuid="$(id -u nobody)" --regid="$(id -g nobody)" --clear-groups \
+                    env HOME="$ARCH_PKG_DIR" USER=nobody makepkg --noconfirm
+            else
+                su -s /bin/bash nobody -c "HOME='$ARCH_PKG_DIR' makepkg --noconfirm"
+            fi
         else
             makepkg --noconfirm
         fi
