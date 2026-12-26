@@ -130,6 +130,35 @@ function checkRawWebsiteStaleMetrics(siteDirAbs) {
   );
 }
 
+function checkWebsiteFontsDirectory(siteDirAbs) {
+  const cssPath = path.join(siteDirAbs, "styles.css");
+  const fontsDir = path.join(siteDirAbs, "assets", "fonts");
+  assert(fs.existsSync(cssPath), `Required stylesheet missing: ${cssPath}`);
+  assert(fs.existsSync(fontsDir), `Required fonts directory missing: ${fontsDir}`);
+
+  const css = fs.readFileSync(cssPath, "utf8");
+  const declaredFonts = new Set();
+  for (const m of css.matchAll(/url\((["']?)\.\/assets\/fonts\/([^)"']+\.woff2)\1\)/g)) {
+    declaredFonts.add(m[2]);
+  }
+  assert(
+    declaredFonts.size === 6,
+    `Expected 6 declared @font-face .woff2 files in styles.css, found ${declaredFonts.size}: ${[...declaredFonts].join(", ")}`
+  );
+
+  const filesOnDisk = fs.readdirSync(fontsDir).filter((f) => f.endsWith(".woff2"));
+  const unused = filesOnDisk.filter((f) => !declaredFonts.has(f));
+  const missing = [...declaredFonts].filter((f) => !filesOnDisk.includes(f));
+  assert(
+    unused.length === 0,
+    `Unused .woff2 font files found in website/assets/fonts/: ${unused.join(", ")}`
+  );
+  assert(
+    missing.length === 0,
+    `Declared @font-face .woff2 files missing from website/assets/fonts/: ${missing.join(", ")}`
+  );
+}
+
 const MIME_TYPES = new Map([
   [".html", "text/html; charset=utf-8"],
   [".htm", "text/html; charset=utf-8"],
@@ -141,6 +170,11 @@ const MIME_TYPES = new Map([
   [".jpg", "image/jpeg"],
   [".jpeg", "image/jpeg"],
   [".webp", "image/webp"],
+  [".webm", "video/webm"],
+  [".mp4", "video/mp4"],
+  [".vtt", "text/vtt; charset=utf-8"],
+  [".opus", "audio/opus"],
+  [".ogg", "audio/ogg"],
   [".ico", "image/x-icon"],
   [".woff2", "font/woff2"],
   [".woff", "font/woff"],
@@ -382,8 +416,66 @@ function startStaticServer(siteDir, log) {
 
     const ext = path.extname(candidate).toLowerCase();
     const contentType = MIME_TYPES.get(ext) || "application/octet-stream";
+    const rangeHeader = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
+
+    if (rangeHeader) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+      let start = NaN;
+      let end = NaN;
+      let valid = false;
+
+      if (m && (m[1] !== "" || m[2] !== "") && stat.size > 0) {
+        if (m[1] === "") {
+          const suffixLen = Number.parseInt(m[2], 10);
+          if (Number.isFinite(suffixLen) && suffixLen > 0) {
+            start = Math.max(0, stat.size - suffixLen);
+            end = stat.size - 1;
+            valid = true;
+          }
+        } else {
+          start = Number.parseInt(m[1], 10);
+          end = m[2] === "" ? stat.size - 1 : Math.min(stat.size - 1, Number.parseInt(m[2], 10));
+          if (
+            Number.isFinite(start) &&
+            Number.isFinite(end) &&
+            start >= 0 &&
+            start < stat.size &&
+            end >= start
+          ) {
+            valid = true;
+          }
+        }
+      }
+
+      if (!valid) {
+        res.writeHead(416, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Range": `bytes */${stat.size}`,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "no-store",
+        });
+        res.end(method === "HEAD" ? undefined : "Range Not Satisfiable");
+        return;
+      }
+
+      res.writeHead(206, {
+        "Content-Type": contentType,
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+        "Content-Length": end - start + 1,
+        "Cache-Control": "no-store",
+      });
+      if (method === "HEAD") {
+        res.end();
+        return;
+      }
+      fs.createReadStream(candidate, { start, end }).pipe(res);
+      return;
+    }
+
     res.writeHead(200, {
       "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
       "Content-Length": stat.size,
       "Cache-Control": "no-store",
     });
@@ -451,10 +543,18 @@ async function startBrave(bravePath, userDataDir, log) {
   });
 
   const port = await ready;
-  const targetsRes = await fetch(`http://127.0.0.1:${port}/json/list`);
-  const targets = await targetsRes.json();
-  const pageTarget = targets.find((t) => t.type === "page") || targets[0];
-  assert(pageTarget && pageTarget.webSocketDebuggerUrl, "No CDP page target found");
+  const pageTarget = await waitFor(
+    async () => {
+      const targetsRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+      if (!targetsRes.ok) return null;
+      const targets = await targetsRes.json();
+      if (!Array.isArray(targets)) return null;
+      return targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl) || null;
+    },
+    5000,
+    50,
+    "CDP page target with webSocketDebuggerUrl"
+  );
   log(`Brave CDP listening on port ${port}`);
   return { child, port, pageWsUrl: pageTarget.webSocketDebuggerUrl };
 }
@@ -517,7 +617,7 @@ async function checkResponsiveGeometry(cdp, label) {
     const docOverflow = sw > vw;
     const bodyFontSize = Number.parseFloat(getComputedStyle(document.body).fontSize || "0");
 
-    // Collect interactive controls in header, nav, hero CTAs, and tablists
+    // Collect interactive controls in header, nav, hero CTAs, tablists, showcase, benchmark visualizer, and open lightbox
     const selectors = [
       "header a",
       "header button",
@@ -527,7 +627,11 @@ async function checkResponsiveGeometry(cdp, label) {
       "main > section:first-of-type a",
       "main > section:first-of-type button",
       ".hero a",
-      ".hero button"
+      ".hero button",
+      "#showcase button",
+      "#showcase [role='slider']",
+      "#benchmark-visualizer button",
+      "#media-lightbox:not([hidden]) button"
     ];
     const seen = new Set();
     const controls = [];
@@ -564,6 +668,58 @@ async function checkResponsiveGeometry(cdp, label) {
       }
     }
 
+    // Proportional media scaling & container overflow check for visible <video> and <img>
+    const mediaIssues = [];
+    let mediaChecked = 0;
+    const findLayoutContainer = (el) => {
+      let cur = el.parentElement;
+      while (cur && cur !== document.body) {
+        if (getComputedStyle(cur).display !== "contents") return cur;
+        cur = cur.parentElement;
+      }
+      return document.documentElement;
+    };
+
+    for (const vid of document.querySelectorAll("video")) {
+      if (!isVisible(vid)) continue;
+      mediaChecked++;
+      const r = vid.getBoundingClientRect();
+      const parent = findLayoutContainer(vid);
+      const pr = parent.getBoundingClientRect();
+      if (r.right > vw + 1 || r.left < -1 || r.width > pr.width + 1.5) {
+        mediaIssues.push("video#" + (vid.id || "video") + " overflow w=" + Math.round(r.width) + " parentW=" + Math.round(pr.width) + " vw=" + vw);
+      }
+      if (vid.videoWidth > 0 && vid.videoHeight > 0 && r.width > 0 && r.height > 0) {
+        const natRatio = vid.videoWidth / vid.videoHeight;
+        const renRatio = r.width / r.height;
+        const diff = Math.abs(natRatio - renRatio) / natRatio;
+        if (diff > 0.05) {
+          mediaIssues.push("video#" + (vid.id || "video") + " aspect distortion nat=" + natRatio.toFixed(3) + " ren=" + renRatio.toFixed(3));
+        }
+      }
+    }
+
+    for (const img of document.querySelectorAll("img")) {
+      if (!isVisible(img)) continue;
+      mediaChecked++;
+      const r = img.getBoundingClientRect();
+      const parent = findLayoutContainer(img);
+      const pr = parent.getBoundingClientRect();
+      if (r.right > vw + 1 || r.left < -1 || r.width > pr.width + 1.5) {
+        mediaIssues.push("img(" + (img.id || img.getAttribute("src") || "") + ") overflow w=" + Math.round(r.width) + " parentW=" + Math.round(pr.width) + " vw=" + vw);
+      }
+      if (img.naturalWidth > 0 && img.naturalHeight > 0 && r.width > 0 && r.height > 0) {
+        const natRatio = img.naturalWidth / img.naturalHeight;
+        const cw = img.clientWidth > 0 ? img.clientWidth : r.width;
+        const ch = img.clientHeight > 0 ? img.clientHeight : r.height;
+        const renRatio = cw / ch;
+        const diff = Math.abs(natRatio - renRatio) / natRatio;
+        if (diff > 0.05) {
+          mediaIssues.push("img(" + (img.id || img.getAttribute("src") || "") + ") aspect distortion nat=" + natRatio.toFixed(3) + " ren=" + renRatio.toFixed(3));
+        }
+      }
+    }
+
     return {
       vw,
       sw,
@@ -572,6 +728,8 @@ async function checkResponsiveGeometry(cdp, label) {
       controlCount: controls.length,
       overlaps,
       clipped,
+      mediaChecked,
+      mediaIssues,
     };
   })()`);
 
@@ -590,6 +748,10 @@ async function checkResponsiveGeometry(cdp, label) {
   assert(
     geom.overlaps.length === 0,
     `[${label}] Overlapping controls: ${geom.overlaps.join("; ")}`
+  );
+  assert(
+    geom.mediaIssues.length === 0,
+    `[${label}] Media scaling/aspect/overflow issues: ${geom.mediaIssues.join("; ")}`
   );
   return geom;
 }
@@ -661,14 +823,17 @@ async function checkAnchorOcclusion(cdp, anchors, label) {
   }
 }
 
-async function checkLightThemeContrast(cdp) {
-  // Ensure Source & Verify panel is visible so #panel-os-source .table-scroll a renders
-  const prevTabId = await cdp.eval(`(() => {
+async function checkThemeContrast(cdp, themeName = "light") {
+  // Ensure Source & Verify panel and Transcript panel are visible so all links/surfaces render
+  const prevState = await cdp.eval(`(() => {
     const dl = document.getElementById("download");
     const active = dl ? dl.querySelector("[role='tab'][aria-selected='true']") : null;
     const srcTab = dl ? [...dl.querySelectorAll("[role='tab']")].find(t => /source/i.test(t.textContent || "")) : null;
     if (srcTab) srcTab.click();
-    return active ? active.id : "";
+    const trBtn = document.getElementById("tour-transcript-btn");
+    const trWasOpen = trBtn ? trBtn.getAttribute("aria-expanded") === "true" : false;
+    if (trBtn && !trWasOpen) trBtn.click();
+    return { prevTabId: active ? active.id : "", trWasOpen };
   })()`);
   await sleep(250);
 
@@ -716,7 +881,8 @@ async function checkLightThemeContrast(cdp) {
           chain.push(cur);
         }
         chain.reverse();
-        let acc = [255, 255, 255, 1];
+        const isDark = document.documentElement.getAttribute("data-theme") !== "light";
+        let acc = isDark ? [7, 8, 11, 1] : [255, 255, 255, 1];
         for (const node of chain) {
           const c = parseColor(getComputedStyle(node).backgroundColor);
           if (c && c[3] > 0) acc = composite(c, acc);
@@ -732,6 +898,16 @@ async function checkLightThemeContrast(cdp) {
         ".pill-btn[aria-pressed='true']",
         ".wan-pill",
         ".inline-inspect-btn",
+        ".media-ctrl-btn",
+        ".gallery-tab[aria-selected='true']",
+        ".tour-chapter-btn",
+        ".tour-time",
+        "#low-bandwidth-status",
+        "#tour-transcript-panel",
+        ".bench-mode-btn",
+        ".bench-val-col",
+        ".bench-sub",
+        ".gallery-caption",
       ];
       const failures = [];
       const counts = {};
@@ -772,14 +948,20 @@ async function checkLightThemeContrast(cdp) {
 
     assert(
       report.failures.length === 0,
-      `Light-theme WCAG AA contrast (< 4.5:1) failures: ${JSON.stringify(report.failures)}`
+      `${themeName}-theme WCAG AA contrast (< 4.5:1) failures: ${JSON.stringify(report.failures)}`
     );
     return report.counts;
   } finally {
-    if (prevTabId) {
-      await cdp.eval(`document.getElementById(${JSON.stringify(prevTabId)})?.click()`);
-      await sleep(60);
-    }
+    await cdp.eval(`(() => {
+      if (${JSON.stringify(prevState.prevTabId)}) {
+        document.getElementById(${JSON.stringify(prevState.prevTabId)})?.click();
+      }
+      const trBtn = document.getElementById("tour-transcript-btn");
+      if (trBtn && !${JSON.stringify(prevState.trWasOpen)} && trBtn.getAttribute("aria-expanded") === "true") {
+        trBtn.click();
+      }
+    })()`);
+    await sleep(60);
   }
 }
 
@@ -880,7 +1062,7 @@ async function verifyHeroFailoverDemo(cdp, log) {
     }
     document.getElementById("wan-reset-btn")?.click();
     await new Promise((r) => setTimeout(r, 80));
-    const hero = document.getElementById("hero");
+    const hero = document.getElementById("how-it-works") || document.getElementById("hero");
     const wanStates = hero
       ? [...hero.querySelectorAll(".wan-pill[data-wan-state]")].map((el) => el.getAttribute("data-wan-state"))
       : [];
@@ -898,12 +1080,12 @@ async function verifyHeroFailoverDemo(cdp, log) {
     );
   }
   assert(
-    resetRes.wanStates.every((s) => s === "UP_HEALTHY"),
-    `#wan-reset-btn did not restore all WAN pills to UP_HEALTHY: ${JSON.stringify(resetRes.wanStates)}`
+    resetRes.wanStates.length === 4 && resetRes.wanStates.every((s) => s === "UP_HEALTHY"),
+    `#wan-reset-btn did not restore all 4 WAN pills to UP_HEALTHY: ${JSON.stringify(resetRes.wanStates)}`
   );
   assert(
     findStaleForbiddenMatches(resetRes.heroText, ["1.22s", "+5.42s"]).length === 0,
-    "Stale 1.22s / +5.42s string present in #hero after stop/reset"
+    "Stale 1.22s / +5.42s string present in #how-it-works after stop/reset"
   );
   log(`Hero failover demo verified (${playbackStates.size} observed states, zero stale timing strings)`);
 }
@@ -1234,6 +1416,952 @@ async function verifySchedExplorer(cdp, options, log) {
   log(`#sched-explorer verified (${labelPrefix}, ${presetInfo.presetCount} presets, zero NaN, DOWN/metered_cap_reached -> 0)`);
 }
 
+async function verifyVerificationSection(cdp, log) {
+  const ver = await cdp.eval(`(() => {
+    const sec = document.getElementById("verification");
+    if (!sec) return { ok: false, reason: "missing #verification" };
+    const fullText = sec.textContent || "";
+    const untestedCol = document.getElementById("evidence-untested-col") || sec;
+    const untestedText = untestedCol.innerText || untestedCol.textContent || "";
+    const visibleRows = [...sec.querySelectorAll(".evidence-row")].filter((el) => !el.hidden).length;
+    const visibleUntested = [...sec.querySelectorAll(".untested-item")].filter((el) => !el.hidden).length;
+    const countText = (document.getElementById("evidence-count")?.textContent || "").trim();
+    return { ok: true, fullText, untestedText, visibleRows, visibleUntested, countText };
+  })()`);
+  assert(ver.ok, `#verification check failed: ${ver.reason}`);
+
+  const requiredVerifiedPatterns = [
+    { label: "11/11 CTest", re: /\b11\/11\b/ },
+    { label: "12/12 jumpup_nethelper_tests", re: /\b12\/12\b/ },
+    { label: "E1", re: /\bE1\b/ },
+    { label: "E1b", re: /\bE1b\b/ },
+    { label: "E3", re: /\bE3\b/ },
+    { label: "42.483 Mbps", re: /\b42\.483\s*Mbps\b/i },
+    { label: "59.436 Mbps", re: /\b59\.436\s*Mbps\b/i },
+    { label: "NetworkManager+systemd-networkd", re: /NetworkManager\+systemd-networkd/i },
+  ];
+  for (const req of requiredVerifiedPatterns) {
+    assert(
+      req.re.test(ver.fullText),
+      `#verification missing expected verified coverage '${req.label}'`
+    );
+  }
+
+  const requiredUntestedPatterns = [
+    { label: "E2", re: /\bE2\b/ },
+    { label: "E4", re: /\bE4\b/ },
+    { label: "E5", re: /\bE5\b/ },
+    { label: "E6", re: /\bE6\b/ },
+    { label: "E7", re: /\bE7\b/ },
+    { label: "E8", re: /\bE8\b/ },
+    { label: "E9", re: /\bE9\b/ },
+    { label: "E10", re: /\bE10\b/ },
+    { label: "Windows", re: /\bWindows\b/i },
+    { label: "macOS", re: /\bmacOS\b/i },
+  ];
+  for (const req of requiredUntestedPatterns) {
+    assert(
+      req.re.test(ver.untestedText),
+      `#verification NOT TESTED register missing '${req.label}'`
+    );
+  }
+
+  const countMatch = ver.countText.match(/\b(\d+)\b/);
+  assert(
+    countMatch && Number.parseInt(countMatch[1], 10) === ver.visibleRows + ver.visibleUntested,
+    `#evidence-count '${ver.countText}' does not match initial visible items (${ver.visibleRows} rows + ${ver.visibleUntested} untested)`
+  );
+  log(
+    `#verification metrics & NOT TESTED register verified (${ver.visibleRows} rows, ${ver.visibleUntested} untested items)`
+  );
+}
+
+async function verifySetupCustomizer(cdp, log) {
+  const cases = [
+    {
+      distroPattern: "^arch\\b",
+      priv: "manual",
+      launch: "app",
+      mustContain: [
+        "/usr/lib/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock",
+        "systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "jumpup-launch",
+      ],
+      mustMatch: [
+        /systemctl --user set-environment JUMPUP_NETHELPER_SOCK=\/tmp\/jumpup-nethelper\.sock[\s\S]*jumpup-launch/,
+      ],
+    },
+    {
+      distroPattern: "debian|ubuntu",
+      priv: "manual",
+      launch: "app",
+      mustContain: [
+        "/usr/libexec/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock",
+        "systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "jumpup-launch",
+      ],
+      mustMatch: [
+        /systemctl --user set-environment JUMPUP_NETHELPER_SOCK=\/tmp\/jumpup-nethelper\.sock[\s\S]*jumpup-launch/,
+      ],
+    },
+    {
+      distroPattern: "fedora",
+      priv: "manual",
+      launch: "app",
+      mustContain: [
+        "/usr/libexec/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock",
+        "systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "jumpup-launch",
+      ],
+      mustMatch: [
+        /systemctl --user set-environment JUMPUP_NETHELPER_SOCK=\/tmp\/jumpup-nethelper\.sock[\s\S]*jumpup-launch/,
+      ],
+    },
+    {
+      distroPattern: "portable",
+      priv: "manual",
+      launch: "app",
+      mustContain: ["tar -xf", "libexec/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock"],
+      mustNotContain: ["/libexec/jumpup-nethelper"],
+    },
+    {
+      distroPattern: "appimage",
+      priv: "polkit",
+      launch: "app",
+      mustContain: ["--appimage-extract", "install-helper.sh"],
+    },
+    {
+      distroPattern: "portable",
+      priv: "polkit",
+      launch: "app",
+      mustContain: ["tar -xf", "install-helper.sh"],
+    },
+    {
+      distroPattern: "appimage",
+      priv: "manual",
+      launch: "app",
+      mustContain: [
+        "--appimage-extract",
+        "JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "./JumpUp-0.1.0-x86_64.AppImage",
+      ],
+      mustNotMatch: [/\.\/JumpUp-0\.1\.0-x86_64\.AppImage\s+--nethelper-sock\b/],
+    },
+    {
+      distroPattern: "^arch\\b",
+      priv: "manual",
+      launch: "systemd-user",
+      mustContain: [
+        "systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "systemctl --user enable --now jumpup.service",
+      ],
+    },
+    {
+      distroPattern: "debian|ubuntu",
+      priv: "manual",
+      launch: "systemd-user",
+      mustContain: [
+        "systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "systemctl --user enable --now jumpup.service",
+      ],
+    },
+    {
+      distroPattern: "fedora",
+      priv: "manual",
+      launch: "systemd-user",
+      mustContain: [
+        "systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
+        "systemctl --user enable --now jumpup.service",
+      ],
+    },
+    {
+      distroPattern: "appimage",
+      priv: "manual",
+      launch: "systemd-user",
+      mustContain: ["JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock", "JumpUp-0.1.0-x86_64.AppImage"],
+      mustNotContain: ["systemctl --user enable --now jumpup.service"],
+    },
+    {
+      distroPattern: "portable",
+      priv: "manual",
+      launch: "systemd-user",
+      mustContain: ["JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock", "jumpup-launch"],
+      mustNotContain: ["systemctl --user enable --now jumpup.service"],
+    },
+    {
+      distroPattern: "^arch\\b",
+      priv: "polkit",
+      launch: "custom-cli",
+      mustContain: ["--ui-port 8080"],
+    },
+  ];
+
+  const runCase = async (c) => {
+    const res = await cdp.eval(`(() => {
+      const dl = document.getElementById("download");
+      const linuxTab = [...dl.querySelectorAll("[role='tab']")].find((t) => /^linux\\b/i.test((t.textContent || "").trim()));
+      if (linuxTab) linuxTab.click();
+      const linuxPanel = [...dl.querySelectorAll("[role='tabpanel']")].find((p) => !p.hidden && getComputedStyle(p).display !== "none") || dl;
+      const dBtn = [...linuxPanel.querySelectorAll("[role='tab'], button")].find((el) => {
+        const st = getComputedStyle(el);
+        return st.display !== "none" && st.visibility !== "hidden" && new RegExp(${JSON.stringify(c.distroPattern)}, "i").test((el.textContent || "").trim());
+      });
+      if (!dBtn) return { ok: false, reason: "distro button not found: " + ${JSON.stringify(c.distroPattern)} };
+      dBtn.click();
+
+      const pBtn = document.querySelector("[data-priv-mode='" + ${JSON.stringify(c.priv)} + "']");
+      const lBtn = document.querySelector("[data-launch-mode='" + ${JSON.stringify(c.launch)} + "']");
+      const pre = document.getElementById("cmd-custom-setup");
+      if (!pBtn || !lBtn || !pre) return { ok: false, reason: "missing setup customizer controls" };
+      pBtn.click();
+      lBtn.click();
+      return { ok: true, output: pre.textContent || "" };
+    })()`);
+
+    assert(res.ok, `Setup customizer case (${c.distroPattern}, ${c.priv}, ${c.launch}) error: ${res.reason}`);
+    for (const s of c.mustContain || []) {
+      assert(
+        res.output.includes(s),
+        `Setup customizer (${c.distroPattern}, ${c.priv}, ${c.launch}) missing '${s}' in:\n${res.output}`
+      );
+    }
+    for (const rx of c.mustMatch || []) {
+      assert(
+        rx.test(res.output),
+        `Setup customizer (${c.distroPattern}, ${c.priv}, ${c.launch}) missing pattern ${rx} in:\n${res.output}`
+      );
+    }
+    for (const s of c.mustNotContain || []) {
+      assert(
+        !res.output.includes(s),
+        `Setup customizer (${c.distroPattern}, ${c.priv}, ${c.launch}) unexpectedly contained '${s}' in:\n${res.output}`
+      );
+    }
+    for (const rx of c.mustNotMatch || []) {
+      assert(
+        !rx.test(res.output),
+        `Setup customizer (${c.distroPattern}, ${c.priv}, ${c.launch}) matched forbidden ${rx} in:\n${res.output}`
+      );
+    }
+  };
+
+  try {
+    for (const c of cases) {
+      await runCase(c);
+    }
+  } finally {
+    await runCase({ distroPattern: "^arch\\b", priv: "socket", launch: "app" });
+  }
+  log(`Setup Customizer verified across ${cases.length} distro/privilege/launch combinations`);
+}
+
+async function sendTabKey(cdp, shift = false) {
+  const modifiers = shift ? 8 : 0;
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "Tab",
+    code: "Tab",
+    windowsVirtualKeyCode: 9,
+    nativeVirtualKeyCode: 9,
+    modifiers,
+  });
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Tab",
+    code: "Tab",
+    windowsVirtualKeyCode: 9,
+    nativeVirtualKeyCode: 9,
+    modifiers,
+  });
+  await sleep(25);
+}
+
+async function verifyCommandPaletteFocusTrap(cdp, log) {
+  const openRes = await cdp.eval(`(() => {
+    const trigger = document.getElementById("cmd-palette-trigger");
+    const backdrop = document.getElementById("cmd-palette-backdrop");
+    const pInput = document.getElementById("cmd-palette-input");
+    const pClose = document.getElementById("cmd-palette-close");
+    if (!trigger || !backdrop || !pInput || !pClose) return { ok: false, reason: "missing command palette elements" };
+    trigger.click();
+    if (backdrop.hidden) return { ok: false, reason: "Command palette did not open" };
+    pInput.value = "SHA-256";
+    pInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const shaItems = document.querySelectorAll("#cmd-palette-list .cmd-palette-item").length;
+    if (shaItems < 1) return { ok: false, reason: "Command palette search returned 0 items for SHA-256" };
+    pInput.value = "";
+    pInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const focusables = [...document.querySelectorAll(".cmd-palette input, .cmd-palette button, .cmd-palette [tabindex]")].filter((el) => !el.disabled && el.offsetParent !== null).length;
+    return {
+      ok: true,
+      focusables,
+      initialInside: Boolean(document.querySelector(".cmd-palette")?.contains(document.activeElement)),
+      initialId: document.activeElement?.id || document.activeElement?.tagName || "",
+    };
+  })()`);
+  assert(openRes.ok, `Command palette setup failed: ${openRes.reason}`);
+  assert(openRes.initialInside, "Command palette did not focus inside .cmd-palette on open");
+  assert(openRes.focusables >= 3, `Expected >= 3 focusable controls in .cmd-palette, found ${openRes.focusables}`);
+
+  try {
+    const visited = new Set([openRes.initialId]);
+    const steps = openRes.focusables + 2;
+    for (let i = 0; i < steps; i++) {
+      await sendTabKey(cdp, false);
+      const state = await cdp.eval(`(() => {
+        const dlg = document.querySelector(".cmd-palette");
+        const active = document.activeElement;
+        return {
+          inside: Boolean(dlg && active && dlg.contains(active)),
+          sig: active ? (active.id || (active.tagName + ":" + (active.textContent || "").trim().slice(0, 24))) : "none",
+        };
+      })()`);
+      assert(state.inside, `Tab step ${i + 1} escaped .cmd-palette focus trap (active=${state.sig})`);
+      visited.add(state.sig);
+    }
+    assert(visited.size >= 3, `Tab did not cycle across controls inside .cmd-palette (visited=${JSON.stringify([...visited])})`);
+
+    // Focus first focusable (#cmd-palette-input) and verify Shift+Tab wraps inside .cmd-palette
+    await cdp.eval(`document.getElementById("cmd-palette-input")?.focus()`);
+    await sendTabKey(cdp, true);
+    const shiftState = await cdp.eval(`(() => {
+      const dlg = document.querySelector(".cmd-palette");
+      const active = document.activeElement;
+      return {
+        inside: Boolean(dlg && active && dlg.contains(active)),
+        sig: active ? (active.id || (active.tagName + ":" + (active.textContent || "").trim().slice(0, 24))) : "none",
+        isInput: active === document.getElementById("cmd-palette-input"),
+      };
+    })()`);
+    assert(shiftState.inside && !shiftState.isInput, `Shift+Tab from input escaped or failed to wrap inside .cmd-palette (${JSON.stringify(shiftState)})`);
+  } finally {
+    const closed = await cdp.eval(`(() => {
+      document.getElementById("cmd-palette-close")?.click();
+      return Boolean(document.getElementById("cmd-palette-backdrop")?.hidden);
+    })()`);
+    assert(closed, "Command palette did not close cleanly");
+  }
+  log("Command palette Tab / Shift+Tab focus containment verified");
+}
+
+async function verifyShaFileNameXss(cdp, log) {
+  const triggerRes = await cdp.eval(`(() => {
+    const dropzone = document.getElementById("sha-dropzone");
+    const fileInput = document.getElementById("sha-file-input");
+    const resultEl = document.getElementById("sha-verify-result");
+    if (!dropzone || !fileInput || !resultEl) {
+      return { ok: false, reason: "missing SHA dropzone/file-input/result elements" };
+    }
+    window.__xssTriggered = false;
+    const maliciousName = "<img src=x onerror='window.__xssTriggered=true'>.bin";
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array([1, 2, 3, 4])], maliciousName, { type: "application/octet-stream" }));
+    if (typeof DragEvent === "function") {
+      dropzone.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    } else {
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return { ok: true };
+  })()`);
+  assert(triggerRes.ok, `SHA-256 filename XSS test setup failed: ${triggerRes.reason}`);
+
+  const outcome = await waitFor(
+    async () =>
+      await cdp.eval(`(() => {
+        const resultEl = document.getElementById("sha-verify-result");
+        const status = resultEl ? resultEl.getAttribute("data-status") : null;
+        if (status !== "match" && status !== "mismatch") return null;
+        return {
+          status,
+          xssTriggered: window.__xssTriggered === true,
+          imgCount: document.querySelectorAll("#sha-verify-result img").length,
+          text: resultEl.textContent || "",
+        };
+      })()`),
+    5000,
+    50,
+    "#sha-verify-result update after file drop"
+  );
+
+  assert(!outcome.xssTriggered, "DOM XSS triggered via malicious filename in SHA-256 file verifier");
+  assert(
+    outcome.imgCount === 0,
+    `Injected <img> element rendered inside #sha-verify-result (imgCount=${outcome.imgCount})`
+  );
+  assert(
+    outcome.text.includes("<img"),
+    `#sha-verify-result did not safely display literal '<img' text content: ${outcome.text}`
+  );
+
+  const cleared = await cdp.eval(`(() => {
+    document.getElementById("sha-clear-btn")?.click();
+    delete window.__xssTriggered;
+    const hexInput = document.getElementById("sha-hex-input");
+    const resultEl = document.getElementById("sha-verify-result");
+    return Boolean(hexInput && hexInput.value === "" && resultEl && !resultEl.hasAttribute("data-status"));
+  })()`);
+  assert(cleared, "#sha-clear-btn did not reset SHA-256 verifier after filename XSS test");
+  log("SHA-256 file verifier DOM XSS regression check passed");
+}
+
+async function sendKey(cdp, key, code, keyCode, modifiers = 0) {
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key,
+    code,
+    windowsVirtualKeyCode: keyCode,
+    nativeVirtualKeyCode: keyCode,
+    modifiers,
+  });
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key,
+    code,
+    windowsVirtualKeyCode: keyCode,
+    nativeVirtualKeyCode: keyCode,
+    modifiers,
+  });
+  await sleep(30);
+}
+
+async function verifyShowcase(cdp, opts, log) {
+  await cdp.eval(`document.getElementById("showcase")?.scrollIntoView({ behavior: "instant", block: "start" })`);
+  await sleep(160);
+
+  // 1. Verify <video id="tour-video">, <source> order, and <track> WebVTT captions
+  const vidMeta = await waitFor(
+    async () =>
+      await cdp.eval(`(() => {
+        const vid = document.getElementById("tour-video");
+        if (!vid) return null;
+        if (vid.readyState < 1 || vid.videoWidth <= 0 || vid.videoHeight <= 0) return null;
+        const sources = [...vid.querySelectorAll("source")].map((s) => ({
+          src: s.getAttribute("src") || "",
+          type: s.getAttribute("type") || "",
+        }));
+        const track = vid.textTracks && vid.textTracks.length > 0 ? vid.textTracks[0] : null;
+        if (track && track.mode !== "showing") track.mode = "showing";
+        const cueCount = track && track.cues ? track.cues.length : 0;
+        if (cueCount < 4) return null;
+        return {
+          readyState: vid.readyState,
+          videoWidth: vid.videoWidth,
+          videoHeight: vid.videoHeight,
+          duration: vid.duration,
+          preload: vid.getAttribute("preload") || "",
+          sources,
+          cueCount,
+        };
+      })()`),
+    8000,
+    80,
+    "#tour-video metadata and WebVTT cues"
+  );
+
+  assert(
+    vidMeta.sources.length >= 2 &&
+      vidMeta.sources[0].type === "video/webm" &&
+      vidMeta.sources[0].src.endsWith(".webm") &&
+      vidMeta.sources[1].type === "video/mp4" &&
+      vidMeta.sources[1].src.endsWith(".mp4"),
+    `#tour-video <source> order invalid (expected .webm before .mp4): ${JSON.stringify(vidMeta.sources)}`
+  );
+  assert(vidMeta.preload === "metadata", `Expected #tour-video preload="metadata", got "${vidMeta.preload}"`);
+  assert(vidMeta.cueCount >= 4, `Expected >= 4 WebVTT cues, got ${vidMeta.cueCount}`);
+
+  // 2. Exercise #tour-play-btn (verify readyState >= 2 & play/pause toggle), #tour-mute-btn, #tour-captions-btn, #tour-transcript-btn
+  await cdp.eval(`document.getElementById("tour-play-btn")?.click()`);
+  const playState = await waitFor(
+    async () =>
+      await cdp.eval(`(() => {
+        const vid = document.getElementById("tour-video");
+        const btn = document.getElementById("tour-play-btn");
+        if (!vid || !btn) return null;
+        if (vid.readyState < 2 || vid.paused) return null;
+        return {
+          readyState: vid.readyState,
+          paused: vid.paused,
+          pressed: btn.getAttribute("aria-pressed"),
+        };
+      })()`),
+    6000,
+    80,
+    "#tour-video playback start (readyState >= 2)"
+  );
+  assert(playState.pressed === "true", `#tour-play-btn aria-pressed expected "true", got ${playState.pressed}`);
+
+  await cdp.eval(`document.getElementById("tour-play-btn")?.click()`);
+  await sleep(80);
+  const pauseState = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const btn = document.getElementById("tour-play-btn");
+    return { paused: vid?.paused, pressed: btn?.getAttribute("aria-pressed") };
+  })()`);
+  assert(pauseState.paused === true && pauseState.pressed === "false", `Pause toggle failed: ${JSON.stringify(pauseState)}`);
+
+  const controlsCheck = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const muteBtn = document.getElementById("tour-mute-btn");
+    const capBtn = document.getElementById("tour-captions-btn");
+    const trBtn = document.getElementById("tour-transcript-btn");
+    const trPanel = document.getElementById("tour-transcript-panel");
+    if (!vid || !muteBtn || !capBtn || !trBtn || !trPanel) {
+      return { ok: false, reason: "missing tour control elements" };
+    }
+
+    const muted0 = vid.muted;
+    muteBtn.click();
+    const muted1 = vid.muted;
+    const mutePressed1 = muteBtn.getAttribute("aria-pressed");
+    muteBtn.click();
+    const muted2 = vid.muted;
+    if (muted0 !== true || muted1 !== false || mutePressed1 !== "false" || muted2 !== true) {
+      return { ok: false, reason: "Mute toggle mismatch: " + JSON.stringify({ muted0, muted1, mutePressed1, muted2 }) };
+    }
+
+    capBtn.click();
+    const capMode1 = vid.textTracks[0]?.mode;
+    const capPressed1 = capBtn.getAttribute("aria-pressed");
+    capBtn.click();
+    const capMode2 = vid.textTracks[0]?.mode;
+    const capPressed2 = capBtn.getAttribute("aria-pressed");
+    if (capMode1 !== "hidden" || capPressed1 !== "false" || capMode2 !== "showing" || capPressed2 !== "true") {
+      return { ok: false, reason: "Captions toggle mismatch: " + JSON.stringify({ capMode1, capPressed1, capMode2, capPressed2 }) };
+    }
+
+    trBtn.click();
+    const trOpen = trBtn.getAttribute("aria-expanded") === "true" && !trPanel.hidden;
+    trBtn.click();
+    const trClosed = trBtn.getAttribute("aria-expanded") === "false" && trPanel.hidden;
+    if (!trOpen || !trClosed) {
+      return { ok: false, reason: "Transcript drawer toggle failed: " + JSON.stringify({ trOpen, trClosed }) };
+    }
+
+    return { ok: true };
+  })()`);
+  assert(controlsCheck.ok, `Tour controls check failed: ${controlsCheck.reason}`);
+
+  // 3. Exercise chapter jump buttons [data-tour-seek]
+  const seekTargets = [5.5, 11.5, 17.5, 0];
+  for (const targetSec of seekTargets) {
+    await cdp.eval(`(() => {
+      const btn = document.querySelector(".tour-chapter-btn[data-tour-seek='" + ${JSON.stringify(String(targetSec))} + "']");
+      btn?.click();
+    })()`);
+    const seeked = await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const vid = document.getElementById("tour-video");
+          const btn = document.querySelector(".tour-chapter-btn[data-tour-seek='" + ${JSON.stringify(String(targetSec))} + "']");
+          if (!vid || !btn) return null;
+          if (Math.abs(vid.currentTime - ${targetSec}) > 1.2) return null;
+          if (btn.getAttribute("aria-pressed") !== "true") return null;
+          return { currentTime: vid.currentTime, pressed: btn.getAttribute("aria-pressed") };
+        })()`),
+      3000,
+      40,
+      `chapter seek to ${targetSec}s`
+    );
+    assert(seeked, `Chapter jump to ${targetSec}s failed`);
+  }
+
+  // 4. Exercise #tour-scrubber keyboard ArrowRight / ArrowLeft
+  await cdp.eval(`(() => {
+    const sc = document.getElementById("tour-scrubber");
+    sc?.scrollIntoView({ behavior: "instant", block: "center" });
+    sc?.focus();
+  })()`);
+  await sleep(60);
+  const valBefore = await cdp.eval(`Number(document.getElementById("tour-scrubber")?.getAttribute("aria-valuenow") || "0")`);
+  await sendKey(cdp, "ArrowRight", "ArrowRight", 39);
+  const rightRes = await waitFor(
+    async () =>
+      await cdp.eval(`(() => {
+        const sc = document.getElementById("tour-scrubber");
+        const vid = document.getElementById("tour-video");
+        const v = Number(sc?.getAttribute("aria-valuenow") || "0");
+        return (v > ${valBefore} && vid && !vid.seeking) ? { val: v } : null;
+      })()`),
+    3000,
+    40,
+    "#tour-scrubber ArrowRight seek"
+  );
+  const valAfterRight = rightRes.val;
+  await sendKey(cdp, "ArrowLeft", "ArrowLeft", 37);
+  const leftRes = await waitFor(
+    async () =>
+      await cdp.eval(`(() => {
+        const sc = document.getElementById("tour-scrubber");
+        const v = Number(sc?.getAttribute("aria-valuenow") || "0");
+        return v < ${valAfterRight} ? { val: v } : null;
+      })()`),
+    3000,
+    40,
+    "#tour-scrubber ArrowLeft seek"
+  );
+  const valAfterLeft = leftRes.val;
+  assert(valAfterRight > valBefore && valAfterLeft < valAfterRight, "Scrubber keyboard seek failed");
+
+  if (opts.screenshotDir) {
+    await cdp.eval(`document.getElementById("showcase")?.scrollIntoView({ behavior: "instant", block: "start" })`);
+    await sleep(140);
+    await capturePng(cdp, path.join(opts.screenshotDir, "desktop-showcase-1440.png"));
+  }
+
+  // 5. Exercise #ui-gallery tabs & Dark/Light capture preview toggle
+  const galleryViews = ["desktop-overview", "peer-inspector", "wan-drawer", "mobile-views"];
+  for (const view of galleryViews) {
+    const gres = await cdp.eval(`(async () => {
+      const gallery = document.getElementById("ui-gallery");
+      const tab = gallery?.querySelector("[role='tab'][data-gallery-view='" + ${JSON.stringify(view)} + "']");
+      if (!tab) return { ok: false, reason: "missing gallery tab " + ${JSON.stringify(view)} };
+      tab.click();
+      await new Promise((r) => setTimeout(r, 80));
+      const allTabs = [...gallery.querySelectorAll("[role='tab']")];
+      const selectedOk =
+        tab.getAttribute("aria-selected") === "true" &&
+        allTabs.filter((t) => t !== tab).every((t) => t.getAttribute("aria-selected") === "false");
+      const panelId = tab.getAttribute("aria-controls");
+      const panel = panelId ? document.getElementById(panelId) : null;
+      if (!panel || panel.hidden) return { ok: false, reason: "panel not visible for " + ${JSON.stringify(view)} };
+      const imgs = [...panel.querySelectorAll("img")];
+      if (imgs.length === 0) return { ok: false, reason: "no images in panel " + ${JSON.stringify(view)} };
+      const bad = imgs.filter((i) => !i.complete || i.naturalWidth <= 0);
+      return { ok: selectedOk && bad.length === 0, imgCount: imgs.length, badCount: bad.length };
+    })()`);
+    assert(gres.ok, `#ui-gallery view '${view}' failed: ${JSON.stringify(gres)}`);
+    await checkResponsiveGeometry(cdp, `desktop-gallery-${view}`);
+  }
+
+  // Switch back to desktop-overview and exercise Dark/Light capture toggle
+  await cdp.eval(`document.querySelector("[data-gallery-view='desktop-overview']")?.click()`);
+  await sleep(60);
+  for (const capTheme of ["light", "dark"]) {
+    await cdp.eval(`document.querySelector("[data-gallery-theme='" + ${JSON.stringify(capTheme)} + "']")?.click()`);
+    const loaded = await waitFor(
+      async () =>
+        await cdp.eval(`(() => {
+          const img = document.getElementById("gallery-overview-img");
+          const btn = document.querySelector("[data-gallery-theme='" + ${JSON.stringify(capTheme)} + "']");
+          if (!img || !btn) return null;
+          if (btn.getAttribute("aria-pressed") !== "true") return null;
+          if (!img.src.includes("-" + ${JSON.stringify(capTheme)} + "-desktop")) return null;
+          if (!img.complete || img.naturalWidth <= 0) return null;
+          return { src: img.getAttribute("src"), naturalWidth: img.naturalWidth };
+        })()`),
+      4000,
+      50,
+      `gallery overview ${capTheme} capture load`
+    );
+    assert(loaded.naturalWidth > 0, `Gallery ${capTheme} capture failed to load`);
+  }
+
+  // 6. Exercise #media-lightbox open, Tab/Shift+Tab focus trap, / & Ctrl+K suppression, Escape restore focus
+  const zoomOpen = await cdp.eval(`(() => {
+    const btn = document.querySelector("#panel-gallery-desktop .gallery-zoom-btn");
+    const lb = document.getElementById("media-lightbox");
+    const lbImg = document.getElementById("lightbox-img");
+    if (!btn || !lb || !lbImg) return { ok: false, reason: "missing lightbox elements" };
+    btn.focus();
+    btn.click();
+    return {
+      ok: !lb.hidden && lbImg.complete && lbImg.naturalWidth > 0,
+      inside: Boolean(lb.querySelector(".lightbox-dialog")?.contains(document.activeElement)),
+      activeId: document.activeElement?.id || "",
+    };
+  })()`);
+  assert(zoomOpen.ok && zoomOpen.inside, `#media-lightbox failed to open/focus cleanly: ${JSON.stringify(zoomOpen)}`);
+  await checkResponsiveGeometry(cdp, "desktop-lightbox-open");
+
+  try {
+    await sendTabKey(cdp, false);
+    const tab1 = await cdp.eval(`Boolean(document.querySelector(".lightbox-dialog")?.contains(document.activeElement))`);
+    await sendTabKey(cdp, true);
+    const tab2 = await cdp.eval(`Boolean(document.querySelector(".lightbox-dialog")?.contains(document.activeElement))`);
+    assert(tab1 && tab2, "Tab / Shift+Tab escaped #media-lightbox focus trap");
+
+    // Verify / and Ctrl+K do NOT open #cmd-palette-backdrop while lightbox is open
+    await sendKey(cdp, "/", "Slash", 191, 0);
+    await sendKey(cdp, "k", "KeyK", 75, 2);
+    const paletteBlocked = await cdp.eval(`Boolean(document.getElementById("cmd-palette-backdrop")?.hidden)`);
+    assert(paletteBlocked, "Command palette opened via / or Ctrl+K while #media-lightbox was open");
+  } finally {
+    await sendKey(cdp, "Escape", "Escape", 27, 0);
+  }
+
+  const zoomClosed = await waitFor(
+    async () =>
+      await cdp.eval(`(() => {
+        const lb = document.getElementById("media-lightbox");
+        const btn = document.querySelector("#panel-gallery-desktop .gallery-zoom-btn");
+        if (!lb || !lb.hidden) return null;
+        return { hidden: lb.hidden, focusRestored: document.activeElement === btn };
+      })()`),
+    2000,
+    40,
+    "#media-lightbox Escape close"
+  );
+  assert(zoomClosed.hidden && zoomClosed.focusRestored, `Lightbox close/focus restore failed: ${JSON.stringify(zoomClosed)}`);
+
+  log(`#showcase verified (${vidMeta.videoWidth}x${vidMeta.videoHeight}, ${vidMeta.cueCount} WebVTT cues, controls, 4 gallery tabs, lightbox focus trap)`);
+}
+
+async function verifyBenchmarkVisualizerAndAudio(cdp, log) {
+  await cdp.eval(`document.getElementById("benchmark-visualizer")?.scrollIntoView({ behavior: "instant", block: "start" })`);
+  await sleep(100);
+
+  const modes = [
+    { key: "avg", expected: { e1: "37.853 Mbps", e1b: "40.526 Mbps", e3: "42.483 Mbps" } },
+    { key: "peak", expected: { e1: "44.496 Mbps", e1b: "56.705 Mbps", e3: "59.436 Mbps" } },
+    { key: "time", expected: { e1: "206.27s", e1b: "201.64s", e3: "183.23s" } },
+  ];
+  const barSnapshots = new Set();
+
+  for (const m of modes) {
+    const res = await cdp.eval(`(() => {
+      const root = document.getElementById("benchmark-visualizer");
+      const btn = root?.querySelector("[data-bench-metric='" + ${JSON.stringify(m.key)} + "']");
+      if (!root || !btn) return { ok: false, reason: "missing benchmark visualizer mode " + ${JSON.stringify(m.key)} };
+      btn.click();
+      const txt = root.innerText || root.textContent || "";
+      const badTokens = txt.match(/\\b(?:NaN|Infinity|undefined)\\b/gi) || [];
+      const w1 = document.getElementById("bench-fill-e1")?.style.width || "";
+      const w1b = document.getElementById("bench-fill-e1b")?.style.width || "";
+      const w3 = document.getElementById("bench-fill-e3")?.style.width || "";
+      const v1 = (document.getElementById("bench-val-e1")?.textContent || "").trim();
+      const v1b = (document.getElementById("bench-val-e1b")?.textContent || "").trim();
+      const v3 = (document.getElementById("bench-val-e3")?.textContent || "").trim();
+      return {
+        ok: true,
+        pressed: btn.getAttribute("aria-pressed"),
+        badTokens,
+        txt,
+        widths: [w1, w1b, w3],
+        vals: { e1: v1, e1b: v1b, e3: v3 },
+      };
+    })()`);
+
+    assert(res.ok, `Benchmark visualizer mode '${m.key}' error: ${res.reason}`);
+    assert(res.pressed === "true", `Benchmark mode '${m.key}' aria-pressed not true`);
+    assert(res.badTokens.length === 0, `Benchmark mode '${m.key}' invalid tokens: ${res.badTokens.join(", ")}`);
+    assert(
+      findStaleForbiddenMatches(res.txt).length === 0,
+      `Stale metrics found in #benchmark-visualizer (${m.key})`
+    );
+    assert(res.vals.e1 === m.expected.e1, `Benchmark E1 '${m.key}' mismatch: ${res.vals.e1} != ${m.expected.e1}`);
+    assert(res.vals.e1b === m.expected.e1b, `Benchmark E1b '${m.key}' mismatch: ${res.vals.e1b} != ${m.expected.e1b}`);
+    assert(res.vals.e3.includes(m.expected.e3), `Benchmark E3 '${m.key}' mismatch: ${res.vals.e3} does not include ${m.expected.e3}`);
+    for (const w of res.widths) {
+      const n = Number.parseFloat(w);
+      assert(Number.isFinite(n) && n > 0 && n <= 100, `Invalid benchmark bar width '${w}' in mode '${m.key}'`);
+    }
+    barSnapshots.add(res.widths.join("|"));
+  }
+  assert(barSnapshots.size === 3, `Expected proportional bar widths to change across 3 modes, got ${barSnapshots.size}`);
+  await cdp.eval(`document.querySelector("[data-bench-metric='avg']")?.click()`);
+
+  // Exercise #lab-audio-toggle on/off
+  const audioCheck = await cdp.eval(`(() => {
+    const btn = document.getElementById("lab-audio-toggle");
+    if (!btn) return { ok: false, reason: "missing #lab-audio-toggle" };
+    const before = btn.getAttribute("aria-pressed");
+    btn.click();
+    const onState = btn.getAttribute("aria-pressed");
+    const onText = (btn.textContent || "").trim();
+    document.querySelector("[data-schematic-mode='failover']")?.click();
+    document.querySelector("[data-schematic-mode='direct']")?.click();
+    btn.click();
+    const offState = btn.getAttribute("aria-pressed");
+    const offText = (btn.textContent || "").trim();
+    return { ok: before === "false" && onState === "true" && offState === "false", onText, offText };
+  })()`);
+  assert(audioCheck.ok, `#lab-audio-toggle check failed: ${JSON.stringify(audioCheck)}`);
+  log("Benchmark visualizer (E1/E1b/E3 avg/peak/time) & #lab-audio-toggle verified");
+}
+
+async function verifyReducedMotion(cdp, log) {
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await sleep(140);
+
+  try {
+    const res = await cdp.eval(`(() => {
+      const matches = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const heroStagger = document.querySelector(".hero-stagger");
+      const flowPath = document.querySelector(".flow-path-active");
+      const revealEl = document.querySelector(".reveal");
+      const benchBar = document.querySelector(".bench-bar-fill");
+      return {
+        matches,
+        heroAnim: heroStagger ? getComputedStyle(heroStagger).animationName : "none",
+        flowAnim: flowPath ? getComputedStyle(flowPath).animationName : "none",
+        revealTrans: revealEl ? getComputedStyle(revealEl).transitionDuration : "0s",
+        benchTrans: benchBar ? getComputedStyle(benchBar).transitionDuration : "0s",
+      };
+    })()`);
+
+    assert(res.matches === true, `Emulated prefers-reduced-motion: reduce did not match`);
+    assert(res.heroAnim === "none", `.hero-stagger animation not suppressed under reduced motion: ${res.heroAnim}`);
+    assert(res.flowAnim === "none", `SVG .flow-path-active animation not suppressed under reduced motion: ${res.flowAnim}`);
+    assert(res.revealTrans === "0s", `.reveal transition not suppressed under reduced motion: ${res.revealTrans}`);
+    assert(res.benchTrans === "0s", `.bench-bar-fill transition not suppressed under reduced motion: ${res.benchTrans}`);
+    log("prefers-reduced-motion: reduce motion suppression verified");
+  } finally {
+    await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+    await sleep(80);
+  }
+}
+
+async function verifyLowBandwidthAndFallback(cdp, log) {
+  await cdp.eval(`document.getElementById("showcase")?.scrollIntoView({ behavior: "instant", block: "start" })`);
+  await sleep(100);
+
+  // 1. Toggle Low-Bandwidth Mode ON
+  await cdp.eval(`document.getElementById("low-bandwidth-toggle")?.click()`);
+  await sleep(100);
+
+  const lbOn = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const fb = document.getElementById("tour-fallback-poster");
+    const fbImg = fb ? fb.querySelector("img") : null;
+    const status = document.getElementById("low-bandwidth-status");
+    const steps = fb ? fb.querySelectorAll(".storyboard-list li").length : 0;
+    return {
+      datasetLb: document.documentElement.dataset.lowBandwidth,
+      preload: vid ? vid.preload : "",
+      vidHidden: Boolean(vid && vid.hidden),
+      fbVisible: Boolean(fb && !fb.hidden && fb.getBoundingClientRect().height > 0),
+      fbImgOk: Boolean(fbImg && fbImg.complete && fbImg.naturalWidth > 0),
+      steps,
+      statusText: (status?.textContent || "").trim(),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  })()`);
+  assert(
+    lbOn.datasetLb === "true" &&
+      lbOn.preload === "none" &&
+      lbOn.vidHidden &&
+      lbOn.fbVisible &&
+      lbOn.fbImgOk &&
+      lbOn.steps >= 4 &&
+      !lbOn.overflow,
+    `Low-bandwidth poster mode check failed: ${JSON.stringify(lbOn)}`
+  );
+  await checkResponsiveGeometry(cdp, "desktop-low-bandwidth-poster");
+
+  // Restore full media mode
+  await cdp.eval(`document.getElementById("low-bandwidth-toggle")?.click()`);
+  await sleep(100);
+
+  // 2. Simulate <video> DOM error event (no 404 network request) to verify fallback poster/storyboard
+  const errFallback = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const fb = document.getElementById("tour-fallback-poster");
+    const fbImg = fb ? fb.querySelector("img") : null;
+    const status = document.getElementById("low-bandwidth-status");
+    if (!vid || !fb) return { ok: false };
+    vid.dispatchEvent(new Event("error"));
+    return {
+      ok: !fb.hidden && Boolean(fbImg && fbImg.complete && fbImg.naturalWidth > 0),
+      vidHidden: vid.hidden,
+      statusText: (status?.textContent || "").trim(),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  })()`);
+  assert(
+    errFallback.ok && errFallback.vidHidden && errFallback.statusText === "Poster Fallback" && !errFallback.overflow,
+    `<video> error fallback check failed: ${JSON.stringify(errFallback)}`
+  );
+  await checkResponsiveGeometry(cdp, "desktop-video-error-fallback");
+
+  // Restore normal video mode cleanly (click Load & Play Video then pause)
+  await cdp.eval(`document.getElementById("tour-fallback-load-btn")?.click()`);
+  await sleep(120);
+  const restored = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const fb = document.getElementById("tour-fallback-poster");
+    if (vid && !vid.paused) vid.pause();
+    return {
+      datasetLb: document.documentElement.dataset.lowBandwidth,
+      vidVisible: Boolean(vid && !vid.hidden),
+      fbHidden: Boolean(fb && fb.hidden),
+      preload: vid ? vid.getAttribute("preload") || vid.preload : "",
+    };
+  })()`);
+  assert(
+    restored.datasetLb === "false" && restored.vidVisible && restored.fbHidden && restored.preload === "metadata",
+    `Failed to restore normal video mode after fallback check: ${JSON.stringify(restored)}`
+  );
+  log("Low-bandwidth mode and <video> error fallback poster/storyboard verified");
+}
+
+async function verifyMobileTouchTargets(cdp, label) {
+  const report = await cdp.eval(`(() => {
+    const isVisible = (el) => {
+      if (!el || el.closest("[hidden], [aria-hidden='true'], [inert]")) return false;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0.5 && r.height > 0.5;
+    };
+    const selectors = [
+      "header button",
+      "header a.nav-cta",
+      ".mobile-nav-drawer:not([hidden]) .nav-link",
+      ".mobile-nav-drawer:not([hidden]) button",
+      ".mobile-nav-drawer:not([hidden]) a.btn",
+      ".hero-actions a",
+      ".hero-actions button",
+      ".btn",
+      ".pill-btn",
+      ".wan-pill",
+      ".mode-btn",
+      ".os-tab",
+      ".distro-tab",
+      ".gallery-tab",
+      ".tour-scrubber-hitbox",
+      ".footer-links a",
+      ".footer-jump-btn",
+    ];
+    const seen = new Set();
+    const violations = [];
+    let checked = 0;
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (!isVisible(el)) continue;
+        checked++;
+        const r = el.getBoundingClientRect();
+        const text = (el.textContent || "").replace(/\\s+/g, " ").trim();
+        const isIconOnly = el.classList.contains("mobile-menu-toggle") || text.length === 0;
+        if (r.height < 43.5 || (isIconOnly && r.width < 43.5)) {
+          violations.push({
+            sel,
+            id: el.id || "",
+            text: text.slice(0, 32) || el.getAttribute("aria-label") || sel,
+            width: Number(r.width.toFixed(1)),
+            height: Number(r.height.toFixed(1)),
+          });
+        }
+      }
+    }
+    return { checked, violations };
+  })()`);
+
+  assert(
+    report.checked >= 15,
+    `[${label}] Expected >= 15 visible touch targets checked, got ${report.checked}`
+  );
+  assert(
+    report.violations.length === 0,
+    `[${label}] Touch targets smaller than 44px: ${JSON.stringify(report.violations)}`
+  );
+  return report.checked;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const log = (...args) => {
@@ -1247,6 +2375,8 @@ async function main() {
   );
   checkRawWebsiteStaleMetrics(siteDirAbs);
   log("Raw website/index.html & website/app.js stale-metric guard passed");
+  checkWebsiteFontsDirectory(siteDirAbs);
+  log("website/assets/fonts/ contains only the 6 declared @font-face .woff2 files");
 
   if (opts.screenshotDir) {
     fs.mkdirSync(opts.screenshotDir, { recursive: true });
@@ -1269,7 +2399,36 @@ async function main() {
         `Static server must return 404 for ${badPath}, got ${res.status}`
       );
     }
-    log("Static HTTP server and path-traversal 404 protection verified");
+
+    // 1b. Verify HTTP Range support (Accept-Ranges, 206 Partial Content, 416 Range Not Satisfiable, HEAD)
+    const mediaRel = "/assets/media/jumpup-tour.webm";
+    const headRes = await fetch(`${baseUrl}${mediaRel}`, { method: "HEAD" });
+    assert(
+      headRes.status === 200 && headRes.headers.get("accept-ranges") === "bytes",
+      `HEAD ${mediaRel} must return 200 with Accept-Ranges: bytes`
+    );
+    const fullSize = Number.parseInt(headRes.headers.get("content-length") || "0", 10);
+    assert(fullSize > 1024, `Expected ${mediaRel} size > 1024, got ${fullSize}`);
+
+    const rangeRes = await fetch(`${baseUrl}${mediaRel}`, {
+      headers: { Range: "bytes=0-15" },
+    });
+    const rangeBuf = new Uint8Array(await rangeRes.arrayBuffer());
+    assert(
+      rangeRes.status === 206 &&
+        rangeRes.headers.get("content-range") === `bytes 0-15/${fullSize}` &&
+        rangeBuf.byteLength === 16,
+      `Range 0-15 failed: status=${rangeRes.status}, content-range=${rangeRes.headers.get("content-range")}, len=${rangeBuf.byteLength}`
+    );
+
+    const oobRes = await fetch(`${baseUrl}${mediaRel}`, {
+      headers: { Range: `bytes=${fullSize + 100}-${fullSize + 200}` },
+    });
+    assert(
+      oobRes.status === 416 && oobRes.headers.get("content-range") === `bytes */${fullSize}`,
+      `Out-of-bounds Range must return 416 with bytes */${fullSize}, got ${oobRes.status} (${oobRes.headers.get("content-range")})`
+    );
+    log("Static HTTP server, path-traversal 404 protection, and HTTP Range (200/206/416/HEAD) verified");
 
     // 2. Start headless Brave via CDP
     const brave = await startBrave(opts.brave, braveProfileDir, log);
@@ -1334,6 +2493,13 @@ async function main() {
     });
     cdp.on("Network.loadingFailed", (params) => {
       const url = reqUrls.get(params.requestId) || "";
+      const isExpectedMediaRangeAbort =
+        params.canceled === true &&
+        params.errorText === "net::ERR_ABORTED" &&
+        url.startsWith(`http://127.0.0.1:${port}/assets/media/`);
+      if (isExpectedMediaRangeAbort) {
+        return;
+      }
       failedRequests.push(`${params.errorText || "failed"} ${url}`);
     });
 
@@ -1518,10 +2684,13 @@ async function main() {
 
     // 5. Desktop 1440x900 Geometry, Anchor Occlusion & Hero Screenshot
     const desktopGeom = await checkResponsiveGeometry(cdp, "desktop-1440x900");
-    log(`Desktop 1440x900 geometry ok (${desktopGeom.controlCount} controls checked)`);
+    log(`Desktop 1440x900 geometry ok (${desktopGeom.controlCount} controls, ${desktopGeom.mediaChecked} media checked)`);
 
-    await checkAnchorOcclusion(cdp, ["#story", "#how-it-works", "#capabilities", "#download"], "desktop-1440x900");
-    log("Desktop 1440x900 sticky-header anchor occlusion (#story, #how-it-works, #capabilities, #download) verified");
+    await checkAnchorOcclusion(cdp, ["#story", "#showcase", "#how-it-works", "#capabilities", "#download"], "desktop-1440x900");
+    log("Desktop 1440x900 sticky-header anchor occlusion (#story, #showcase, #how-it-works, #capabilities, #download) verified");
+
+    const darkContrastCounts = await checkThemeContrast(cdp, "dark");
+    log(`Dark-theme WCAG AA contrast >= 4.5:1 verified (${JSON.stringify(darkContrastCounts)})`);
 
     if (opts.screenshotDir) {
       await cdp.eval(`history.replaceState(null, "", window.location.pathname); window.scrollTo({ top: 0, behavior: "instant" });`);
@@ -1688,6 +2857,12 @@ async function main() {
           "1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060",
           "install-helper.sh",
         ],
+        mustMatch: [
+          /ubuntu:24\.04/i,
+          /glibc\s*2\.39\+/i,
+          /debian:bookworm/i,
+          /glibc\s*2\.36\+/i,
+        ],
       },
       {
         name: "Portable",
@@ -1696,6 +2871,12 @@ async function main() {
           "jumpup-0.1.0-linux-x86_64.tar.xz",
           "88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090",
           "install-helper.sh",
+        ],
+        mustMatch: [
+          /ubuntu:24\.04/i,
+          /glibc\s*2\.39\+/i,
+          /debian:bookworm/i,
+          /glibc\s*2\.36\+/i,
         ],
       },
     ];
@@ -1731,6 +2912,9 @@ async function main() {
       assert(dres.selectedOk, `Linux sub-tab '${d.name}' aria-selected not true`);
       for (const s of d.mustContain) {
         assert(dres.txt.includes(s), `Linux sub-tab '${d.name}' missing expected '${s}'`);
+      }
+      for (const rx of d.mustMatch || []) {
+        assert(rx.test(dres.txt), `Linux sub-tab '${d.name}' missing expected pattern ${rx}`);
       }
       await checkResponsiveGeometry(cdp, `desktop-linux-${d.name}`);
       await recordVisibleHashes();
@@ -1854,7 +3038,10 @@ async function main() {
       await capturePng(cdp, path.join(opts.screenshotDir, "desktop-verification-1440.png"));
     }
 
-    // 6e-2. Exercise full interactive modules across all sections
+    // 6e-2. Verify #verification metrics & NOT TESTED register, Setup Customizer, and interactive modules
+    await verifyVerificationSection(cdp, log);
+    await verifySetupCustomizer(cdp, log);
+
     const fullInteractive = await cdp.eval(`(() => {
       // 1) Hero WAN pill toggle & reset
       const wanPill = document.querySelector(".wan-pill[data-wan-toggle='0']") || document.querySelector(".wan-pill");
@@ -1869,18 +3056,7 @@ async function main() {
         return { ok: false, reason: "WAN pill cycling failed: " + [wanAfter1, wanAfter2, wanReset].join(",") };
       }
 
-      // 2) Setup customizer
-      const polkitBtn = document.querySelector("[data-priv-mode='polkit']");
-      const cliBtn = document.querySelector("[data-launch-mode='custom-cli']");
-      const customPre = document.getElementById("cmd-custom-setup");
-      if (!polkitBtn || !cliBtn || !customPre) return { ok: false, reason: "missing setup customizer elements" };
-      polkitBtn.click();
-      cliBtn.click();
-      if (!customPre.textContent.includes("--ui-port 8080")) {
-        return { ok: false, reason: "Setup customizer did not update output: " + customPre.textContent };
-      }
-
-      // 3) Browser SHA-256 hex verifier (match + mismatch + clear)
+      // 2) Browser SHA-256 hex verifier (match + mismatch + clear)
       const hexInput = document.getElementById("sha-hex-input");
       const hexRes = document.getElementById("sha-verify-result");
       if (!hexInput || !hexRes) return { ok: false, reason: "missing SHA verifier elements" };
@@ -1967,27 +3143,20 @@ async function main() {
       }
       previewBtn.click();
 
-      // 9) Command Palette open, filter, close
-      const trigger = document.getElementById("cmd-palette-trigger");
-      const backdrop = document.getElementById("cmd-palette-backdrop");
-      const pInput = document.getElementById("cmd-palette-input");
-      const pClose = document.getElementById("cmd-palette-close");
-      if (!trigger || !backdrop || !pInput || !pClose) return { ok: false, reason: "missing command palette elements" };
-      trigger.click();
-      if (backdrop.hidden) return { ok: false, reason: "Command palette did not open" };
-      pInput.value = "SHA-256";
-      pInput.dispatchEvent(new Event("input", { bubbles: true }));
-      const pItems = document.querySelectorAll("#cmd-palette-list .cmd-palette-item").length;
-      if (pItems < 1) return { ok: false, reason: "Command palette search returned 0 items for SHA-256" };
-      pClose.click();
-      if (!backdrop.hidden) return { ok: false, reason: "Command palette did not close" };
-
       return { ok: true };
     })()`);
     assert(fullInteractive.ok, `Full interactive verification failed: ${fullInteractive.reason}`);
+    await verifyShaFileNameXss(cdp, log);
+    await verifyCommandPaletteFocusTrap(cdp, log);
     log("All interactive modules (WAN toggles, setup customizer, SHA verifier, drawers, evidence, wizard, docs, palette) verified");
 
-    // 6f. Optional Light/Dark Theme Toggle check
+    // 6f. Multimedia Showcase, Benchmark Visualizer, Audio Cue Toggle, Reduced Motion & Low-Bandwidth Fallbacks
+    await verifyShowcase(cdp, opts, log);
+    await verifyBenchmarkVisualizerAndAudio(cdp, log);
+    await verifyReducedMotion(cdp, log);
+    await verifyLowBandwidthAndFallback(cdp, log);
+
+    // 6g. Light/Dark Theme Toggle & meta[name="theme-color"] sync check
     const themeToggle = await cdp.eval(`(() => {
       const isVisible = (el) => {
         if (!el) return false;
@@ -2000,106 +3169,169 @@ async function main() {
         const sig = (b.id + " " + b.className + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
         return sig.includes("theme") || sig.includes("light mode") || sig.includes("dark mode");
       });
-      if (!btn) return { exists: false };
+      const metaEl = document.querySelector('meta[name="theme-color"]');
+      const beforeMeta = metaEl ? (metaEl.getAttribute("content") || "") : "";
+      if (!btn) return { exists: false, beforeMeta };
       const before = document.documentElement.getAttribute("data-theme") || document.body.getAttribute("data-theme") || "";
       btn.click();
       const after = document.documentElement.getAttribute("data-theme") || document.body.getAttribute("data-theme") || "";
-      return { exists: true, before, after };
+      const afterMeta = metaEl ? (metaEl.getAttribute("content") || "") : "";
+      return { exists: true, before, after, beforeMeta, afterMeta };
     })()`);
 
-    if (themeToggle.exists) {
-      assert(
-        themeToggle.after !== "" && themeToggle.after !== themeToggle.before,
-        `Theme toggle did not update data-theme: ${JSON.stringify(themeToggle)}`
-      );
-      await checkResponsiveGeometry(cdp, `desktop-1440x900-${themeToggle.after}`);
-      if (themeToggle.after === "light") {
-        const contrastCounts = await checkLightThemeContrast(cdp);
-        log(`Light-theme WCAG AA contrast >= 4.5:1 verified (${JSON.stringify(contrastCounts)})`);
-      }
-      if (opts.screenshotDir && themeToggle.after === "light") {
-        await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
-        await capturePng(cdp, path.join(opts.screenshotDir, "desktop-light-1440.png"));
-      }
-      // Restore initial theme
-      await cdp.eval(`(() => {
-        const btn = [...document.querySelectorAll("button")].find(b => {
-          const sig = (b.id + " " + b.className + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
-          return sig.includes("theme") || sig.includes("light mode") || sig.includes("dark mode");
-        });
-        if (btn) btn.click();
-      })()`);
-      await sleep(80);
-      log(`Theme toggle verified (${themeToggle.before || "default"} -> ${themeToggle.after})`);
+    assert(themeToggle.exists, "Theme toggle button must exist");
+    assert(
+      themeToggle.after !== "" && themeToggle.after !== themeToggle.before,
+      `Theme toggle did not update data-theme: ${JSON.stringify(themeToggle)}`
+    );
+    assert(
+      themeToggle.beforeMeta !== "" && themeToggle.afterMeta !== "" && themeToggle.afterMeta !== themeToggle.beforeMeta,
+      `meta[name="theme-color"] did not sync on theme toggle: ${JSON.stringify(themeToggle)}`
+    );
+    await checkResponsiveGeometry(cdp, `desktop-1440x900-${themeToggle.after}`);
+    if (themeToggle.after === "light") {
+      const contrastCounts = await checkThemeContrast(cdp, "light");
+      log(`Light-theme WCAG AA contrast >= 4.5:1 verified (${JSON.stringify(contrastCounts)})`);
+    }
+    if (opts.screenshotDir && themeToggle.after === "light") {
+      await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
+      await capturePng(cdp, path.join(opts.screenshotDir, "desktop-light-1440.png"));
+    }
+    // Restore initial theme and verify meta[name="theme-color"] reverts
+    const restoredTheme = await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll("button")].find(b => {
+        const sig = (b.id + " " + b.className + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
+        return sig.includes("theme") || sig.includes("light mode") || sig.includes("dark mode");
+      });
+      if (btn) btn.click();
+      return {
+        theme: document.documentElement.getAttribute("data-theme") || document.body.getAttribute("data-theme") || "",
+        meta: document.querySelector('meta[name="theme-color"]')?.getAttribute("content") || "",
+      };
+    })()`);
+    assert(
+      restoredTheme.theme === themeToggle.before && restoredTheme.meta === themeToggle.beforeMeta,
+      `Restoring theme did not restore data-theme / meta[name="theme-color"]: ${JSON.stringify(restoredTheme)}`
+    );
+    await sleep(80);
+    log(`Theme toggle & meta[name="theme-color"] sync verified (${themeToggle.before}:${themeToggle.beforeMeta} -> ${themeToggle.after}:${themeToggle.afterMeta})`);
+
+    // 7. Multi-Viewport Coverage: Laptop (1280x800), Large/4K/TV (2560x1440, 3840x2160), Tablet (768x1024), Mobile (390x844, 375x812)
+    await setViewport(cdp, 1280, 800);
+    await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
+    const laptopGeom = await checkResponsiveGeometry(cdp, "laptop-1280x800");
+    log(`Laptop 1280x800 geometry ok (${laptopGeom.controlCount} controls, ${laptopGeom.mediaChecked} media checked)`);
+
+    await setViewport(cdp, 2560, 1440);
+    await cdp.eval(`document.getElementById("showcase")?.scrollIntoView({ behavior: "instant", block: "start" })`);
+    const qhdGeom = await checkResponsiveGeometry(cdp, "qhd-2560x1440");
+    log(`QHD 2560x1440 geometry ok (${qhdGeom.controlCount} controls, ${qhdGeom.mediaChecked} media checked)`);
+
+    await setViewport(cdp, 3840, 2160);
+    await cdp.eval(`document.getElementById("showcase")?.scrollIntoView({ behavior: "instant", block: "start" })`);
+    const uhdGeom = await checkResponsiveGeometry(cdp, "uhd-3840x2160");
+    log(`4K/UHD 3840x2160 geometry ok (${uhdGeom.controlCount} controls, ${uhdGeom.mediaChecked} media checked)`);
+    if (opts.screenshotDir) {
+      await capturePng(cdp, path.join(opts.screenshotDir, "uhd-3840-showcase.png"));
     }
 
-    // 7. Mobile 390x844 Geometry, Anchor Occlusion, Mobile Menu Toggle & Screenshot
+    await setViewport(cdp, 768, 1024);
+    await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
+    const tabletGeom = await checkResponsiveGeometry(cdp, "tablet-768x1024");
+    log(`Tablet 768x1024 geometry ok (${tabletGeom.controlCount} controls, ${tabletGeom.mediaChecked} media checked)`);
+    if (opts.screenshotDir) {
+      await capturePng(cdp, path.join(opts.screenshotDir, "tablet-768.png"));
+    }
+
+    // 7b. Mobile 390x844 Geometry, Anchor Occlusion, Mobile Menu Toggle & Screenshot
     await setViewport(cdp, 390, 844);
     await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
     await sleep(160);
     const mobileGeom = await checkResponsiveGeometry(cdp, "mobile-390x844");
-    log(`Mobile 390x844 geometry ok (${mobileGeom.controlCount} controls checked)`);
+    log(`Mobile 390x844 geometry ok (${mobileGeom.controlCount} controls, ${mobileGeom.mediaChecked} media checked)`);
 
-    await checkAnchorOcclusion(cdp, ["#story", "#download", "#how-it-works"], "mobile-390x844");
-    log("Mobile 390x844 sticky-header anchor occlusion (#story, #download, #how-it-works) verified");
+    await checkAnchorOcclusion(cdp, ["#story", "#showcase", "#download", "#how-it-works"], "mobile-390x844");
+    log("Mobile 390x844 sticky-header anchor occlusion (#story, #showcase, #download, #how-it-works) verified");
     await cdp.eval(`history.replaceState(null, "", window.location.pathname); window.scrollTo({ top: 0, behavior: "instant" });`);
     await sleep(80);
 
-    const mobileToggleInfo = await cdp.eval(`(() => {
-      const isVisible = (el) => {
-        if (!el) return false;
-        const st = getComputedStyle(el);
-        const r = el.getBoundingClientRect();
-        return st.display !== "none" && st.visibility !== "hidden" && r.width > 0 && r.height > 0;
-      };
-      const hdr = document.querySelector("header") || document.body;
-      const btn = [...hdr.querySelectorAll("button")].find(b => {
-        if (!isVisible(b)) return false;
-        const sig = (b.id + " " + b.className + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
-        if (sig.includes("theme")) return false;
-        return b.hasAttribute("aria-expanded") || b.hasAttribute("aria-controls") || sig.includes("menu") || sig.includes("nav");
-      });
-      if (!btn) return { exists: false };
-      const beforeExp = btn.getAttribute("aria-expanded");
-      btn.click();
-      const openExp = btn.getAttribute("aria-expanded");
-      return { exists: true, beforeExp, openExp };
-    })()`);
-
-    if (mobileToggleInfo.exists) {
-      await sleep(120);
-      assert(
-        mobileToggleInfo.openExp === "true" || mobileToggleInfo.openExp !== mobileToggleInfo.beforeExp,
-        `Mobile menu toggle did not change state on open: ${JSON.stringify(mobileToggleInfo)}`
-      );
-      await checkResponsiveGeometry(cdp, "mobile-390x844-menu-open");
-
-      const closedState = await cdp.eval(`(() => {
+    const runMobileMenuToggleCheck = async (vpLabel) => {
+      const mobileToggleInfo = await cdp.eval(`(() => {
+        const isVisible = (el) => {
+          if (!el) return false;
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && r.width > 0 && r.height > 0;
+        };
         const hdr = document.querySelector("header") || document.body;
         const btn = [...hdr.querySelectorAll("button")].find(b => {
-          const st = getComputedStyle(b);
-          const r = b.getBoundingClientRect();
-          if (st.display === "none" || st.visibility === "hidden" || r.width === 0) return false;
+          if (!isVisible(b)) return false;
           const sig = (b.id + " " + b.className + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
           if (sig.includes("theme")) return false;
           return b.hasAttribute("aria-expanded") || b.hasAttribute("aria-controls") || sig.includes("menu") || sig.includes("nav");
         });
-        if (!btn) return { ok: false };
+        if (!btn) return { exists: false };
+        const beforeExp = btn.getAttribute("aria-expanded");
         btn.click();
-        return { ok: true, afterExp: btn.getAttribute("aria-expanded") };
+        const openExp = btn.getAttribute("aria-expanded");
+        return { exists: true, beforeExp, openExp };
       })()`);
-      await sleep(100);
-      assert(
-        closedState.ok && (closedState.afterExp === "false" || closedState.afterExp === mobileToggleInfo.beforeExp),
-        `Mobile menu toggle did not close cleanly: ${JSON.stringify(closedState)}`
-      );
-      await checkResponsiveGeometry(cdp, "mobile-390x844-menu-closed");
-      log("Mobile menu toggle open/close verified");
-    }
+
+      if (mobileToggleInfo.exists) {
+        await sleep(120);
+        assert(
+          mobileToggleInfo.openExp === "true" || mobileToggleInfo.openExp !== mobileToggleInfo.beforeExp,
+          `Mobile menu toggle did not change state on open: ${JSON.stringify(mobileToggleInfo)}`
+        );
+        await checkResponsiveGeometry(cdp, `${vpLabel}-menu-open`);
+        if (vpLabel === "mobile-375x812") {
+          const openTouchCount = await verifyMobileTouchTargets(cdp, `${vpLabel}-menu-open`);
+          log(`Mobile ${vpLabel} touch targets verified with drawer open (${openTouchCount} controls >= 44px)`);
+        }
+
+        const closedState = await cdp.eval(`(() => {
+          const hdr = document.querySelector("header") || document.body;
+          const btn = [...hdr.querySelectorAll("button")].find(b => {
+            const st = getComputedStyle(b);
+            const r = b.getBoundingClientRect();
+            if (st.display === "none" || st.visibility === "hidden" || r.width === 0) return false;
+            const sig = (b.id + " " + b.className + " " + (b.getAttribute("aria-label") || "") + " " + b.textContent).toLowerCase();
+            if (sig.includes("theme")) return false;
+            return b.hasAttribute("aria-expanded") || b.hasAttribute("aria-controls") || sig.includes("menu") || sig.includes("nav");
+          });
+          if (!btn) return { ok: false };
+          btn.click();
+          return { ok: true, afterExp: btn.getAttribute("aria-expanded") };
+        })()`);
+        await sleep(100);
+        assert(
+          closedState.ok && (closedState.afterExp === "false" || closedState.afterExp === mobileToggleInfo.beforeExp),
+          `Mobile menu toggle did not close cleanly: ${JSON.stringify(closedState)}`
+        );
+        await checkResponsiveGeometry(cdp, `${vpLabel}-menu-closed`);
+      }
+    };
+
+    await runMobileMenuToggleCheck("mobile-390x844");
+    log("Mobile 390x844 menu toggle open/close verified");
 
     if (opts.screenshotDir) {
       await cdp.eval(`window.scrollTo(0, 0)`);
       await capturePng(cdp, path.join(opts.screenshotDir, "mobile-390.png"));
+    }
+
+    // 7c. Mobile 375x812 Geometry, Menu Toggle, Touch Targets (>= 44px) & Screenshot
+    await setViewport(cdp, 375, 812);
+    await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
+    await sleep(140);
+    const mobile375Geom = await checkResponsiveGeometry(cdp, "mobile-375x812");
+    await runMobileMenuToggleCheck("mobile-375x812");
+    const touchCount = await verifyMobileTouchTargets(cdp, "mobile-375x812");
+    log(`Mobile 375x812 geometry & touch targets ok (${mobile375Geom.controlCount} controls, ${touchCount} touch targets >= 44px)`);
+
+    if (opts.screenshotDir) {
+      await cdp.eval(`window.scrollTo(0, 0)`);
+      await capturePng(cdp, path.join(opts.screenshotDir, "mobile-375.png"));
     }
 
     // 8. Final Runtime / Network / Console Error Assertions
