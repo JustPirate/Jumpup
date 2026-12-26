@@ -341,7 +341,7 @@ if command -v makepkg >/dev/null 2>&1; then
 
     (
         cd "$REPO_ROOT"
-        git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -
+        git -c "safe.directory=$REPO_ROOT" ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -
     ) | (
         cd "${ARCH_STAGE}/Jumpup-${VERSION}"
         tar -xf -
@@ -361,6 +361,7 @@ if command -v makepkg >/dev/null 2>&1; then
     (
         cd "$ARCH_PKG_DIR"
         if [ "$(id -u)" -eq 0 ]; then
+            chmod 0755 "$WORK_ROOT"
             chown -R nobody "$ARCH_PKG_DIR"
             su -s /bin/bash nobody -c "HOME='$ARCH_PKG_DIR' makepkg --noconfirm"
         else
