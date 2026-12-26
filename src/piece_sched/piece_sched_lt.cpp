@@ -184,6 +184,7 @@ bool process_piece_alert(
     return false;
 }
 
+#if LIBTORRENT_VERSION_NUM >= 20009
 std::vector<PieceRescueAction> evaluate_endgame_from_alert(
     PieceScheduler& sched,
     std::string_view torrent_id,
@@ -204,6 +205,7 @@ std::vector<PieceRescueAction> evaluate_endgame_from_alert(
     apply_rescue_actions(th, actions);
     return actions;
 }
+#endif
 
 std::vector<PieceRescueAction> evaluate_endgame_lt(
     PieceScheduler& sched,

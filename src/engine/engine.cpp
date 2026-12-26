@@ -5024,6 +5024,7 @@ void TorrentEngine::pump_loop() {
                 if (torrent_tracked) {
                     (void)piece_sched::process_piece_alert(
                         *deps_.piece_sched, al, tid, wan_resolver);
+#if LIBTORRENT_VERSION_NUM >= 20009
                     if (const auto* pia =
                             lt::alert_cast<lt::piece_info_alert>(al);
                         pia != nullptr && pia->handle.is_valid()) {
@@ -5062,6 +5063,7 @@ void TorrentEngine::pump_loop() {
                         } catch (const lt::system_error&) {
                         }
                     }
+#endif
                 }
             } else {
                 torrent_tracked = !tid.empty() && has_torrent(tid);
@@ -5418,23 +5420,32 @@ void TorrentEngine::pump_loop() {
         if (deps_.piece_sched != nullptr &&
             (now - last_endgame_eval) >= options_.endgame_eval_interval) {
             last_endgame_eval = now;
-            std::vector<lt::torrent_handle> active_handles;
+            std::vector<std::pair<std::string, lt::torrent_handle>>
+                active_handles;
             {
                 std::lock_guard<std::mutex> tlk(torrents_mutex_);
                 active_handles.reserve(torrents_.size());
                 for (const auto& [id, rec] : torrents_) {
-                    (void)id;
                     if (!rec.user_paused && rec.handle.is_valid()) {
-                        active_handles.push_back(rec.handle);
+                        active_handles.emplace_back(id, rec.handle);
                     }
                 }
             }
-            for (const auto& th : active_handles) {
+            for (auto& [id, th] : active_handles) {
                 try {
                     const lt::torrent_status st = th.status({});
                     if (!st.is_finished && !st.is_seeding &&
                         !(st.flags & lt::torrent_flags::paused)) {
+#if LIBTORRENT_VERSION_NUM >= 20009
+                        (void)id;
                         th.post_download_queue();
+#else
+                        std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
+                        if (has_torrent(id)) {
+                            (void)piece_sched::evaluate_endgame_lt(
+                                *deps_.piece_sched, id, th, wan_resolver);
+                        }
+#endif
                     }
                 } catch (const lt::system_error&) {
                 }

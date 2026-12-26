@@ -5,6 +5,7 @@
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/peer_info.hpp>
 #include <libtorrent/torrent_handle.hpp>
+#include <libtorrent/version.hpp>
 
 #include <chrono>
 #include <functional>
@@ -35,6 +36,7 @@ bool process_piece_alert(
     const PeerWanResolver& resolver = {},
     std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
+#if LIBTORRENT_VERSION_NUM >= 20009
 std::vector<PieceRescueAction> evaluate_endgame_from_alert(
     PieceScheduler& sched,
     std::string_view torrent_id,
@@ -43,6 +45,7 @@ std::vector<PieceRescueAction> evaluate_endgame_from_alert(
     int32_t pieces_done,
     const PeerWanResolver& resolver = {},
     std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+#endif
 
 std::vector<PieceRescueAction> evaluate_endgame_lt(
     PieceScheduler& sched,
