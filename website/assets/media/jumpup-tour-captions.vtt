@@ -1,0 +1,13 @@
+WEBVTT
+
+00:00.000 --> 00:05.500
+Multi-WAN discovery and direct SO_MARK policy routing across Ethernet, Wi-Fi, USB tether, and 5G/LTE routing tables 202 to 205.
+
+00:05.500 --> 00:11.500
+Embedded local Web UI with live per-WAN throughput telemetry, Dark and Light themes, and instant queue controls (illustrative UI preview from jumpup_ui_browser_harness).
+
+00:11.500 --> 00:17.500
+Per-torrent Inspector and Connections drawer: inspect TCP and uTP peer pinning, tracker health, and metered WAN caps.
+
+00:17.500 --> 00:23.000
+Unprivileged jumpup daemon paired with jumpup-nethelper nftables anti-leak drops and verified E1, E1b, and E3 dual-WAN recovery: 42.483 Mbps average, 59.436 Mbps peak.

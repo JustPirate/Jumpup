@@ -5,7 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JumpUp — Multi-WAN BitTorrent Client for Linux</title>
   <meta name="description" content="JumpUp distributes outgoing BitTorrent peer connections across Ethernet, Wi-Fi, USB tethering, and 4G/5G inside one Linux engine using SO_MARK policy routing and nftables anti-leak protection — with no VPS required." />
+  <meta name="theme-color" content="#07080b" />
+  <meta property="og:title" content="JumpUp — Multi-WAN BitTorrent Client for Linux" />
+  <meta property="og:description" content="Spread outgoing BitTorrent peer connections across Ethernet, Wi-Fi, USB tethering, and 4G/5G simultaneously using Linux SO_MARK policy routing and isolated nftables anti-leak protection." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="./assets/jumpup-logo.png" />
   <link rel="icon" type="image/svg+xml" href="./assets/jumpup-mark.svg" />
+  <link rel="apple-touch-icon" href="./assets/jumpup-logo.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -22,6 +28,7 @@
 
       <nav class="primary-nav" aria-label="Primary navigation">
         <a class="nav-link" href="#story">Story</a>
+        <a class="nav-link" href="#showcase">Showcase</a>
         <a class="nav-link" href="#how-it-works">Routing</a>
         <a class="nav-link" href="#capabilities">Engine</a>
         <a class="nav-link" href="#architecture">Security</a>
@@ -59,6 +66,7 @@
     <div class="mobile-nav-drawer" id="mobile-nav-drawer" hidden>
       <nav class="mobile-nav-links" aria-label="Mobile navigation">
         <a class="nav-link" href="#story">Story</a>
+        <a class="nav-link" href="#showcase">Showcase</a>
         <a class="nav-link" href="#how-it-works">Routing</a>
         <a class="nav-link" href="#capabilities">Engine</a>
         <a class="nav-link" href="#architecture">Security</a>
@@ -68,6 +76,9 @@
       <div class="mobile-nav-cta">
         <a class="btn btn-primary btn-sm" href="#download">Download v0.1.0</a>
         <a class="btn btn-sm" href="https://github.com/JustPirate/Jumpup" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+      <div class="mobile-nav-prefs">
+        <button type="button" class="btn btn-sm" id="mobile-low-bandwidth-toggle" aria-pressed="false">Low-Bandwidth Media: Off</button>
       </div>
     </div>
   </header>
@@ -93,6 +104,12 @@
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
               <span id="hero-download-label">Download v0.1.0 for Linux</span>
+            </a>
+            <a class="btn btn-lg" href="#showcase">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4"></polygon>
+              </svg>
+              <span>Watch product tour</span>
             </a>
             <a class="btn btn-lg" href="#story">How JumpUp works</a>
           </div>
@@ -173,6 +190,255 @@
       </div>
     </section>
 
+    <!-- CHAPTER 2B: Multimedia Product Tour & Embedded Web UI Gallery (Carbon) -->
+    <section class="chapter theme-carbon" id="showcase">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Experience the multi-WAN engine and local Web UI.</h2>
+          <p class="section-lead">
+            Watch the 23-second narrated visual tour of socket steering, embedded telemetry, and anti-leak teardown, then inspect real captures from JumpUp's local Web UI across desktop and mobile screens.
+          </p>
+        </div>
+
+        <!-- 1. Product Tour Video Player -->
+        <div class="media-stage reveal" id="product-tour">
+          <div class="media-stage-head">
+            <div>
+              <h3>Guided Product Tour</h3>
+              <p class="panel-sub">Self-hosted VP9/H.264 walkthrough with synchronized WebVTT captions, keyboard-accessible timeline scrubbing, and low-bandwidth storyboard fallback.</p>
+            </div>
+            <div class="media-mode-actions">
+              <button type="button" class="btn btn-sm media-ctrl-btn" id="low-bandwidth-toggle" aria-pressed="false">
+                <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <span>Low-Bandwidth Mode</span>
+              </button>
+              <span class="badge" id="low-bandwidth-status" aria-live="polite">Full Media</span>
+            </div>
+          </div>
+
+          <div class="tour-frame" id="tour-frame">
+            <video id="tour-video" class="tour-video" playsinline muted preload="metadata" poster="./assets/media/jumpup-tour-poster.webp" width="1280" height="720">
+              <source src="./assets/media/jumpup-tour.webm" type="video/webm" />
+              <source src="./assets/media/jumpup-tour.mp4" type="video/mp4" />
+              <track kind="captions" src="./assets/media/jumpup-tour-captions.vtt" srclang="en" label="English" default />
+            </video>
+
+            <div class="tour-fallback-poster" id="tour-fallback-poster" hidden>
+              <div class="tour-fallback-media">
+                <picture>
+                  <source srcset="./assets/media/jumpup-tour-poster.webp" type="image/webp" />
+                  <img src="./assets/media/jumpup-tour-poster.png" alt="JumpUp multi-WAN product tour poster showing per-WAN routing and embedded Web UI" width="1280" height="720" />
+                </picture>
+              </div>
+              <div class="tour-fallback-body">
+                <div class="tour-fallback-head">
+                  <h4>Poster &amp; Storyboard Mode</h4>
+                  <button type="button" class="btn btn-primary btn-sm media-ctrl-btn" id="tour-fallback-load-btn">Load &amp; Play Video</button>
+                </div>
+                <p class="panel-sub" id="tour-fallback-reason">Video streaming paused to conserve bandwidth. Review the 4 tour chapters below or load the video on demand.</p>
+                <ol class="storyboard-list">
+                  <li><strong>0:00 – 0:05.5 · Multi-WAN Discovery &amp; PBR:</strong> Direct <code>SO_MARK</code> steering across Ethernet, Wi-Fi, USB tether, and 5G/LTE tables <code>202–205</code>.</li>
+                  <li><strong>0:05.5 – 0:11.5 · Embedded Local Web UI:</strong> Live per-WAN throughput telemetry, Dark/Light themes, and queue controls (illustrative UI capture from <code>jumpup_ui_browser_harness</code>).</li>
+                  <li><strong>0:11.5 – 0:17.5 · Torrent Inspector &amp; WAN Drawer:</strong> Per-socket TCP/uTP peer pinning, tracker health, and metered WAN caps.</li>
+                  <li><strong>0:17.5 – 0:23.0 · Anti-Leak &amp; Dual-WAN Proof:</strong> Unprivileged <code>jumpup</code> + <code>jumpup-nethelper</code> <code>nftables</code> protection and verified <code>E1</code>/<code>E1b</code>/<code>E3</code> runs (<code>42.483 Mbps</code> avg, <code>59.436 Mbps</code> peak).</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="media-controls" id="tour-controls">
+            <div class="media-controls-row">
+              <div class="media-btn-group">
+                <button type="button" class="btn btn-primary btn-sm media-ctrl-btn" id="tour-play-btn" aria-pressed="false">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                  </svg>
+                  <span id="tour-play-label">Play Tour</span>
+                </button>
+                <button type="button" class="btn btn-sm media-ctrl-btn" id="tour-mute-btn" aria-pressed="true">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <line x1="22" y1="9" x2="16" y2="15"></line>
+                    <line x1="16" y1="9" x2="22" y2="15"></line>
+                  </svg>
+                  <span id="tour-mute-label">Muted</span>
+                </button>
+                <button type="button" class="btn btn-sm media-ctrl-btn" id="tour-captions-btn" aria-pressed="true">Captions: On</button>
+                <button type="button" class="btn btn-sm media-ctrl-btn" id="tour-transcript-btn" aria-expanded="false" aria-controls="tour-transcript-panel">Transcript</button>
+              </div>
+
+              <div class="tour-time mono" id="tour-time" aria-live="off">0:00 / 0:23</div>
+            </div>
+
+            <div class="tour-scrubber-wrap">
+              <div class="tour-scrubber-hitbox" id="tour-scrubber-hitbox">
+                <div class="tour-scrubber" id="tour-scrubber" role="slider" tabindex="0" aria-label="Seek product tour timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0:00 of 0:23">
+                  <div class="tour-scrubber-track" aria-hidden="true">
+                    <div class="tour-scrubber-fill" id="tour-scrubber-fill"></div>
+                    <div class="tour-scrubber-thumb" id="tour-scrubber-thumb"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="tour-chapters" role="group" aria-label="Product tour chapters">
+              <button type="button" class="pill-btn tour-chapter-btn" data-tour-seek="0" aria-pressed="true">0:00 · Multi-WAN Routing</button>
+              <button type="button" class="pill-btn tour-chapter-btn" data-tour-seek="5.5" aria-pressed="false">0:05 · Live Web UI</button>
+              <button type="button" class="pill-btn tour-chapter-btn" data-tour-seek="11.5" aria-pressed="false">0:11 · Peer Inspector</button>
+              <button type="button" class="pill-btn tour-chapter-btn" data-tour-seek="17.5" aria-pressed="false">0:17 · Anti-Leak &amp; E3</button>
+            </div>
+          </div>
+
+          <div class="transcript-panel" id="tour-transcript-panel" hidden>
+            <h4>Full Product Tour Transcript</h4>
+            <ol class="transcript-list">
+              <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="0">00:00 – 00:05.5</button> Multi-WAN discovery and direct <code>SO_MARK</code> policy routing across Ethernet, Wi-Fi, USB tether, and 5G/LTE routing tables 202 to 205.</li>
+              <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="5.5">00:05.5 – 00:11.5</button> Embedded local Web UI with live per-WAN throughput telemetry, Dark and Light themes, and instant queue controls (illustrative UI preview from <code>jumpup_ui_browser_harness</code>).</li>
+              <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="11.5">00:11.5 – 00:17.5</button> Per-torrent Inspector and Connections drawer: inspect TCP and uTP peer pinning, tracker health, and metered WAN caps.</li>
+              <li><button type="button" class="inline-inspect-btn tour-cue-btn" data-tour-seek="17.5">00:17.5 – 00:23.0</button> Unprivileged <code>jumpup</code> daemon paired with <code>jumpup-nethelper</code> <code>nftables</code> anti-leak drops and verified <code>E1</code>, <code>E1b</code>, and <code>E3</code> dual-WAN recovery: <code>42.483 Mbps</code> average, <code>59.436 Mbps</code> peak.</li>
+            </ol>
+          </div>
+        </div>
+
+        <!-- 2. Authentic Embedded Web UI Visual Gallery -->
+        <div class="gallery-stage reveal" id="ui-gallery">
+          <div class="media-stage-head">
+            <div>
+              <h3>Embedded Local Web UI Gallery</h3>
+              <p class="panel-sub">
+                <strong>Illustrative UI captures from <code>jumpup_ui_browser_harness</code></strong> (<a href="https://github.com/JustPirate/Jumpup/blob/main/RULES.md" target="_blank" rel="noopener noreferrer">RULES.md</a> §1 — harness preview state showing authentic <code>src/ui/</code> layout &amp; controls, distinct from real-world hardware throughput logs in <a href="#verification">Evidence</a>).
+              </p>
+            </div>
+          </div>
+
+          <div class="gallery-tablist" role="tablist" aria-label="JumpUp Web UI gallery views">
+            <button type="button" class="gallery-tab" role="tab" id="tab-gallery-desktop" aria-selected="true" aria-controls="panel-gallery-desktop" data-gallery-view="desktop-overview">Desktop Overview</button>
+            <button type="button" class="gallery-tab" role="tab" id="tab-gallery-peers" aria-selected="false" aria-controls="panel-gallery-peers" data-gallery-view="peer-inspector" tabindex="-1">Peer Inspector</button>
+            <button type="button" class="gallery-tab" role="tab" id="tab-gallery-wan" aria-selected="false" aria-controls="panel-gallery-wan" data-gallery-view="wan-drawer" tabindex="-1">WAN Policy Drawer</button>
+            <button type="button" class="gallery-tab" role="tab" id="tab-gallery-mobile" aria-selected="false" aria-controls="panel-gallery-mobile" data-gallery-view="mobile-views" tabindex="-1">Mobile Views (Dark + Light)</button>
+          </div>
+
+          <div class="gallery-panel" id="panel-gallery-desktop" role="tabpanel" aria-labelledby="tab-gallery-desktop">
+            <div class="gallery-toolbar">
+              <div class="pill-group" role="group" aria-label="UI capture theme preview">
+                <button type="button" class="pill-btn" data-gallery-theme="dark" aria-pressed="true">Dark Capture</button>
+                <button type="button" class="pill-btn" data-gallery-theme="light" aria-pressed="false">Light Capture</button>
+              </div>
+              <button type="button" class="btn btn-sm media-ctrl-btn gallery-zoom-btn" data-zoom-target="overview">
+                <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <polyline points="9 21 3 21 3 15"></polyline>
+                  <line x1="21" y1="3" x2="14" y2="10"></line>
+                  <line x1="3" y1="21" x2="10" y2="14"></line>
+                </svg>
+                <span>Zoom Full Frame</span>
+              </button>
+            </div>
+            <figure class="gallery-figure">
+              <div class="gallery-frame gallery-frame-desktop">
+                <picture id="gallery-overview-picture">
+                  <source id="gallery-overview-webp" srcset="./assets/media/ui-dashboard-dark-desktop.webp" type="image/webp" />
+                  <img id="gallery-overview-img" src="./assets/media/ui-dashboard-dark-desktop.png" alt="JumpUp embedded Web UI desktop overview in Dark theme (illustrative capture from jumpup_ui_browser_harness)" width="1440" height="900" />
+                </picture>
+              </div>
+              <figcaption class="gallery-caption" id="gallery-overview-caption">
+                Desktop overview (<code>1440×900</code>, Dark capture) from <code>jumpup_ui_browser_harness</code> showing multi-WAN throughput header, interface status pills, and torrent queue table.
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="gallery-panel" id="panel-gallery-peers" role="tabpanel" aria-labelledby="tab-gallery-peers" hidden>
+            <div class="gallery-toolbar">
+              <span class="badge">Per-WAN TCP &amp; uTP Peer Breakdown</span>
+              <button type="button" class="btn btn-sm media-ctrl-btn gallery-zoom-btn" data-zoom-src="./assets/media/ui-inspector-peers-dark.png" data-zoom-alt="JumpUp Torrent Inspector showing per-WAN TCP and uTP peer distribution (illustrative capture from jumpup_ui_browser_harness)" data-zoom-caption="Torrent Inspector Peers tab (1440×900) from jumpup_ui_browser_harness displaying per-WAN socket pinning across enp3s0, enp0s20f0u2, and wlan0.">
+                <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <polyline points="9 21 3 21 3 15"></polyline>
+                  <line x1="21" y1="3" x2="14" y2="10"></line>
+                  <line x1="3" y1="21" x2="10" y2="14"></line>
+                </svg>
+                <span>Zoom Full Frame</span>
+              </button>
+            </div>
+            <figure class="gallery-figure">
+              <div class="gallery-frame gallery-frame-desktop">
+                <picture>
+                  <source srcset="./assets/media/ui-inspector-peers-dark.webp" type="image/webp" />
+                  <img src="./assets/media/ui-inspector-peers-dark.png" alt="JumpUp Torrent Inspector showing per-WAN TCP and uTP peer distribution (illustrative capture from jumpup_ui_browser_harness)" width="1440" height="900" />
+                </picture>
+              </div>
+              <figcaption class="gallery-caption">
+                Torrent Inspector Peers tab (<code>1440×900</code>) from <code>jumpup_ui_browser_harness</code> showing live per-interface peer pinning and byte rates.
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="gallery-panel" id="panel-gallery-wan" role="tabpanel" aria-labelledby="tab-gallery-wan" hidden>
+            <div class="gallery-toolbar">
+              <span class="badge">Connections &amp; Metered WAN Drawer</span>
+              <button type="button" class="btn btn-sm media-ctrl-btn gallery-zoom-btn" data-zoom-src="./assets/media/ui-wan-drawer-dark.png" data-zoom-alt="JumpUp WAN Interface Policy and Metered Controls Drawer (illustrative capture from jumpup_ui_browser_harness)" data-zoom-caption="WAN Interface Policy Drawer (1440×900) from jumpup_ui_browser_harness displaying metered cap settings, routing table state, and interface controls.">
+                <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <polyline points="9 21 3 21 3 15"></polyline>
+                  <line x1="21" y1="3" x2="14" y2="10"></line>
+                  <line x1="3" y1="21" x2="10" y2="14"></line>
+                </svg>
+                <span>Zoom Full Frame</span>
+              </button>
+            </div>
+            <figure class="gallery-figure">
+              <div class="gallery-frame gallery-frame-desktop">
+                <picture>
+                  <source srcset="./assets/media/ui-wan-drawer-dark.webp" type="image/webp" />
+                  <img src="./assets/media/ui-wan-drawer-dark.png" alt="JumpUp WAN Interface Policy and Metered Controls Drawer (illustrative capture from jumpup_ui_browser_harness)" width="1440" height="900" />
+                </picture>
+              </div>
+              <figcaption class="gallery-caption">
+                Connections &amp; WAN Policy Drawer (<code>1440×900</code>) from <code>jumpup_ui_browser_harness</code> with per-interface health state, PBR table telemetry, and metered limits.
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="gallery-panel" id="panel-gallery-mobile" role="tabpanel" aria-labelledby="tab-gallery-mobile" hidden>
+            <div class="gallery-mobile-grid">
+              <figure class="gallery-figure">
+                <div class="gallery-toolbar">
+                  <span class="badge">Mobile Dark (390×844)</span>
+                  <button type="button" class="btn btn-sm media-ctrl-btn gallery-zoom-btn" data-zoom-src="./assets/media/ui-dashboard-dark-mobile.png" data-zoom-alt="JumpUp Web UI mobile responsive dashboard in Dark theme (illustrative capture from jumpup_ui_browser_harness)" data-zoom-caption="Responsive mobile Web UI (390×844, Dark theme) from jumpup_ui_browser_harness.">
+                    <span>Zoom</span>
+                  </button>
+                </div>
+                <div class="gallery-frame gallery-frame-mobile">
+                  <picture>
+                    <source srcset="./assets/media/ui-dashboard-dark-mobile.webp" type="image/webp" />
+                    <img src="./assets/media/ui-dashboard-dark-mobile.png" alt="JumpUp Web UI mobile responsive dashboard in Dark theme (illustrative capture from jumpup_ui_browser_harness)" width="390" height="844" />
+                  </picture>
+                </div>
+              </figure>
+              <figure class="gallery-figure">
+                <div class="gallery-toolbar">
+                  <span class="badge">Mobile Light (390×844)</span>
+                  <button type="button" class="btn btn-sm media-ctrl-btn gallery-zoom-btn" data-zoom-src="./assets/media/ui-dashboard-light-mobile.png" data-zoom-alt="JumpUp Web UI mobile responsive dashboard in Light theme (illustrative capture from jumpup_ui_browser_harness)" data-zoom-caption="Responsive mobile Web UI (390×844, Light theme) from jumpup_ui_browser_harness.">
+                    <span>Zoom</span>
+                  </button>
+                </div>
+                <div class="gallery-frame gallery-frame-mobile">
+                  <picture>
+                    <source srcset="./assets/media/ui-dashboard-light-mobile.webp" type="image/webp" />
+                    <img src="./assets/media/ui-dashboard-light-mobile.png" alt="JumpUp Web UI mobile responsive dashboard in Light theme (illustrative capture from jumpup_ui_browser_harness)" width="390" height="844" />
+                  </picture>
+                </div>
+              </figure>
+            </div>
+            <p class="gallery-caption">Side-by-side responsive mobile Web UI captures (<code>390×844</code>) from <code>jumpup_ui_browser_harness</code> in Dark and Light themes.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- CHAPTER 3: Electric Cobalt Interactive Routing Lab -->
     <section class="chapter theme-cobalt" id="how-it-works">
       <div class="container">
@@ -189,7 +455,10 @@
             <button type="button" class="mode-btn" data-schematic-mode="failover" aria-pressed="false">Link Failover</button>
             <button type="button" class="mode-btn" data-schematic-mode="mptcp" aria-pressed="false">Optional MPTCP + VPS</button>
           </div>
-          <button type="button" class="btn btn-sm" id="schematic-play-btn" aria-pressed="false">Play Failover</button>
+          <div class="lab-toolbar-actions">
+            <button type="button" class="btn btn-sm" id="lab-audio-toggle" aria-pressed="false">Audio Cues: Off</button>
+            <button type="button" class="btn btn-sm" id="schematic-play-btn" aria-pressed="false">Play Failover</button>
+          </div>
         </div>
 
         <div class="lab-stage reveal">
@@ -384,11 +653,11 @@
                 <span class="module-symbol">net_discover</span>
               </div>
               <div class="module-desc-col">
-                <p>Subscribes to Linux <code>rtnetlink</code> (<code>NETLINK_ROUTE</code>) and NetworkManager D-Bus hotplug events to detect Ethernet, Wi-Fi, USB tether, and WWAN changes as they happen.</p>
-                <p>Filters non-routable and link-local-only interfaces (Docker bridges or unconfigured <code>fe80::</code> links) via <code>is_usable_wan_ipv4</code> and <code>is_usable_wan_ipv6</code>.</p>
+                <p>Subscribes to Linux <code>rtnetlink</code> (<code>NETLINK_ROUTE</code>), NetworkManager D-Bus, and <code>systemd-networkd</code> link state to detect Ethernet, Wi-Fi, USB tether, and WWAN changes as they happen.</p>
+                <p>Filters non-routable and link-local-only interfaces (Docker bridges or unconfigured <code>fe80::</code> links) via <code>is_usable_wan_ipv4</code> and <code>is_usable_wan_ipv6</code>, and parses <code>ADMIN_STATE</code>/<code>OPER_STATE</code> in <code>/run/systemd/netif/links/&lt;ifindex&gt;</code> even when <code>systemd</code> 262 omits <code>IFNAME=</code>.</p>
                 <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-discover">Inspect internals</button>
                 <div class="inline-drawer" id="mod-spec-discover" hidden>
-                  <code>src/net_discover/</code> · Reads <code>RTM_NEWLINK</code>, <code>RTM_DELLINK</code>, <code>RTM_NEWADDR</code>, and queries NetworkManager D-Bus device types to classify interfaces without polling.
+                  <code>src/net_discover/</code> · Reads <code>RTM_NEWLINK</code>, <code>RTM_DELLINK</code>, <code>RTM_NEWADDR</code>, guards foreign network namespaces via <code>networkctl status --no-pager</code>, and is verified live in <code>NetworkManager+systemd-networkd</code> coexistence (<code>ju-sd0</code>).
                 </div>
               </div>
             </div>
@@ -445,25 +714,25 @@
               </div>
               <div class="module-desc-col">
                 <p>Aborts sockets pinned to a failed or capped interface immediately without disturbing healthy WANs, keeping downloads moving during mid-transfer disconnects.</p>
-                <p>Recovered interfaces re-enter via <code>WARMUP</code> before returning to full weight, and <code>jumpup-nethelper</code> tears down all rules on client exit.</p>
+                <p>Recovered interfaces re-enter via <code>WARMUP</code> before returning to full weight, <code>DEGRADED</code> transitions clear <code>all_wans_down_paused_</code> so manual resume works immediately, and <code>jumpup-nethelper</code> tears down all rules on client exit.</p>
                 <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-recovery">Inspect internals</button>
                 <div class="inline-drawer" id="mod-spec-recovery" hidden>
-                  <code>src/recovery_mgr/</code> · Reacts to <code>health_mon</code> <code>DOWN</code> transitions and metered byte thresholds while tracking per-socket WAN ownership.
+                  <code>src/recovery_mgr/</code> · Reacts to <code>health_mon</code> transitions (<code>DOWN</code>, <code>DEGRADED</code>, <code>WARMUP</code>) and metered byte thresholds while tracking per-socket WAN ownership.
                 </div>
               </div>
             </div>
 
             <div class="module-row">
               <div>
-                <div class="module-title">Verification &amp; Local Web UI</div>
-                <span class="module-symbol">verifier · stats · ui</span>
+                <div class="module-title">Verification, Persistence &amp; Local Web UI</div>
+                <span class="module-symbol">verifier · engine · stats · ui</span>
               </div>
               <div class="module-desc-col">
-                <p>Verifies every piece against BEP 3 (SHA-1) and BEP 52 (SHA-256) hashes, quarantining peers after two corrupt strikes via <code>lt::ip_filter</code>.</p>
-                <p>Serves live per-WAN telemetry and torrent controls from an in-tree C++20 HTTP/REST and RFC 6455 WebSocket server at <code>http://jumpup.localhost:8080</code> (<code>127.0.0.1:8080</code>).</p>
+                <p>Verifies every piece against BEP 3 (SHA-1) and BEP 52 (SHA-256) hashes, quarantining peers after two corrupt strikes via <code>lt::ip_filter</code>, while startup persistence keeps torrents with unmounted external <code>save_dir</code> paths paused (<code>save_path_missing</code>), preserves <code>.fastresume</code>, and auto-resumes via <code>pump_loop()</code> when mounted.</p>
+                <p>Serves live per-WAN telemetry (binary byte-rates <code>B/s</code>–<code>GiB/s</code>, 8-color active-first WAN palette, active &amp; session-paused visibility) and controls from an embedded C++20 HTTP/REST + RFC 6455 WebSocket server with PWA icons/manifest at <code>http://jumpup.localhost:8080</code> (<code>127.0.0.1:8080</code>).</p>
                 <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-ui">Inspect internals</button>
                 <div class="inline-drawer" id="mod-spec-ui" hidden>
-                  <code>src/verifier/</code>, <code>src/ui/</code>, <code>src/stats/</code> · Zero external HTTP frameworks; reads <code>[ui] bind</code> and <code>port</code> from <code>config.toml</code> with mandatory token/PBKDF2 auth on non-loopback binds.
+                  <code>src/verifier/</code>, <code>src/engine/</code>, <code>src/ui/</code>, <code>src/stats/</code> · Zero external HTTP frameworks; <code>manifest.webmanifest</code> + <code>icon-{192,512}.png</code> support standalone app windows and <code>[ui] bind</code> enforces token/PBKDF2 auth on non-loopback binds.
                 </div>
               </div>
             </div>
@@ -516,7 +785,7 @@
           </div>
           <div class="priv-inspector" id="priv-inspector" aria-live="polite">
             <strong id="priv-inspector-title">Stage: Unprivileged Engine (jumpup)</strong>
-            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN.</p>
+            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered on main by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch.</p>
           </div>
         </div>
 
@@ -734,9 +1003,9 @@ sudo dnf install ./jumpup-0.1.0-1.fc45.x86_64.rpm</pre>
                 <div>
                   <div class="pkg-header">
                     <h3>Linux Universal AppImage</h3>
-                    <span class="badge badge-sky">ubuntu:24.04 · glibc 2.39+</span>
+                    <span class="badge badge-sky">v0.1.0: ubuntu:24.04 · glibc 2.39+</span>
                   </div>
-                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies.</p>
+                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>main</code> (<code>[Unreleased]</code>) CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) with pinned <code>appimagetool</code> <code>1.9.1</code> SHA-256 verification for upcoming releases.</p>
                   <ul class="pkg-meta-list">
                     <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">JumpUp-0.1.0-x86_64.AppImage</span></li>
                     <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">8.21 MiB (8,608,248 B)</span></li>
@@ -767,9 +1036,9 @@ sudo ./squashfs-root/install-helper.sh
                 <div>
                   <div class="pkg-header">
                     <h3>Linux Portable Tarball</h3>
-                    <span class="badge badge-sky">ubuntu:24.04 · glibc 2.39+</span>
+                    <span class="badge badge-sky">v0.1.0: ubuntu:24.04 · glibc 2.39+</span>
                   </div>
-                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>.</p>
+                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>main</code> (<code>[Unreleased]</code>) CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) for upcoming releases and decouples <code>jumpup</code> from <code>libnftables</code> under the OpenSSL linking exception.</p>
                   <ul class="pkg-meta-list">
                     <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-linux-x86_64.tar.xz</span></li>
                     <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.18 MiB (1,235,488 B)</span></li>
@@ -1037,83 +1306,168 @@ jumpup-launch</pre>
         <div class="section-head reveal">
           <h2>Evidence, without exaggeration.</h2>
           <p class="section-lead">
-            Every entry below reflects recorded CI, unit, isolated network-namespace, and browser SPA checks per <a href="https://github.com/JustPirate/Jumpup/blob/main/RULES.md" target="_blank" rel="noopener noreferrer">RULES.md</a>. Real-world physical hardware benchmarks are not claimed until fresh repeatable captures are recorded in <a href="https://github.com/JustPirate/Jumpup/blob/main/docs/TEST_RESULTS.md" target="_blank" rel="noopener noreferrer">docs/TEST_RESULTS.md</a>.
+            Every entry below reflects recorded CI, unit, isolated network-namespace, browser SPA, and controlled physical dual-WAN captures per <a href="https://github.com/JustPirate/Jumpup/blob/main/RULES.md" target="_blank" rel="noopener noreferrer">RULES.md</a> and <a href="https://github.com/JustPirate/Jumpup/blob/main/docs/TEST_RESULTS.md" target="_blank" rel="noopener noreferrer">docs/TEST_RESULTS.md</a>. Uncompleted hardware matrices remain explicitly marked <code>NOT TESTED</code>.
           </p>
         </div>
 
-        <div class="gate-strip reveal" aria-label="Automated test gate coverage">
+        <div class="gate-strip reveal" aria-label="Automated test gate and real-world benchmark coverage">
           <div>
-            <div class="gate-num">10/10 + 11/11</div>
-            <div class="gate-label">Non-<code>dummy0</code> CTest suites (<code>189/189</code> unit tests) and filtered <code>jumpup_nethelper_tests</code> on GCC &amp; Clang</div>
+            <div class="gate-num">11/11 CTest</div>
+            <div class="gate-label">All CTest suites including <code>12/12</code> <code>jumpup_nethelper_tests</code> on kernel <code>7.3.9-arch1-1</code> (plus <code>189/189</code> GCC/Clang unit baseline)</div>
           </div>
           <div>
-            <div class="gate-num">4/4 netns</div>
-            <div class="gate-label">Isolated namespace scripts (<code>route_mgr</code>, <code>phase2</code>, <code>libtorrent_steering</code>, <code>nethelper</code>)</div>
+            <div class="gate-num">42.483 Mbps</div>
+            <div class="gate-label"><code>E3</code> dual-WAN avg / <code>59.436 Mbps</code> peak in <code>183.23s</code> (<code>wlan0 + enp0s20f0u2</code>, <code>debian-13.8.0-amd64-netinst.iso</code>, <code>2026-12-25</code>)</div>
           </div>
           <div>
-            <div class="gate-num">164 + 198</div>
-            <div class="gate-label"><code>tests/e2e/</code> and <code>tests/e2e_full/</code> isolated namespace test cases</div>
+            <div class="gate-num">4/4 + 164/198</div>
+            <div class="gate-label"><code>4/4</code> <code>netns</code> integration scripts; <code>164/164</code> + <code>198/198</code> isolated E2E (recorded pre-<code>2026-12-26</code> persistence edit; re-run pending)</div>
           </div>
           <div>
             <div class="gate-num">0 errors</div>
-            <div class="gate-label">Headless Brave SPA + RFC 6455 WebSocket E2E verification</div>
+            <div class="gate-label">Headless Brave checks for both the local Web UI (<code>verify_dashboard_browser.mjs</code>) and this site (<code>verify_website.mjs</code>)</div>
           </div>
+        </div>
+
+        <!-- Real-Data Physical Dual-WAN Benchmark Visualizer (docs/TEST_RESULTS.md §4) -->
+        <div class="bench-visualizer reveal" id="benchmark-visualizer">
+          <div class="bench-head">
+            <div>
+              <h3>Controlled Dual-WAN Benchmark Comparison (<code>2026-12-25</code>)</h3>
+              <p class="panel-sub">
+                Measured on Arch Linux kernel <code>7.3.9-arch1-1</code> downloading <code>debian-13.8.0-amd64-netinst.iso</code> (<code>794,820,608 B</code>, SHA-256 verified). Remaining hardware experiments (<code>E2</code>, <code>E4</code>–<code>E10</code>) are explicitly marked <code>NOT TESTED</code> in the register below.
+              </p>
+            </div>
+            <div class="pill-group" role="group" aria-label="Benchmark comparison metric">
+              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="avg" aria-pressed="true">Average Throughput (Mbps)</button>
+              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="peak" aria-pressed="false">Peak Throughput (Mbps)</button>
+              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="time" aria-pressed="false">Completion Time (s)</button>
+            </div>
+          </div>
+
+          <div class="bench-chart" id="bench-chart" aria-live="polite">
+            <div class="bench-row" data-bench-id="E1">
+              <div class="bench-label-col">
+                <strong><code>E1</code> · <code>wlan0</code> Wi-Fi Only</strong>
+                <span class="bench-sub mono">9.22% CPU · 45.14 MiB RSS</span>
+              </div>
+              <div class="bench-bar-col">
+                <div class="bench-bar-track">
+                  <div class="bench-bar-fill bench-bar-e1" id="bench-fill-e1" style="width: 63.7%"></div>
+                </div>
+              </div>
+              <div class="bench-val-col mono" id="bench-val-e1">37.853 Mbps</div>
+            </div>
+
+            <div class="bench-row" data-bench-id="E1b">
+              <div class="bench-label-col">
+                <strong><code>E1b</code> · <code>enp0s20f0u2</code> USB Tether Only</strong>
+                <span class="bench-sub mono">16.96% CPU · 43.89 MiB RSS</span>
+              </div>
+              <div class="bench-bar-col">
+                <div class="bench-bar-track">
+                  <div class="bench-bar-fill bench-bar-e1b" id="bench-fill-e1b" style="width: 68.2%"></div>
+                </div>
+              </div>
+              <div class="bench-val-col mono" id="bench-val-e1b">40.526 Mbps</div>
+            </div>
+
+            <div class="bench-row" data-bench-id="E3">
+              <div class="bench-label-col">
+                <strong><code>E3</code> · <code>wlan0 + enp0s20f0u2</code> Dual-WAN</strong>
+                <span class="bench-sub mono" id="bench-e3-breakdown">wlan0 12.404 avg / 28.863 peak + USB 30.079 avg / 46.289 peak · 13.13% CPU · 47.35 MiB RSS</span>
+              </div>
+              <div class="bench-bar-col">
+                <div class="bench-bar-track">
+                  <div class="bench-bar-fill bench-bar-e3" id="bench-fill-e3" style="width: 71.5%"></div>
+                </div>
+              </div>
+              <div class="bench-val-col mono" id="bench-val-e3">42.483 Mbps</div>
+            </div>
+          </div>
+          <p class="panel-note" id="bench-summary-note">
+            Showing average throughput (Mbps) from <code>docs/TEST_RESULTS.md</code> §4. Dual-WAN <code>E3</code> reached <code>42.483 Mbps</code> average and <code>59.436 Mbps</code> peak, finishing in <code>183.23s</code>.
+          </p>
         </div>
 
         <div class="filter-toolbar reveal">
           <div class="pill-group" role="group" aria-label="Filter verification ledger">
             <button type="button" class="pill-btn" data-evidence-filter="all" aria-pressed="true">All Records</button>
-            <button type="button" class="pill-btn" data-evidence-filter="verified" aria-pressed="false">Verified CI / Netns</button>
+            <button type="button" class="pill-btn" data-evidence-filter="verified" aria-pressed="false">Verified Runs &amp; Gates</button>
             <button type="button" class="pill-btn" data-evidence-filter="untested" aria-pressed="false">NOT TESTED</button>
           </div>
           <div class="filter-search-wrap">
-            <input type="search" id="evidence-search" class="text-input text-input-sm" placeholder="Filter gates or gaps..." aria-label="Filter verification ledger" />
-            <span class="filter-count mono" id="evidence-count" aria-live="polite">12 items</span>
+            <input type="search" id="evidence-search" class="text-input text-input-sm" placeholder="Filter gates, E1–E10, or gaps..." aria-label="Filter verification ledger" />
+            <span class="filter-count mono" id="evidence-count" aria-live="polite">14 items</span>
           </div>
         </div>
 
         <div class="evidence-grid reveal">
           <div id="evidence-hardware-col">
-            <h3>Verified Software, CI &amp; Namespace Gates</h3>
-            <p class="panel-sub">Executed in compiler, unit, isolated <code>unshare -Urn</code> namespace, and headless browser harnesses — click any row for details.</p>
+            <h3>Verified Software, CI, Namespace &amp; Physical Runs</h3>
+            <p class="panel-sub">Click any row for exact kernel, command, SHA-256 dataset, and scope details.</p>
             <div class="table-scroll">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Gate</th>
+                    <th>Gate / Run</th>
                     <th>Result</th>
                     <th>Scope</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="compiler matrix ctest gcc clang 189 unit nethelper">
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="e1 e1b e3 physical dual-wan wlan0 enp0s20f0u2 debian-13.8.0-amd64-netinst.iso 37.853 40.526 42.483 59.436 mbps">
                     <td>
-                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-ctest"><strong>Compiler Matrix &amp; CTest</strong></button>
-                      <div class="row-detail" id="ev-det-ctest" hidden><code>GCC 16.2.1</code> and <code>Clang 23.1.7</code> build all <code>129/129</code> targets cleanly with <code>0</code> warnings; <code>10/10</code> non-<code>dummy0</code> CTest suites and <code>11/11</code> filtered <code>jumpup_nethelper_tests</code> passed.</div>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-e3"><strong>Controlled Real-World Runs (<code>E1</code>, <code>E1b</code>, <code>E3</code>)</strong></button>
+                      <div class="row-detail" id="ev-det-e3" hidden><code>2026-12-25</code> on kernel <code>7.3.9-arch1-1</code> downloading <code>debian-13.8.0-amd64-netinst.iso</code> (<code>794,820,608</code> B, SHA-256 verified): <strong><code>E1</code></strong> (<code>wlan0</code>): <code>37.853 Mbps</code> avg / <code>44.496 Mbps</code> peak in <code>206.27s</code>; <strong><code>E1b</code></strong> (<code>enp0s20f0u2</code>): <code>40.526 Mbps</code> avg / <code>56.705 Mbps</code> peak in <code>201.64s</code>; <strong><code>E3</code></strong> (<code>wlan0 + enp0s20f0u2</code>): <strong><code>42.483 Mbps</code> avg / <code>59.436 Mbps</code> peak</strong> in <strong><code>183.23s</code></strong> (faster than both single baselines, <code>52</code> <code>ss -tinmp</code> entries, CPU <code>13.13%</code>, peak RSS <code>47.35 MiB</code>).</div>
                     </td>
-                    <td class="mono-cell">10/10 CTest · 189/189 unit</td>
-                    <td>GCC &amp; Clang, 0 warnings</td>
+                    <td class="mono-cell">E1 · E1b · E3 PASSED</td>
+                    <td>Physical dual-WAN (<code>2026-12-25</code>)</td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="live 3-wan observation enp63s0 wlan0 enp0s20f0u2 18.5 mib/s 23.9 gib 2026-12-26">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-live3"><strong>Live 3-WAN Consumer Observation</strong></button>
+                      <div class="row-detail" id="ev-det-live3" hidden><code>2026-12-26</code> on installed <code>jumpup 0.1.0-1</code> + <code>jumpup-nethelper.service</code> across <code>enp63s0</code> (<code>1</code> peer), <code>wlan0</code> (<code>19</code> peers), and <code>enp0s20f0u2</code> (<code>6</code> peers) at <code>18.5 MiB/s</code> with <code>23.9 GiB</code> verified and <code>0</code> hash failures. Recorded as an empirical live session distinct from formal completed official-ISO <code>E4</code>.</div>
+                    </td>
+                    <td class="mono-cell">18.5 MiB/s · 23.9 GiB</td>
+                    <td>Live 3-WAN observation (<code>2026-12-26</code>)</td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="ctest 11/11 nethelper 12/12 kernel 7.3.9-arch1-1 dummy gcc clang 189 unit persistence save_path_missing">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-ctest"><strong>Full CTest &amp; <code>nethelper</code> Suite</strong></button>
+                      <div class="row-detail" id="ev-det-ctest" hidden>Post-edit <code>ctest --test-dir build --output-on-failure</code> passed <strong><code>11/11</code></strong> suites (<code>102.49s</code>), including <strong><code>12/12</code></strong> <code>jumpup_nethelper_tests</code> with kernel <code>7.3.9-arch1-1</code> <code>dummy</code> module, <code>jumpup_engine_tests</code> (<code>15.89s</code>, <code>RestoresPausedAndAutoResumesWhenMissingSaveDirBecomesAvailable</code>), and the <code>2026-12-17</code> GCC <code>16.2.1</code> / Clang <code>23.1.7</code> <code>189/189</code> unit baseline.</div>
+                    </td>
+                    <td class="mono-cell">11/11 CTest · 12/12 nethelper</td>
+                    <td>Kernel <code>7.3.9-arch1-1</code></td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="networkmanager systemd-networkd coexistence ju-sd0 net_discover">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-sd0"><strong><code>NetworkManager+systemd-networkd</code> Coexistence</strong></button>
+                      <div class="row-detail" id="ev-det-sd0" hidden>Verified live on <code>ju-sd0</code> (<code>2026-12-25</code>): parses <code>ADMIN_STATE</code>/<code>OPER_STATE</code> when <code>systemd</code> 262 omits <code>IFNAME=</code> and guards foreign namespaces via <code>networkctl status --no-pager</code> (<code>managed_by_networkd: true</code>, <code>state_detail: routable</code>).</div>
+                    </td>
+                    <td class="mono-cell">ju-sd0 PASS</td>
+                    <td>Live host coexistence</td>
                   </tr>
                   <tr class="evidence-row" data-ev-cat="verified" data-ev-text="isolated netns integration route_mgr phase2 libtorrent_steering nethelper">
                     <td>
                       <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-netns"><strong>Isolated <code>netns</code> Integration</strong></button>
-                      <div class="row-detail" id="ev-det-netns" hidden><code>test_route_mgr_netns.sh</code>, <code>test_phase2_netns.sh</code>, <code>test_libtorrent_steering.sh</code>, and <code>test_nethelper_netns.sh</code> verified policy routing, steering, and automatic teardown without host leakage.</div>
+                      <div class="row-detail" id="ev-det-netns" hidden><code>test_route_mgr_netns.sh</code>, <code>test_phase2_netns.sh</code>, <code>test_libtorrent_steering.sh</code>, and <code>test_nethelper_netns.sh</code> verified policy routing, 9-symbol steering, and automatic teardown without host leakage.</div>
                     </td>
                     <td class="mono-cell">4/4 scripts PASS</td>
                     <td><code>unshare -Urn</code> namespace</td>
                   </tr>
-                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="e2e tests 164 198 namespace regression">
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="e2e tests 164 198 namespace regression pre-persistence">
                     <td>
-                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-e2e"><strong>Full-Stack E2E Suites</strong></button>
-                      <div class="row-detail" id="ev-det-e2e" hidden><code>tests/e2e/</code> (<code>164/164</code>) and <code>tests/e2e_full/</code> (<code>198/198</code>), plus <code>6/6</code> targeted post-audit regression checks covering DNS-leak hooks, headless <code>pkexec</code> guard, and <code>CrossIfaceSourceGuard</code>.</div>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-e2e"><strong>Full-Stack E2E Suites (Pre-<code>2026-12-26</code> Edit)</strong></button>
+                      <div class="row-detail" id="ev-det-e2e" hidden><code>tests/e2e/</code> (<code>164/164</code>) and <code>tests/e2e_full/</code> (<code>198/198</code>), plus <code>6/6</code> targeted post-audit regression checks, passed prior to the <code>2026-12-26</code> persistence edit; post-edit <code>tests/e2e*</code> re-run remains pending.</div>
                     </td>
-                    <td class="mono-cell">164/164 · 198/198</td>
+                    <td class="mono-cell">164/164 · 198/198 (pre-edit)</td>
                     <td>Isolated netns harness</td>
                   </tr>
-                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="browser spa websocket brave cdp console_errors">
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="browser spa websocket brave cdp dashboard website verify_dashboard_browser verify_website console_errors">
                     <td>
-                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-spa"><strong>Web UI Browser &amp; WS E2E</strong></button>
-                      <div class="row-detail" id="ev-det-spa" hidden><code>node tests/ui/verify_dashboard_browser.mjs --run-spa-check</code> passed with zero console or page errors across REST API and RFC 6455 WebSocket checks.</div>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-spa"><strong>Web UI &amp; Website Browser Checks</strong></button>
+                      <div class="row-detail" id="ev-det-spa" hidden>Both <code>tests/ui/verify_dashboard_browser.mjs --run-spa-check</code> (post-<code>2026-12-26</code> UI byte-rate / 8-color updates) and <code>tests/website/verify_website.mjs</code> passed in headless Brave CDP with <code>0</code> console or page errors.</div>
                     </td>
                     <td class="mono-cell">0 console / page errors</td>
                     <td>Headless Brave CDP</td>
@@ -1140,15 +1494,14 @@ jumpup-launch</pre>
               </svg>
               <code>NOT TESTED</code> Register
             </h3>
-            <p class="pkg-desc">Per <code>RULES.md</code>, items below remain unverified on real hardware or target operating systems:</p>
+            <p class="pkg-desc">Per <code>RULES.md</code>, items below remain unverified on formal test targets or platforms:</p>
             <ul class="untested-list">
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="e1 e2 e3 e4 physical multi-wan hardware benchmarks"><strong>Multi-WAN Hardware Suite (<code>E1</code>–<code>E4</code>):</strong> Pending fresh repeatable capture on live physical interfaces.</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="e5 e6 failover recovery physical"><strong>Physical Failover &amp; Recovery (<code>E5</code>–<code>E6</code>):</strong> Pending fresh live disconnect/reconnect timings.</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="e7 e9 tcp utp multi-torrent physical"><strong>Live Swarm Benchmarks (<code>E7</code>, <code>E9</code>):</strong> Pending fresh TCP/uTP and multi-ISO runs.</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="wwan0 cellular modem 4g 5g"><strong>Dedicated Cellular Modem (<code>wwan0</code>):</strong> Hardware absent from test host.</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="e8 remote mptcp vps"><strong>Remote MPTCP VPS (<code>E8</code>):</strong> No remote MPTCP VPS configured.</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="e10 soak 4h stability"><strong>Long-Duration Soak (<code>E10</code>):</strong> Sustained multi-hour run not yet recorded.</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="windows macos native execution systemd-networkd mptcpd"><strong>Cross-OS &amp; Alt Services:</strong> Native Windows/macOS execution, <code>systemd-networkd</code>, and <code>mptcpd</code> unverified locally.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e2 e4 formal ethernet 3-wan iso physical"><strong><code>E2</code> &amp; Formal <code>E4</code>:</strong> Dedicated <code>enp63s0</code> official-ISO baseline (<code>E2</code>) and formal completed official-ISO 3-WAN run (<code>E4</code>, beyond the <code>2026-12-26</code> live session) remain <code>NOT TESTED</code>.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e5 e6 metered e7 e9 failover recovery tcp utp multi-torrent physical"><strong><code>E5+E6</code>, <code>Metered</code>, <code>E7</code> &amp; <code>E9</code>:</strong> Full SHA-256 failover/recovery completion, metered cap enforcement, TCP vs. uTP, and 3-ISO concurrent runs remain <code>NOT TESTED</code>.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="wwan0 cellular modem 4g 5g"><strong>Dedicated Cellular Modem (<code>wwan0</code>):</strong> Hardware absent from test host (<code>NOT TESTED</code>).</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e8 remote mptcp vps"><strong>Remote MPTCP VPS (<code>E8</code>):</strong> No remote MPTCP VPS configured (<code>NOT TESTED</code>).</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e10 soak 4h stability"><strong>Long-Duration Soak (<code>E10</code>):</strong> Sustained <code>&gt;= 4h</code> active run not yet recorded (<code>NOT TESTED</code>).</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="windows macos native execution deb rpm appimage standalone systemd-networkd mptcpd"><strong>Cross-OS, CI-Only Packages &amp; Alt Services:</strong> Native Windows/macOS execution, local <code>.deb</code>/<code>.rpm</code>/<code>.AppImage</code> binary builds, standalone <code>systemd-networkd</code> (with NetworkManager disabled), and <code>mptcpd</code> remain <code>NOT TESTED</code> locally.</li>
             </ul>
           </aside>
         </div>
@@ -1162,6 +1515,67 @@ jumpup-launch</pre>
           <h2>Read the source. Verify every claim.</h2>
           <p class="section-lead">
             Full specifications, dependency audits, packaging guides, and engineering rules on <code>origin/main</code>.
+          </p>
+        </div>
+
+        <!-- Real-Data Physical Dual-WAN Benchmark Visualizer (docs/TEST_RESULTS.md §4) -->
+        <div class="bench-visualizer reveal" id="benchmark-visualizer">
+          <div class="bench-head">
+            <div>
+              <h3>Controlled Dual-WAN Benchmark Comparison (<code>2026-12-25</code>)</h3>
+              <p class="panel-sub">
+                Measured on Arch Linux kernel <code>7.3.9-arch1-1</code> downloading <code>debian-13.8.0-amd64-netinst.iso</code> (<code>794,820,608 B</code>, SHA-256 verified). Remaining hardware experiments (<code>E2</code>, <code>E4</code>–<code>E10</code>) are explicitly marked <code>NOT TESTED</code> in the register below.
+              </p>
+            </div>
+            <div class="pill-group" role="group" aria-label="Benchmark comparison metric">
+              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="avg" aria-pressed="true">Average Throughput (Mbps)</button>
+              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="peak" aria-pressed="false">Peak Throughput (Mbps)</button>
+              <button type="button" class="pill-btn bench-mode-btn" data-bench-metric="time" aria-pressed="false">Completion Time (s)</button>
+            </div>
+          </div>
+
+          <div class="bench-chart" id="bench-chart" aria-live="polite">
+            <div class="bench-row" data-bench-id="E1">
+              <div class="bench-label-col">
+                <strong><code>E1</code> · <code>wlan0</code> Wi-Fi Only</strong>
+                <span class="bench-sub mono">9.22% CPU · 45.14 MiB RSS</span>
+              </div>
+              <div class="bench-bar-col">
+                <div class="bench-bar-track">
+                  <div class="bench-bar-fill bench-bar-e1" id="bench-fill-e1" style="width: 63.7%"></div>
+                </div>
+              </div>
+              <div class="bench-val-col mono" id="bench-val-e1">37.853 Mbps</div>
+            </div>
+
+            <div class="bench-row" data-bench-id="E1b">
+              <div class="bench-label-col">
+                <strong><code>E1b</code> · <code>enp0s20f0u2</code> USB Tether Only</strong>
+                <span class="bench-sub mono">16.96% CPU · 43.89 MiB RSS</span>
+              </div>
+              <div class="bench-bar-col">
+                <div class="bench-bar-track">
+                  <div class="bench-bar-fill bench-bar-e1b" id="bench-fill-e1b" style="width: 68.2%"></div>
+                </div>
+              </div>
+              <div class="bench-val-col mono" id="bench-val-e1b">40.526 Mbps</div>
+            </div>
+
+            <div class="bench-row" data-bench-id="E3">
+              <div class="bench-label-col">
+                <strong><code>E3</code> · <code>wlan0 + enp0s20f0u2</code> Dual-WAN</strong>
+                <span class="bench-sub mono" id="bench-e3-breakdown">wlan0 12.404 avg / 28.863 peak + USB 30.079 avg / 46.289 peak · 13.13% CPU · 47.35 MiB RSS</span>
+              </div>
+              <div class="bench-bar-col">
+                <div class="bench-bar-track">
+                  <div class="bench-bar-fill bench-bar-e3" id="bench-fill-e3" style="width: 71.5%"></div>
+                </div>
+              </div>
+              <div class="bench-val-col mono" id="bench-val-e3">42.483 Mbps</div>
+            </div>
+          </div>
+          <p class="panel-note" id="bench-summary-note">
+            Showing average throughput (Mbps) from <code>docs/TEST_RESULTS.md</code> §4. Dual-WAN <code>E3</code> reached <code>42.483 Mbps</code> average and <code>59.436 Mbps</code> peak, finishing in <code>183.23s</code>.
           </p>
         </div>
 
@@ -1209,11 +1623,11 @@ jumpup-launch</pre>
             <div class="inline-drawer" id="doc-prev-pkg" hidden>Documents <code>PKGBUILD</code>, <code>debian/control</code>, <code>jumpup.spec</code>, AppImage FUSE constraints, and <code>RUNPATH=$ORIGIN/../lib</code>.</div>
           </div>
 
-          <div class="doc-card" data-doc-cat="testing" data-doc-text="test verification results ctest netns e2e gates not tested register">
+          <div class="doc-card" data-doc-cat="testing" data-doc-text="test verification results ctest netns e2e e1 e1b e3 gates not tested register">
             <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/TEST_RESULTS.md" target="_blank" rel="noopener noreferrer">
               <div>
                 <div class="doc-link-title">Test &amp; Verification Results</div>
-                <div class="doc-link-sub">CTest, netns E2E gates, and explicit NOT TESTED register</div>
+                <div class="doc-link-sub">11/11 CTest, E1/E1b/E3 physical runs, netns gates, and NOT TESTED register</div>
               </div>
               <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
             </a>
@@ -1221,7 +1635,7 @@ jumpup-launch</pre>
               <span class="badge badge-healthy">Testing</span>
               <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-results">Quick preview</button>
             </div>
-            <div class="inline-drawer" id="doc-prev-results" hidden>Records GCC/Clang/ASan builds, isolated <code>netns</code> integration gates, and honest hardware gaps.</div>
+            <div class="inline-drawer" id="doc-prev-results" hidden>Records <code>11/11</code> CTest (<code>12/12</code> <code>jumpup_nethelper_tests</code> on kernel <code>7.3.9-arch1-1</code>), <code>E1</code>/<code>E1b</code>/<code>E3</code> dual-WAN captures, <code>ju-sd0</code> coexistence, and honest hardware gaps.</div>
           </div>
 
           <div class="doc-card" data-doc-cat="arch" data-doc-text="networking protocol research bep 3 bep 29 linux pbr so_mark rp_filter 2 mptcp">
@@ -1269,11 +1683,11 @@ jumpup-launch</pre>
             <div class="inline-drawer" id="doc-prev-deps" hidden>Vets <code>libtorrent-rasterbar</code>, <code>Boost</code>, <code>libmnl</code>, <code>libnftables</code>, <code>tomlplusplus</code>, and the IPC isolation boundary.</div>
           </div>
 
-          <div class="doc-card" data-doc-cat="packaging" data-doc-text="changelog v0.1.0 baseline unreleased main bugfixes">
+          <div class="doc-card" data-doc-cat="packaging" data-doc-text="changelog v0.1.0 baseline unreleased main bugfixes bookworm openssl exception jumpup-launch">
             <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
               <div>
                 <div class="doc-link-title">Changelog</div>
-                <div class="doc-link-sub">v0.1.0 baseline and [Unreleased] main branch bugfixes</div>
+                <div class="doc-link-sub">v0.1.0 baseline and [Unreleased] main branch updates</div>
               </div>
               <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
             </a>
@@ -1281,7 +1695,7 @@ jumpup-launch</pre>
               <span class="badge">Release Notes</span>
               <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-chg">Quick preview</button>
             </div>
-            <div class="inline-drawer" id="doc-prev-chg" hidden>Contrasts published <code>v0.1.0</code> binaries with post-release fixes on <code>main</code> (9-symbol steering and <code>CrossIfaceSourceGuard</code>).</div>
+            <div class="inline-drawer" id="doc-prev-chg" hidden>Contrasts published <code>v0.1.0</code> binaries with <code>main</code> updates: <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
           </div>
 
           <div class="doc-card" data-doc-cat="packaging" data-doc-text="project integrity rules rules.md truthfulness evidence integrity">
@@ -1338,6 +1752,22 @@ jumpup-launch</pre>
         <button type="button" class="btn btn-sm" id="cmd-palette-close">Esc</button>
       </div>
       <div class="cmd-palette-list" id="cmd-palette-list" role="listbox" aria-label="Available actions"></div>
+    </div>
+  </div>
+
+  <!-- Full-Frame Media Lightbox Dialog -->
+  <div class="lightbox-backdrop" id="media-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+    <div class="lightbox-dialog">
+      <div class="lightbox-head">
+        <div>
+          <h3 id="lightbox-title">JumpUp Web UI Full-Frame Capture</h3>
+          <p class="lightbox-sub" id="lightbox-caption">Illustrative UI capture from jumpup_ui_browser_harness.</p>
+        </div>
+        <button type="button" class="btn btn-sm lightbox-close-btn" id="lightbox-close" aria-label="Close full-frame preview">Close (Esc)</button>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" src="./assets/media/ui-dashboard-dark-desktop.png" alt="Full-frame JumpUp Web UI capture" width="1440" height="900" />
+      </div>
     </div>
   </div>
 

@@ -4,6 +4,9 @@
   const prefersReducedMotion = () =>
     window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  let lowBandwidthMode = false;
+  let syncHeroCanvasMotion = null;
+
   const announcer = document.getElementById("a11y-announcer");
   function announce(msg) {
     if (!announcer) return;
@@ -112,14 +115,15 @@
         ctx.stroke();
 
         // Animated light pulses along each ribbon
-        if (!prefersReducedMotion()) {
+        if (!prefersReducedMotion() && !lowBandwidthMode) {
+          const isLightTheme = document.documentElement.getAttribute("data-theme") === "light";
           for (let k = 0; k < 2; k++) {
             const u = (tSec * lane.speed + lane.offset + k * 0.5) % 1;
             const px = cubicPt(u, p0x, p1x, p2x, p3x);
             const py = cubicPt(u, p0y, p1y, p2y, p3y);
             ctx.beginPath();
             ctx.arc(px, py, 4.2, 0, Math.PI * 2);
-            ctx.fillStyle = "#ffffff";
+            ctx.fillStyle = isLightTheme ? "#101218" : "#ffffff";
             ctx.globalAlpha = 0.9;
             ctx.fill();
 
@@ -136,39 +140,61 @@
       // Subtle central focal ring where lanes intersect
       ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, 46 + (prefersReducedMotion() ? 0 : Math.sin(tSec * 1.4) * 5), 0, Math.PI * 2);
+      ctx.arc(cx, cy, 46 + ((prefersReducedMotion() || lowBandwidthMode) ? 0 : Math.sin(tSec * 1.4) * 5), 0, Math.PI * 2);
       ctx.strokeStyle = "rgba(91, 155, 255, 0.35)";
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.restore();
 
-      if (!prefersReducedMotion()) {
+      if (!prefersReducedMotion() && !lowBandwidthMode) {
         rafId = window.requestAnimationFrame(drawFrame);
+      } else {
+        rafId = null;
       }
     }
+
+    syncHeroCanvasMotion = () => {
+      if (prefersReducedMotion() || lowBandwidthMode) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        drawFrame(0);
+      } else if (!document.hidden && rafId === null) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
 
     resizeCanvas();
     drawFrame(0);
 
     window.addEventListener("resize", () => {
       resizeCanvas();
-      if (prefersReducedMotion()) drawFrame(0);
+      if (prefersReducedMotion() || lowBandwidthMode) drawFrame(0);
     }, { passive: true });
 
     const heroSection = document.getElementById("hero");
-    if (heroSection && !prefersReducedMotion()) {
+    if (heroSection) {
       heroSection.addEventListener("pointermove", (e) => {
+        if (prefersReducedMotion() || lowBandwidthMode) return;
         const rect = heroSection.getBoundingClientRect();
         heroPointerX = ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2;
         heroPointerY = ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 2;
       }, { passive: true });
     }
 
+    if (window.matchMedia) {
+      const rmMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      if (typeof rmMq.addEventListener === "function") {
+        rmMq.addEventListener("change", () => syncHeroCanvasMotion && syncHeroCanvasMotion());
+      }
+    }
+
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
-      } else if (!document.hidden && !prefersReducedMotion() && rafId === null) {
+      } else if (!document.hidden && !prefersReducedMotion() && !lowBandwidthMode && rafId === null) {
         rafId = window.requestAnimationFrame(drawFrame);
       }
     });
@@ -180,11 +206,16 @@
   const themeToggle = document.getElementById("theme-toggle");
   const themeLabel = document.getElementById("theme-label");
   const footerLogoImg = document.getElementById("footer-logo-img");
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
   const rootEl = document.documentElement;
+  let syncGalleryThemeWithPage = null;
 
   function applyTheme(theme) {
     const next = theme === "light" ? "light" : "dark";
     rootEl.setAttribute("data-theme", next);
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute("content", next === "light" ? "#f6f2ea" : "#07080b");
+    }
     if (footerLogoImg) {
       footerLogoImg.src = next === "light" ? "./assets/jumpup-logo-transparent.png" : "./assets/jumpup-logo.png";
     }
@@ -194,6 +225,9 @@
     }
     if (themeLabel) {
       themeLabel.textContent = next === "light" ? "Dark" : "Light";
+    }
+    if (syncGalleryThemeWithPage) {
+      syncGalleryThemeWithPage(next);
     }
     try {
       window.localStorage.setItem("jumpup-website-theme", next);
@@ -623,13 +657,63 @@
     announce(`${WAN_META[idx].name} set to ${wanStates[idx]}`);
   }
 
-  modeButtons.forEach((btn) => btn.addEventListener("click", () => applyMode(btn.dataset.schematicMode || "direct")));
+  let labAudioEnabled = false;
+  let audioCtx = null;
+
+  function playLabCue(freq) {
+    if (!labAudioEnabled) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.035, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.11);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.12);
+    } catch (_) {
+      // Graceful no-op when AudioContext is unavailable or blocked
+    }
+  }
+
+  const labAudioToggle = document.getElementById("lab-audio-toggle");
+  if (labAudioToggle) {
+    labAudioToggle.addEventListener("click", () => {
+      labAudioEnabled = !labAudioEnabled;
+      labAudioToggle.setAttribute("aria-pressed", String(labAudioEnabled));
+      labAudioToggle.textContent = labAudioEnabled ? "Audio Cues: On" : "Audio Cues: Off";
+      if (labAudioEnabled) playLabCue(520);
+      announce(labAudioEnabled ? "Routing lab audio cues enabled" : "Routing lab audio cues muted");
+    });
+  }
+
+  modeButtons.forEach((btn) => btn.addEventListener("click", () => {
+    applyMode(btn.dataset.schematicMode || "direct");
+    playLabCue(440);
+  }));
   [...wanPills, ...svgWanNodes].forEach((el) => {
     const idx = Number(el.dataset.wanToggle);
-    el.addEventListener("click", () => cycleWan(idx));
+    el.addEventListener("click", () => {
+      cycleWan(idx);
+      const st = wanStates[idx];
+      playLabCue(st === "UP_HEALTHY" ? 520 : st === "WARMUP" ? 390 : 240);
+    });
     if (el.classList.contains("svg-wan-node")) {
       el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); cycleWan(idx); }
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          cycleWan(idx);
+          const st = wanStates[idx];
+          playLabCue(st === "UP_HEALTHY" ? 520 : st === "WARMUP" ? 390 : 240);
+        }
       });
     }
   });
@@ -669,38 +753,75 @@
     if (!customSetupPre) return;
     const isExtracted = currentDistro === "appimage" || currentDistro === "portable";
     const binPrefix = currentDistro === "portable" ? "./jumpup-0.1.0-linux-x86_64/bin/" : "";
+    const extractCmd = currentDistro === "appimage"
+      ? "./JumpUp-0.1.0-x86_64.AppImage --appimage-extract"
+      : "tar -xf jumpup-0.1.0-linux-x86_64.tar.xz";
+    const helperInstallCmd = currentDistro === "appimage"
+      ? "sudo ./squashfs-root/install-helper.sh"
+      : "sudo ./jumpup-0.1.0-linux-x86_64/install-helper.sh";
+    const manualHelperBin = currentDistro === "appimage"
+      ? "sudo ./squashfs-root/usr/libexec/jumpup/jumpup-nethelper"
+      : currentDistro === "portable"
+        ? "sudo ./jumpup-0.1.0-linux-x86_64/libexec/jumpup/jumpup-nethelper"
+        : currentDistro === "arch"
+          ? "sudo /usr/lib/jumpup/jumpup-nethelper"
+          : "sudo /usr/libexec/jumpup/jumpup-nethelper";
+    const isManual = selectedPrivMode === "manual";
+    const sockEnv = isManual ? "JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock " : "";
+    const sockArg = isManual ? " --nethelper-sock /tmp/jumpup-nethelper.sock" : "";
     const lines = [];
+
     if (selectedPrivMode === "socket") {
-      if (isExtracted) lines.push(currentDistro === "appimage" ? "./JumpUp-0.1.0-x86_64.AppImage --appimage-extract\nsudo ./squashfs-root/install-helper.sh" : "tar -xf jumpup-0.1.0-linux-x86_64.tar.xz\nsudo ./jumpup-0.1.0-linux-x86_64/install-helper.sh");
+      if (isExtracted) lines.push(extractCmd, helperInstallCmd);
       lines.push("sudo systemctl enable --now jumpup-nethelper.socket");
     } else if (selectedPrivMode === "polkit") {
-      if (isExtracted) lines.push(currentDistro === "appimage" ? "sudo ./squashfs-root/install-helper.sh" : "sudo ./jumpup-0.1.0-linux-x86_64/install-helper.sh");
+      if (isExtracted) lines.push(extractCmd, helperInstallCmd);
       lines.push("# Polkit policy prompts once per launch (no root socket required)");
     } else {
-      const h = currentDistro === "appimage" ? "sudo ./squashfs-root/usr/libexec/jumpup/jumpup-nethelper" : currentDistro === "portable" ? "sudo ./jumpup-0.1.0-linux-x86_64/libexec/jumpup-nethelper" : "sudo /usr/lib/jumpup/jumpup-nethelper";
-      lines.push(`# Terminal 1:\n${h} --socket /tmp/jumpup-nethelper.sock`);
+      if (isExtracted) lines.push(extractCmd);
+      lines.push(`# Terminal 1:\n${manualHelperBin} --socket /tmp/jumpup-nethelper.sock`);
     }
-    const sockArg = selectedPrivMode === "manual" ? " --nethelper-sock /tmp/jumpup-nethelper.sock" : "";
+
     if (selectedLaunchMode === "app") {
-      lines.push(currentDistro === "appimage" ? `./JumpUp-0.1.0-x86_64.AppImage${sockArg}` : sockArg ? `${binPrefix}jumpup --non-interactive${sockArg}` : `${binPrefix}jumpup-launch`);
+      if (currentDistro === "appimage") {
+        lines.push(`${sockEnv}./JumpUp-0.1.0-x86_64.AppImage`);
+      } else if (currentDistro === "portable") {
+        lines.push(`${sockEnv}${binPrefix}jumpup-launch`);
+      } else {
+        if (isManual) lines.push("systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock");
+        lines.push("jumpup-launch");
+      }
     } else if (selectedLaunchMode === "systemd-user") {
-      lines.push("systemctl --user enable --now jumpup.service");
-      lines.push("xdg-open http://jumpup.localhost:8080");
+      if (isExtracted) {
+        lines.push("# Note: jumpup.service applies to native distro packages; launch extracted bundle directly:");
+        lines.push(currentDistro === "appimage"
+          ? `${sockEnv}./JumpUp-0.1.0-x86_64.AppImage`
+          : `${sockEnv}${binPrefix}jumpup-launch`);
+      } else {
+        if (isManual) lines.push("systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock");
+        lines.push("systemctl --user enable --now jumpup.service");
+        lines.push("xdg-open http://jumpup.localhost:8080");
+      }
     } else {
       const d = currentDistro === "appimage" ? "./JumpUp-0.1.0-x86_64.AppImage --daemon" : `${binPrefix}jumpup`;
       lines.push(`${d} --ui-bind 127.0.0.1 --ui-port 8080${sockArg}`);
     }
+
     if (setupFormatBadge) setupFormatBadge.textContent = currentDistro;
     if (customSetupLabel) customSetupLabel.textContent = `Generated command sequence (${currentDistro} · ${selectedPrivMode} · ${selectedLaunchMode})`;
     customSetupPre.textContent = lines.join("\n");
     if (customSetupNote) {
-      customSetupNote.innerHTML = selectedPrivMode === "manual"
-        ? "Manual helper mode avoids system-wide Polkit installation and tears down all rules on exit."
-        : isExtracted
-          ? "AppImage and Portable builds require running <code>install-helper.sh</code> once so Polkit/systemd can reach <code>jumpup-nethelper</code>."
-          : selectedPrivMode === "polkit"
-            ? "Native packages use Polkit (<code>auth_admin_keep</code>) without enabling a background root socket."
-            : "Enables socket activation on <code>/run/jumpup/nethelper.sock</code> so <code>jumpup</code> starts unprivileged with zero prompts.";
+      if (selectedLaunchMode === "systemd-user" && isExtracted) {
+        customSetupNote.innerHTML = "User <code>jumpup.service</code> applies to native packages (<code>arch</code>, <code>deb</code>, <code>rpm</code>); AppImage and Portable bundles launch directly via <code>AppRun</code> or <code>./bin/jumpup-launch</code>.";
+      } else {
+        customSetupNote.innerHTML = isManual
+          ? "Manual helper mode avoids system-wide Polkit installation and tears down all rules on exit."
+          : isExtracted
+            ? "AppImage and Portable builds require running <code>install-helper.sh</code> once so Polkit/systemd can reach <code>jumpup-nethelper</code>."
+            : selectedPrivMode === "polkit"
+              ? "Native packages use Polkit (<code>auth_admin_keep</code>) without enabling a background root socket."
+              : "Enables socket activation on <code>/run/jumpup/nethelper.sock</code> so <code>jumpup</code> starts unprivileged with zero prompts.";
+      }
     }
   }
   onDistroChangeCallback = updateSetup;
@@ -722,7 +843,13 @@
     const clean = hex.trim().toLowerCase().replace(/[^0-9a-f]/g, "");
     if (!clean) {
       shaVerifyResult.removeAttribute("data-status");
-      shaVerifyResult.innerHTML = "Waiting for a file or 64-character SHA-256 digest to check against <code>v0.1.0/SHA256SUMS</code>.";
+      const verCode = document.createElement("code");
+      verCode.textContent = "v0.1.0/SHA256SUMS";
+      shaVerifyResult.replaceChildren(
+        document.createTextNode("Waiting for a file or 64-character SHA-256 digest to check against "),
+        verCode,
+        document.createTextNode(".")
+      );
       return;
     }
     if (clean.length < 64) {
@@ -730,14 +857,37 @@
       shaVerifyResult.textContent = `Entered ${clean.length}/64 hex characters...`;
       return;
     }
-    const match = RELEASE_ARTIFACTS.find((a) => a.sha256 === clean.slice(0, 64));
+    const digest = clean.slice(0, 64);
+    const match = RELEASE_ARTIFACTS.find((a) => a.sha256 === digest);
     if (match) {
       shaVerifyResult.setAttribute("data-status", "match");
-      shaVerifyResult.innerHTML = `<strong>VERIFIED MATCH (${label}):</strong> Matches <code>${match.filename}</code> (${match.platform}).`;
+      const strong = document.createElement("strong");
+      strong.textContent = `VERIFIED MATCH (${label}):`;
+      const fileCode = document.createElement("code");
+      fileCode.textContent = match.filename;
+      shaVerifyResult.replaceChildren(
+        strong,
+        document.createTextNode(" Matches "),
+        fileCode,
+        document.createTextNode(` (${match.platform}).`)
+      );
       announce(`SHA-256 match for ${match.filename}`);
     } else {
       shaVerifyResult.setAttribute("data-status", "mismatch");
-      shaVerifyResult.innerHTML = `<strong>NO MATCH (${label}):</strong> <code>${clean.slice(0, 64)}</code> does not match any published <code>v0.1.0</code> artifact.`;
+      const strong = document.createElement("strong");
+      strong.textContent = `NO MATCH (${label}):`;
+      const digestCode = document.createElement("code");
+      digestCode.textContent = digest;
+      const verCode = document.createElement("code");
+      verCode.textContent = "v0.1.0";
+      shaVerifyResult.replaceChildren(
+        strong,
+        document.createTextNode(" "),
+        digestCode,
+        document.createTextNode(" does not match any published "),
+        verCode,
+        document.createTextNode(" artifact.")
+      );
       announce("SHA-256 digest did not match");
     }
   }
@@ -828,12 +978,13 @@
   }
   evBtns.forEach((b) => b.addEventListener("click", () => { activeEv = b.dataset.evidenceFilter || "all"; evBtns.forEach((x) => x.setAttribute("aria-pressed", String(x === b))); applyEvFilter(); }));
   if (evSearch) evSearch.addEventListener("input", applyEvFilter);
+  applyEvFilter();
 
   // Privilege Inspector
   const PRIV = {
-    core: { title: "Stage: Unprivileged Engine (jumpup)", body: "Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN." },
+    core: { title: "Stage: Unprivileged Engine (jumpup)", body: "Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered on main by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch." },
     ipc: { title: "Stage: Privilege Boundary (AF_UNIX NDJSON / pkexec --stdio)", body: "Validates strict JSON-line commands over /run/jumpup/nethelper.sock or Polkit pkexec stdin/stdout without exposing shell commands." },
-    helper: { title: "Stage: Privileged Network Helper (jumpup-nethelper · CAP_NET_ADMIN)", body: "Runs isolated in /usr/lib/jumpup/jumpup-nethelper with CAP_NET_ADMIN, programming ip rule tables 200+, nftables table inet jumpup_antileak, and ip mptcp endpoints — tearing down all rules on client exit." },
+    helper: { title: "Stage: Privileged Network Helper (jumpup-nethelper · CAP_NET_ADMIN)", body: "Runs isolated in /usr/lib/jumpup/jumpup-nethelper (Arch) or /usr/libexec/jumpup/jumpup-nethelper (Debian/Ubuntu/Fedora/Portable) with CAP_NET_ADMIN, programming ip rule tables 200+, nftables table inet jumpup_antileak, and ip mptcp endpoints — tearing down all rules on client exit." },
   };
   const privBtns = Array.from(document.querySelectorAll("[data-priv-stage]"));
   const privTitle = document.getElementById("priv-inspector-title");
@@ -893,6 +1044,7 @@
   const ACTIONS = [
     { label: "Hero — Every connection. One engine.", group: "Chapter", run: () => document.getElementById("hero")?.scrollIntoView() },
     { label: "Project Story — Why JumpUp exists", group: "Chapter", run: () => document.getElementById("story")?.scrollIntoView() },
+    { label: "Product Tour & Web UI Gallery", group: "Chapter", run: () => document.getElementById("showcase")?.scrollIntoView() },
     { label: "Interactive Routing Lab (Cobalt)", group: "Chapter", run: () => document.getElementById("how-it-works")?.scrollIntoView() },
     { label: "Play Failover Demo", group: "Lab", run: () => { document.getElementById("how-it-works")?.scrollIntoView(); playFailoverBtn?.click(); } },
     { label: "Scheduling & Six Core Subsystems", group: "Chapter", run: () => document.getElementById("capabilities")?.scrollIntoView() },
@@ -929,7 +1081,12 @@
       btn.className = "cmd-palette-item";
       btn.setAttribute("role", "option");
       btn.setAttribute("aria-selected", String(idx === activeIdx));
-      btn.innerHTML = `<span>${item.label}</span><span class="cmd-palette-group">${item.group}</span>`;
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = item.label;
+      const groupSpan = document.createElement("span");
+      groupSpan.className = "cmd-palette-group";
+      groupSpan.textContent = item.group;
+      btn.append(labelSpan, groupSpan);
       btn.addEventListener("click", () => { closePalette(); item.run(); });
       paletteList.appendChild(btn);
     });
@@ -964,9 +1121,527 @@
       else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
     });
   }
+  /* -------------------------------------------------------------------------
+   * 12. Multimedia Showcase (#product-tour, #ui-gallery, #media-lightbox)
+   *     & Real-Data Benchmark Visualizer (#benchmark-visualizer)
+   * ---------------------------------------------------------------------- */
+  const tourVideo = document.getElementById("tour-video");
+  const tourFallback = document.getElementById("tour-fallback-poster");
+  const tourFallbackReason = document.getElementById("tour-fallback-reason");
+  const tourFallbackLoadBtn = document.getElementById("tour-fallback-load-btn");
+  const tourPlayBtn = document.getElementById("tour-play-btn");
+  const tourPlayLabel = document.getElementById("tour-play-label");
+  const tourMuteBtn = document.getElementById("tour-mute-btn");
+  const tourMuteLabel = document.getElementById("tour-mute-label");
+  const tourCaptionsBtn = document.getElementById("tour-captions-btn");
+  const tourTranscriptBtn = document.getElementById("tour-transcript-btn");
+  const tourTranscriptPanel = document.getElementById("tour-transcript-panel");
+  const tourScrubberHitbox = document.getElementById("tour-scrubber-hitbox");
+  const tourScrubber = document.getElementById("tour-scrubber");
+  const tourScrubberFill = document.getElementById("tour-scrubber-fill");
+  const tourScrubberThumb = document.getElementById("tour-scrubber-thumb");
+  const tourTime = document.getElementById("tour-time");
+  const tourChapterBtns = Array.from(document.querySelectorAll(".tour-chapter-btn[data-tour-seek]"));
+  const tourSeekBtns = Array.from(document.querySelectorAll("[data-tour-seek]"));
+  const lowBandwidthToggle = document.getElementById("low-bandwidth-toggle");
+  const mobileLowBandwidthToggle = document.getElementById("mobile-low-bandwidth-toggle");
+  const lowBandwidthStatus = document.getElementById("low-bandwidth-status");
+
+  const TOUR_CUE_TIMES = [0, 5.5, 11.5, 17.5];
+  let tourVideoError = false;
+  let captionsEnabled = true;
+
+  function formatSec(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function getTourDuration() {
+    if (tourVideo && Number.isFinite(tourVideo.duration) && tourVideo.duration > 0) {
+      return tourVideo.duration;
+    }
+    return 23;
+  }
+
+  function syncCaptionsTrack() {
+    if (!tourVideo || !tourVideo.textTracks || tourVideo.textTracks.length === 0) return;
+    for (let i = 0; i < tourVideo.textTracks.length; i++) {
+      tourVideo.textTracks[i].mode = captionsEnabled ? "showing" : "hidden";
+    }
+  }
+
+  function syncTourProgressUi() {
+    const dur = getTourDuration();
+    const cur = tourVideo ? Math.min(dur, Math.max(0, tourVideo.currentTime || 0)) : 0;
+    const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+    if (tourScrubberFill) tourScrubberFill.style.width = `${pct.toFixed(2)}%`;
+    if (tourScrubberThumb) tourScrubberThumb.style.left = `${pct.toFixed(2)}%`;
+    if (tourScrubber) {
+      tourScrubber.setAttribute("aria-valuenow", String(Math.round(pct)));
+      tourScrubber.setAttribute("aria-valuetext", `${formatSec(cur)} of ${formatSec(dur)}`);
+    }
+    if (tourTime) {
+      tourTime.textContent = `${formatSec(cur)} / ${formatSec(dur)}`;
+    }
+    let activeCueIdx = 0;
+    for (let i = 0; i < TOUR_CUE_TIMES.length; i++) {
+      if (cur >= TOUR_CUE_TIMES[i] - 0.1) activeCueIdx = i;
+    }
+    tourChapterBtns.forEach((btn, idx) => {
+      btn.setAttribute("aria-pressed", String(idx === activeCueIdx));
+    });
+  }
+
+  function syncTourPlayUi() {
+    const playing = Boolean(tourVideo && !tourVideo.paused && !tourVideo.ended);
+    if (tourPlayBtn) tourPlayBtn.setAttribute("aria-pressed", String(playing));
+    if (tourPlayLabel) tourPlayLabel.textContent = playing ? "Pause Tour" : "Play Tour";
+  }
+
+  function syncTourMuteUi() {
+    const muted = tourVideo ? tourVideo.muted : true;
+    if (tourMuteBtn) tourMuteBtn.setAttribute("aria-pressed", String(muted));
+    if (tourMuteLabel) tourMuteLabel.textContent = muted ? "Muted" : "Audio On";
+  }
+
+  function playTourVideo() {
+    if (!tourVideo) return;
+    if (lowBandwidthMode || tourVideoError) {
+      tourVideoError = false;
+      setLowBandwidth(false, true);
+      try {
+        tourVideo.load();
+      } catch (_) {
+        // Ignore load errors
+      }
+    }
+    try {
+      const p = tourVideo.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => syncTourPlayUi());
+      }
+    } catch (_) {
+      syncTourPlayUi();
+    }
+  }
+
+  function seekTourTo(sec) {
+    if (!tourVideo) return;
+    const dur = getTourDuration();
+    const clamped = Math.min(dur, Math.max(0, sec));
+    if (lowBandwidthMode || tourVideoError) {
+      tourVideoError = false;
+      setLowBandwidth(false, true);
+    }
+    try {
+      tourVideo.currentTime = clamped;
+    } catch (_) {
+      // Ignore if media not seekable yet
+    }
+    syncTourProgressUi();
+  }
+
+  function setLowBandwidth(enabled, persist, customReason) {
+    lowBandwidthMode = Boolean(enabled);
+    rootEl.dataset.lowBandwidth = String(lowBandwidthMode);
+    if (persist) {
+      try {
+        window.localStorage.setItem("jumpup-low-bandwidth", String(lowBandwidthMode));
+      } catch (_) {
+        // Ignore storage errors
+      }
+    }
+
+    const showFallback = lowBandwidthMode || tourVideoError;
+    if (tourVideo) {
+      if (showFallback) {
+        try { tourVideo.pause(); } catch (_) {}
+        tourVideo.preload = "none";
+        tourVideo.hidden = true;
+      } else {
+        tourVideo.preload = "metadata";
+        tourVideo.hidden = false;
+      }
+    }
+    if (tourFallback) tourFallback.hidden = !showFallback;
+    if (tourFallbackReason && showFallback) {
+      tourFallbackReason.textContent = customReason || (tourVideoError
+        ? "Video stream unavailable; displaying high-resolution poster and 4-chapter storyboard."
+        : "Video streaming paused to conserve bandwidth. Review the 4 tour chapters below or load the video on demand.");
+    }
+    if (lowBandwidthToggle) lowBandwidthToggle.setAttribute("aria-pressed", String(lowBandwidthMode));
+    if (mobileLowBandwidthToggle) {
+      mobileLowBandwidthToggle.setAttribute("aria-pressed", String(lowBandwidthMode));
+      mobileLowBandwidthToggle.textContent = lowBandwidthMode ? "Low-Bandwidth Media: On" : "Low-Bandwidth Media: Off";
+    }
+    if (lowBandwidthStatus) {
+      lowBandwidthStatus.textContent = tourVideoError
+        ? "Poster Fallback"
+        : lowBandwidthMode
+          ? "Poster Mode (Low-Bandwidth)"
+          : "Full Media";
+    }
+    syncTourPlayUi();
+    if (syncHeroCanvasMotion) syncHeroCanvasMotion();
+  }
+
+  // Initialize Low-Bandwidth mode from localStorage or navigator.connection
+  (() => {
+    let savedLb = null;
+    try {
+      savedLb = window.localStorage.getItem("jumpup-low-bandwidth");
+    } catch (_) {
+      savedLb = null;
+    }
+    if (savedLb === "true" || savedLb === "false") {
+      setLowBandwidth(savedLb === "true", false);
+    } else {
+      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      const constrained = Boolean(
+        conn && (conn.saveData === true || conn.effectiveType === "slow-2g" || conn.effectiveType === "2g")
+      );
+      setLowBandwidth(constrained, false);
+    }
+  })();
+
+  if (lowBandwidthToggle) {
+    lowBandwidthToggle.addEventListener("click", () => {
+      tourVideoError = false;
+      setLowBandwidth(!lowBandwidthMode, true);
+      announce(lowBandwidthMode ? "Low-bandwidth poster mode enabled" : "Full media mode enabled");
+    });
+  }
+  if (mobileLowBandwidthToggle) {
+    mobileLowBandwidthToggle.addEventListener("click", () => {
+      tourVideoError = false;
+      setLowBandwidth(!lowBandwidthMode, true);
+      announce(lowBandwidthMode ? "Low-bandwidth poster mode enabled" : "Full media mode enabled");
+    });
+  }
+  if (tourFallbackLoadBtn) {
+    tourFallbackLoadBtn.addEventListener("click", () => {
+      tourVideoError = false;
+      setLowBandwidth(false, true);
+      if (tourVideo) {
+        try { tourVideo.load(); } catch (_) {}
+      }
+      playTourVideo();
+    });
+  }
+
+  if (tourVideo) {
+    tourVideo.addEventListener("loadedmetadata", () => {
+      syncCaptionsTrack();
+      syncTourProgressUi();
+    });
+    tourVideo.addEventListener("timeupdate", syncTourProgressUi);
+    tourVideo.addEventListener("play", syncTourPlayUi);
+    tourVideo.addEventListener("pause", syncTourPlayUi);
+    tourVideo.addEventListener("ended", syncTourPlayUi);
+    tourVideo.addEventListener("volumechange", syncTourMuteUi);
+    tourVideo.addEventListener("error", () => {
+      tourVideoError = true;
+      setLowBandwidth(lowBandwidthMode, false, "Video stream could not be loaded; displaying poster and storyboard.");
+    });
+    if (tourVideo.textTracks && typeof tourVideo.textTracks.addEventListener === "function") {
+      tourVideo.textTracks.addEventListener("addtrack", syncCaptionsTrack);
+    }
+    syncCaptionsTrack();
+    syncTourPlayUi();
+    syncTourMuteUi();
+    syncTourProgressUi();
+  }
+
+  if (tourPlayBtn) {
+    tourPlayBtn.addEventListener("click", () => {
+      if (!tourVideo) return;
+      if (tourVideo.paused || tourVideo.ended || lowBandwidthMode || tourVideoError) {
+        playTourVideo();
+      } else {
+        tourVideo.pause();
+      }
+    });
+  }
+
+  if (tourMuteBtn) {
+    tourMuteBtn.addEventListener("click", () => {
+      if (!tourVideo) return;
+      tourVideo.muted = !tourVideo.muted;
+      syncTourMuteUi();
+    });
+  }
+
+  if (tourCaptionsBtn) {
+    tourCaptionsBtn.addEventListener("click", () => {
+      captionsEnabled = !captionsEnabled;
+      syncCaptionsTrack();
+      tourCaptionsBtn.setAttribute("aria-pressed", String(captionsEnabled));
+      tourCaptionsBtn.textContent = captionsEnabled ? "Captions: On" : "Captions: Off";
+      announce(captionsEnabled ? "Captions enabled" : "Captions hidden");
+    });
+  }
+
+  if (tourTranscriptBtn && tourTranscriptPanel) {
+    tourTranscriptBtn.addEventListener("click", () => {
+      const open = tourTranscriptBtn.getAttribute("aria-expanded") !== "true";
+      tourTranscriptBtn.setAttribute("aria-expanded", String(open));
+      tourTranscriptPanel.hidden = !open;
+    });
+  }
+
+  tourSeekBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = Number.parseFloat(btn.dataset.tourSeek || "0");
+      if (Number.isFinite(t)) seekTourTo(t);
+    });
+  });
+
+  if (tourScrubberHitbox && tourScrubber) {
+    let scrubbing = false;
+    const seekFromPointer = (clientX) => {
+      const rect = tourScrubber.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      seekTourTo(ratio * getTourDuration());
+    };
+    tourScrubberHitbox.addEventListener("pointerdown", (e) => {
+      scrubbing = true;
+      seekFromPointer(e.clientX);
+      if (tourScrubberHitbox.setPointerCapture) {
+        try { tourScrubberHitbox.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    });
+    tourScrubberHitbox.addEventListener("pointermove", (e) => {
+      if (scrubbing) seekFromPointer(e.clientX);
+    });
+    const endScrub = () => { scrubbing = false; };
+    tourScrubberHitbox.addEventListener("pointerup", endScrub);
+    tourScrubberHitbox.addEventListener("pointercancel", endScrub);
+    tourScrubber.addEventListener("keydown", (e) => {
+      const dur = getTourDuration();
+      const cur = tourVideo ? (tourVideo.currentTime || 0) : 0;
+      let next = null;
+      if (e.key === "ArrowLeft") next = cur - 2;
+      else if (e.key === "ArrowRight") next = cur + 2;
+      else if (e.key === "PageDown") next = cur - 5;
+      else if (e.key === "PageUp") next = cur + 5;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = dur;
+      if (next !== null) {
+        e.preventDefault();
+        seekTourTo(next);
+      }
+    });
+  }
+
+  // Authentic Embedded Web UI Visual Gallery & Lightbox
+  setupTablist("[data-gallery-view]", "aria-controls", "galleryView");
+
+  const galleryThemeBtns = Array.from(document.querySelectorAll("[data-gallery-theme]"));
+  const galleryOverviewWebp = document.getElementById("gallery-overview-webp");
+  const galleryOverviewImg = document.getElementById("gallery-overview-img");
+  const galleryOverviewCaption = document.getElementById("gallery-overview-caption");
+  let galleryOverviewTheme = rootEl.getAttribute("data-theme") === "light" ? "light" : "dark";
+  let galleryThemePinned = false;
+
+  const OVERVIEW_CAPTURES = {
+    dark: {
+      webp: "./assets/media/ui-dashboard-dark-desktop.webp",
+      png: "./assets/media/ui-dashboard-dark-desktop.png",
+      alt: "JumpUp embedded Web UI desktop overview in Dark theme (illustrative capture from jumpup_ui_browser_harness)",
+      captionHtml: "Desktop overview (<code>1440×900</code>, Dark capture) from <code>jumpup_ui_browser_harness</code> showing multi-WAN throughput header, interface status pills, and torrent queue table.",
+      captionText: "Desktop overview (1440×900, Dark capture) from jumpup_ui_browser_harness showing multi-WAN throughput header, interface status pills, and torrent queue table.",
+    },
+    light: {
+      webp: "./assets/media/ui-dashboard-light-desktop.webp",
+      png: "./assets/media/ui-dashboard-light-desktop.png",
+      alt: "JumpUp embedded Web UI desktop overview in Light theme (illustrative capture from jumpup_ui_browser_harness)",
+      captionHtml: "Desktop overview (<code>1440×900</code>, Light capture) from <code>jumpup_ui_browser_harness</code> showing high-contrast Light theme dashboard and interface pills.",
+      captionText: "Desktop overview (1440×900, Light capture) from jumpup_ui_browser_harness showing high-contrast Light theme dashboard and interface pills.",
+    },
+  };
+
+  function setGalleryTheme(theme, isManual) {
+    const t = theme === "light" ? "light" : "dark";
+    if (isManual) galleryThemePinned = true;
+    galleryOverviewTheme = t;
+    const cap = OVERVIEW_CAPTURES[t];
+    if (galleryOverviewWebp) galleryOverviewWebp.setAttribute("srcset", cap.webp);
+    if (galleryOverviewImg) {
+      galleryOverviewImg.src = cap.png;
+      galleryOverviewImg.alt = cap.alt;
+    }
+    if (galleryOverviewCaption) galleryOverviewCaption.innerHTML = cap.captionHtml;
+    galleryThemeBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.galleryTheme === t)));
+  }
+
+  syncGalleryThemeWithPage = (pageTheme) => {
+    if (!galleryThemePinned) setGalleryTheme(pageTheme, false);
+  };
+  setGalleryTheme(galleryOverviewTheme, false);
+  galleryThemeBtns.forEach((b) => {
+    b.addEventListener("click", () => setGalleryTheme(b.dataset.galleryTheme || "dark", true));
+  });
+
+  // Lightbox Dialog
+  const mediaLightbox = document.getElementById("media-lightbox");
+  const lightboxImg = document.getElementById("lightbox-img");
+  const lightboxCaption = document.getElementById("lightbox-caption");
+  const lightboxClose = document.getElementById("lightbox-close");
+  let lightboxLastFocus = null;
+
+  function openLightbox({ src, alt, caption, width, height }) {
+    if (!mediaLightbox || !lightboxImg) return;
+    lightboxLastFocus = document.activeElement;
+    lightboxImg.src = src;
+    lightboxImg.alt = alt || "Full-frame JumpUp Web UI capture";
+    if (width && height) {
+      lightboxImg.width = width;
+      lightboxImg.height = height;
+    }
+    if (lightboxCaption) lightboxCaption.textContent = caption || "";
+    mediaLightbox.hidden = false;
+    if (lightboxClose) lightboxClose.focus();
+  }
+
+  function closeLightbox() {
+    if (!mediaLightbox) return;
+    mediaLightbox.hidden = true;
+    if (lightboxLastFocus && typeof lightboxLastFocus.focus === "function") {
+      lightboxLastFocus.focus();
+    }
+  }
+
+  document.querySelectorAll(".gallery-zoom-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.zoomTarget === "overview") {
+        const cap = OVERVIEW_CAPTURES[galleryOverviewTheme];
+        openLightbox({ src: cap.png, alt: cap.alt, caption: cap.captionText, width: 1440, height: 900 });
+      } else {
+        const src = btn.dataset.zoomSrc || "./assets/media/ui-dashboard-dark-desktop.png";
+        const isMobile = src.includes("-mobile.");
+        openLightbox({
+          src,
+          alt: btn.dataset.zoomAlt || "Full-frame JumpUp Web UI capture",
+          caption: btn.dataset.zoomCaption || "",
+          width: isMobile ? 390 : 1440,
+          height: isMobile ? 844 : 900,
+        });
+      }
+    });
+  });
+
+  if (lightboxClose) lightboxClose.addEventListener("click", closeLightbox);
+  if (mediaLightbox) {
+    mediaLightbox.addEventListener("click", (e) => {
+      if (e.target === mediaLightbox) closeLightbox();
+    });
+  }
+
+  // Real-Data Benchmark Visualizer (#benchmark-visualizer)
+  const BENCH_METRICS = {
+    avg: {
+      scale: 60,
+      e1: { pct: 63.09, text: "37.853 Mbps" },
+      e1b: { pct: 67.54, text: "40.526 Mbps" },
+      e3: { pct: 70.81, text: "42.483 Mbps" },
+      noteHtml: "Showing average throughput (Mbps) from <code>docs/TEST_RESULTS.md</code> §4. Dual-WAN <code>E3</code> reached <code>42.483 Mbps</code> average and <code>59.436 Mbps</code> peak, finishing in <code>183.23s</code>.",
+    },
+    peak: {
+      scale: 65,
+      e1: { pct: 68.46, text: "44.496 Mbps" },
+      e1b: { pct: 87.24, text: "56.705 Mbps" },
+      e3: { pct: 91.44, text: "59.436 Mbps" },
+      noteHtml: "Showing peak 1s throughput (Mbps) from <code>docs/TEST_RESULTS.md</code> §4. Dual-WAN <code>E3</code> peaked at <code>59.436 Mbps</code> (<code>wlan0</code> peak <code>28.863</code> + <code>enp0s20f0u2</code> peak <code>46.289</code>).",
+    },
+    time: {
+      scale: 220,
+      e1: { pct: 93.76, text: "206.27s" },
+      e1b: { pct: 91.65, text: "201.64s" },
+      e3: { pct: 83.29, text: "183.23s (fastest)" },
+      noteHtml: "Showing total completion time (seconds, lower is faster) for the <code>794,820,608 B</code> <code>debian-13.8.0-amd64-netinst.iso</code> transfer: <code>E3</code> finished in <code>183.23s</code> vs. <code>206.27s</code> (<code>E1</code>) and <code>201.64s</code> (<code>E1b</code>).",
+    },
+  };
+
+  const benchBtns = Array.from(document.querySelectorAll("[data-bench-metric]"));
+  const benchFillE1 = document.getElementById("bench-fill-e1");
+  const benchFillE1b = document.getElementById("bench-fill-e1b");
+  const benchFillE3 = document.getElementById("bench-fill-e3");
+  const benchValE1 = document.getElementById("bench-val-e1");
+  const benchValE1b = document.getElementById("bench-val-e1b");
+  const benchValE3 = document.getElementById("bench-val-e3");
+  const benchNote = document.getElementById("bench-summary-note");
+
+  function setBenchMetric(metricKey) {
+    const m = BENCH_METRICS[metricKey] || BENCH_METRICS.avg;
+    benchBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.benchMetric === metricKey)));
+    if (benchFillE1) benchFillE1.style.width = `${m.e1.pct}%`;
+    if (benchFillE1b) benchFillE1b.style.width = `${m.e1b.pct}%`;
+    if (benchFillE3) benchFillE3.style.width = `${m.e3.pct}%`;
+    if (benchValE1) benchValE1.textContent = m.e1.text;
+    if (benchValE1b) benchValE1b.textContent = m.e1b.text;
+    if (benchValE3) benchValE3.textContent = m.e3.text;
+    if (benchNote) benchNote.innerHTML = m.noteHtml;
+  }
+
+  benchBtns.forEach((b) => b.addEventListener("click", () => setBenchMetric(b.dataset.benchMetric || "avg")));
+  setBenchMetric("avg");
+
   document.addEventListener("keydown", (e) => {
+    const lightboxOpen = mediaLightbox && !mediaLightbox.hidden;
+    if (lightboxOpen) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeLightbox();
+        return;
+      }
+      if (e.key === "Tab") {
+        const dlg = mediaLightbox.querySelector(".lightbox-dialog");
+        if (!dlg) return;
+        const focusables = Array.from(
+          dlg.querySelectorAll('button, [href], input, [tabindex]:not([tabindex="-1"])')
+        ).filter((el) => !el.disabled && !el.hidden && el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !dlg.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !dlg.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+      return;
+    }
+
     const open = paletteBackdrop && !paletteBackdrop.hidden;
     if (open && e.key === "Escape") { e.preventDefault(); closePalette(); return; }
+    if (open && e.key === "Tab") {
+      const dialog = paletteBackdrop.querySelector(".cmd-palette");
+      if (!dialog) return;
+      const focusables = Array.from(
+        dialog.querySelectorAll('input, button, [href], [tabindex]:not([tabindex="-1"])')
+      ).filter((el) => !el.disabled && !el.hidden && el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !dialog.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (open) closePalette(); else openPalette(); return; }
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     if (tag !== "input" && tag !== "textarea" && tag !== "select" && !open && e.key === "/") { e.preventDefault(); openPalette(); }
