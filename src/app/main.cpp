@@ -406,7 +406,7 @@ inline std::string format_browser_ui_url(const std::string& raw_url) {
     return raw_url;
 }
 
-inline constexpr std::string_view kDaemonVersion = "jumpup 0.1.0";
+inline constexpr std::string_view kDaemonVersion = "jumpup 1.0.0";
 
 std::string format_help_text(std::string_view prog) {
     std::ostringstream oss;

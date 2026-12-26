@@ -3,7 +3,7 @@ if(POLICY CMP0167)
     cmake_policy(SET CMP0167 NEW)
 endif()
 
-project(jumpup VERSION 0.1.0 LANGUAGES CXX)
+project(jumpup VERSION 1.0.0 LANGUAGES CXX)
 
 if(APPLE AND NOT CMAKE_OBJCXX_COMPILER_LOADED)
     enable_language(OBJCXX)

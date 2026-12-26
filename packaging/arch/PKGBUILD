@@ -1,7 +1,7 @@
 # Maintainer: vijaygovindBiju <vijaygovindbiju@gmail.com>
 
 pkgname=jumpup
-pkgver=0.1.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='Multi-WAN BitTorrent client that aggregates bandwidth across network interfaces'
 arch=('x86_64')

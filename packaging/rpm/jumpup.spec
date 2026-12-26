@@ -1,5 +1,5 @@
 Name:           jumpup
-Version:        0.1.0
+Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Multi-WAN BitTorrent client that aggregates bandwidth across network interfaces
 
@@ -93,5 +93,8 @@ rmdir %{buildroot}%{_datadir}/licenses/%{name} 2>/dev/null || true
 %{_datadir}/icons/hicolor/scalable/apps/jumpup.svg
 
 %changelog
+* Sat Dec 26 2026 vijaygovindBiju <vijaygovindbiju@gmail.com> - 1.0.0-1
+- JumpUp v1.0.0 Linux x86_64 General Availability release
+
 * Fri Dec 11 2026 vijaygovindBiju <vijaygovindbiju@gmail.com> - 0.1.0-1
 - Initial Fedora RPM package for JumpUp 0.1.0

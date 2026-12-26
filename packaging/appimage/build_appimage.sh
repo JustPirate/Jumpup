@@ -8,7 +8,7 @@ PORTABLE_DIR="${SCRIPT_DIR}/../portable"
 SOURCE_DIR="$DEFAULT_SOURCE_DIR"
 BUILD_DIR=""
 OUT_DIR=""
-VERSION="0.1.0"
+VERSION="1.0.0"
 DIR_ONLY=0
 BUNDLE_LIBS=0
 APPIMAGETOOL=""
@@ -23,7 +23,7 @@ Options:
   --source-dir <dir>    Path to JumpUp source repository (default: repo root)
   --build-dir <dir>     CMake build directory (default: <source-dir>/build-appimage)
   --out-dir <dir>       Output directory for AppDir / AppImage (default: <source-dir>/dist)
-  --version <ver>       Package version label (default: 0.1.0)
+  --version <ver>       Package version label (default: 1.0.0)
   --dir-only            Stop after assembling and validating AppDir
   --bundle-libs         Bundle non-glibc/C++ shared library dependencies into AppDir/usr/lib
                         (GPL-2.0-only source-distribution obligations apply)

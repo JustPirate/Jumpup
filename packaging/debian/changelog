@@ -1,3 +1,10 @@
+jumpup (1.0.0-1) unstable; urgency=medium
+
+  * JumpUp v1.0.0 Linux x86_64 General Availability release.
+  * Bump base version to 1.0.0 across binaries and packaging manifests.
+
+ -- vijaygovindBiju <vijaygovindbiju@gmail.com>  Sat, 26 Dec 2026 00:00:00 +0000
+
 jumpup (0.1.0-1) unstable; urgency=medium
 
   * Initial Linux release packaging (v0.1.0).

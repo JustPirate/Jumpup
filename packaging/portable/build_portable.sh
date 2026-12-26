@@ -7,7 +7,7 @@ DEFAULT_SOURCE_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
 SOURCE_DIR="$DEFAULT_SOURCE_DIR"
 BUILD_DIR=""
 OUT_DIR=""
-VERSION="0.1.0"
+VERSION="1.0.0"
 SKIP_BUILD=0
 
 print_usage() {
@@ -20,7 +20,7 @@ Options:
   --source-dir <dir>   Path to JumpUp source repository (default: repo root)
   --build-dir <dir>    CMake build directory (default: <source-dir>/build-portable)
   --out-dir <dir>      Output directory for .tar.xz (default: <source-dir>/dist)
-  --version <ver>      Archive version label (default: 0.1.0)
+  --version <ver>      Archive version label (default: 1.0.0)
   --skip-build         Skip CMake configure/build and install from existing --build-dir
   -h, --help           Show this help message and exit
 EOF
