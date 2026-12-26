@@ -27,7 +27,7 @@ JumpUp is a dedicated BitTorrent client engineered for Arch Linux to maximize ag
 9. Prevent unintended traffic leaks (data, DNS, DHT, trackers) through disabled, metered, or unapproved interfaces.
 10. Display real, kernel-measured per-interface and aggregate statistics.
 
-> **Engineering Principle:** Aggregate throughput depends on swarm peer count, peer upload capacity, ISP routing, NAT/CGNAT, and link stability. JumpUp never promises that combined throughput equals the arithmetic sum of advertised ISP speeds; all performance claims must be empirically verified per [REAL_WORLD_TEST_PLAN.md](file:///media/pirate/Shared/currently%20working/jumpup/docs/REAL_WORLD_TEST_PLAN.md).
+> **Engineering Principle:** Aggregate throughput depends on swarm peer count, peer upload capacity, ISP routing, NAT/CGNAT, and link stability. JumpUp never promises that combined throughput equals the arithmetic sum of advertised ISP speeds; all performance claims must be empirically verified per [REAL_WORLD_TEST_PLAN.md](REAL_WORLD_TEST_PLAN.md).
 
 ---
 
@@ -263,7 +263,7 @@ JumpUp will expose a lightweight local Web Dashboard (and optional TUI) with rea
 - **Phase 2: Discovery, Health Monitor & Bandwidth Engine** — Implement `net_discover` (`rtnetlink`), `health_mon` (bound RTT/loss probes), and `bw_meter` (`/sys/class/net` counters).
 - **Phase 3: Dynamic Peer Scheduler, Failover & UI** — Implement `peer_sched`, `recovery_mgr`, and the Web/TUI dashboard.
 - **Phase 4: Optional MPTCP VPS Module** — Implement `mptcp_mod` (`IPPROTO_MPTCP` + optional VPS tunnel integration) for single-seeder/CGNAT edge cases.
-- **Phase 5: Real-World Benchmarking & Hardening** — Execute all 10 experiments in [REAL_WORLD_TEST_PLAN.md](file:///media/pirate/Shared/currently%20working/jumpup/docs/REAL_WORLD_TEST_PLAN.md) on physical hardware.
+- **Phase 5: Real-World Benchmarking & Hardening** — Execute all 10 experiments in [REAL_WORLD_TEST_PLAN.md](REAL_WORLD_TEST_PLAN.md) on physical hardware.
 
 ---
 

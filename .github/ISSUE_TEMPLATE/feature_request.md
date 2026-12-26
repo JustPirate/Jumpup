@@ -24,4 +24,4 @@ Describe any alternative solutions or features you've considered.
 
 - Does this affect a specific module? (`net_discover`, `route`, `steer`, etc.)
 - Does this require kernel features or new dependencies?
-- Is there an architecture impact? (Refer to [MULTI_WAN_BITTORRENT_SPEC.md](docs/MULTI_WAN_BITTORRENT_SPEC.md))
+- Is there an architecture impact? (Refer to [MULTI_WAN_BITTORRENT_SPEC.md](https://github.com/JustPirate/Jumpup/blob/main/docs/MULTI_WAN_BITTORRENT_SPEC.md))

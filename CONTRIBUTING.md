@@ -116,7 +116,7 @@ Use the [Feature Request](https://github.com/JustPirate/Jumpup/issues/new?templa
 
 ## ❓ Questions
 
-Open a [Discussion](https://github.com/JustPirate/Jumpup/discussions) for general questions about usage, architecture, or development.
+Open an [Issue](https://github.com/JustPirate/Jumpup/issues) for general questions about usage, architecture, or development.
 
 ## 📄 License
 

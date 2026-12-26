@@ -4,7 +4,7 @@
 **Target OS:** Arch Linux  
 **Date:** 2026-11-28  
 
-> **Testing Integrity Rule (from [RULES.md](file:///media/pirate/Shared/currently%20working/jumpup/RULES.md)):**  
+> **Testing Integrity Rule (from [RULES.md](../RULES.md)):**  
 > Do not use mock networking services, fake torrent peers, fabricated throughput figures, or speed-test results as proof of functionality. If physical hardware or connections needed for a test are unavailable, mark that experiment **`NOT TESTED`**.
 
 ---

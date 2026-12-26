@@ -16,7 +16,7 @@ web
 JumpUp is a Multi-WAN BitTorrent client that distributes outgoing peer connections across multiple physical and virtual network interfaces simultaneously from a single `libtorrent::session`, maximizing aggregate download throughput and failover resilience without requiring a VPN, tunnel, or VPS.
 
 The project spans two web surfaces:
-1. **Public Project & Download Website (`website/`):** Explains how JumpUp works, documents `v1.0.0` Linux `x86_64` General Availability (GA) readiness alongside the currently published `v0.1.0` GitHub Release downloads and client-side `SHA256SUMS` verification (retained until `v1.0.0` CI artifacts are published), and presents recorded verification evidence honestly.
+1. **Public Project & Download Website (`https://justpirate.github.io/Jumpup/` / `website/`):** Explains how JumpUp works, publishes the live `v1.0.0` Linux `x86_64` General Availability (GA) release (`https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0`) alongside experimental Beta / Preview Windows and macOS downloads and client-side `SHA256SUMS` verification, and presents recorded verification evidence honestly.
 2. **Embedded Local Web Dashboard (`src/ui/`):** Localhost SPA (`http://jumpup.localhost:8080` / `127.0.0.1:8080`) served by the unprivileged `jumpup` daemon over HTTP/REST and RFC 6455 WebSocket for controlling torrents, per-WAN interfaces, metered caps, and optional MPTCP settings.
 
 ## Positioning
@@ -28,7 +28,7 @@ Unlike standard BitTorrent clients (which bind to a single default route or cycl
 
 ## Operating Context
 
-- **Primary OS & Packaging (`v1.0.0` GA):** Linux `x86_64` (Arch Linux primary target; `jumpup-launch` opens the local Web UI in app-window mode). Currently published GitHub Release binaries (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`, and `.tar.xz`) remain on `v0.1.0` until `v1.0.0` CI artifacts are built and published.
+- **Primary OS & Packaging (`v1.0.0` GA):** Linux `x86_64` (Arch Linux primary target; `jumpup-launch` opens the local Web UI in app-window mode). Published `v1.0.0` GitHub Release packages (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`, and `.tar.xz`), source archive (`Jumpup-1.0.0-source.tar.gz`), and `SHA256SUMS` are live at `https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0`.
 - **Experimental Platform Builds (`v1.0.0` Beta / Preview):** Windows (`AMD64` `.exe`/`.zip` using Winsock2 `IP_UNICAST_IF` and WFP) and macOS (`arm64` `.dmg`/`.tar.gz` using `IP_BOUND_IF` and `pfctl`) remain designated **Beta / Preview** (`NOT TESTED` on native hardware; unsigned / ad-hoc signed).
 - **AppImage & Portable Constraint:** User-space FUSE mounts (`/tmp/.mount_JumpUp*`) cannot grant `CAP_NET_ADMIN` or `pkexec` access; users run `install-helper.sh` once or start `jumpup-nethelper --socket` manually to avoid exit code `77` (`EX_NOPERM`).
 - **Governance & Truthfulness Rules:** Every feature, benchmark, and platform claim across both web surfaces is bound by `RULES.md` and `docs/TEST_RESULTS.md`.
@@ -56,7 +56,7 @@ Unlike standard BitTorrent clients (which bind to a single default route or cycl
   - CTest unit suites (`11/11` suites including `12/12` `jumpup_nethelper_tests` on kernel `7.3.9-arch1-1`), `4/4` isolated `netns` scripts, `tests/e2e/` (`164/164`), `tests/e2e_full/` (`198/198`), headless Brave SPA/WebSocket checks (`console_errors: 0`, `page_errors: 0`), `tests/website/verify_website.mjs`, live `NetworkManager+systemd-networkd` coexistence (`ju-sd0`), and real-world `E1` / `E1b` / `E3` (`debian-13.8.0-amd64-netinst.iso`).
 - **Unverified Hardware & Cross-OS Runs (`NOT TESTED`):**
   - Formal official-ISO runs for `E2`, `E4` (beyond `2026-12-26` live 3-WAN consumer observation), `E5+E6`, `Metered`, `E7`, `E9`, dedicated `wwan0` cellular modem hardware, remote MPTCP VPS (`E8`), `>= 4h` `E10` soak, standalone `systemd-networkd`, `mptcpd`, and live Windows/macOS execution remain **`NOT TESTED`** until freshly measured per `RULES.md`.
-- **Published Release Manifest:** `v0.1.0` on `https://github.com/JustPirate/Jumpup/releases` with 9 verified `SHA256SUMS` digests remains the currently published release manifest until `v1.0.0` CI artifacts are built and published (zero fabricated `v1.0.0` hashes).
+- **Published Release Manifest:** `v1.0.0` is published as `Latest` at `https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0` (with 9 verified binary package digests plus `Jumpup-1.0.0-source.tar.gz`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` recorded in `v1.0.0/SHA256SUMS`), alongside the prior `v0.1.0` release.
 - **Absences (Never Fabricate):** Do not invent throughput numbers, `E2`/`E4`/`E8` results, `>= 4h` `E10` soak results, native Windows/macOS test passes, or user testimonials.
 
 ## Product Principles

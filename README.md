@@ -19,7 +19,7 @@
 
 ---
 
-**[Screenshots](#-screenshots)** · **[Architecture](#-architecture)** · **[Quick Start](#-quick-start)** · **[Packages & Releases](#-packages--releases)** · **[Features](#-features)** · **[Documentation](#-documentation)** · **[Contributing](#-contributing)**
+**[Website](https://justpirate.github.io/Jumpup/)** · **[Screenshots](#-screenshots)** · **[Architecture](#-architecture)** · **[Quick Start](#-quick-start)** · **[Packages & Releases](#-packages--releases)** · **[Features](#-features)** · **[Documentation](#-documentation)** · **[Contributing](#-contributing)**
 
 </div>
 
@@ -85,7 +85,7 @@ JumpUp binds each BitTorrent peer connection to a different network interface us
 <td width="70%" align="center">
   <img src="website/assets/media/jumpup-tour-poster.png" alt="JumpUp Guided Product Tour preview poster" width="100%" />
   <br />
-  <sub><b>Guided Product Tour</b> · Interactive video &amp; storyboard on the <a href="website/index.html">project website</a></sub>
+  <sub><b>Guided Product Tour</b> · Interactive video &amp; storyboard on the <a href="https://justpirate.github.io/Jumpup/">project website</a></sub>
 </td>
 </tr>
 </table>

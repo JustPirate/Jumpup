@@ -4,7 +4,8 @@
 
 | Version | Supported          |
 |:--------|:-------------------|
-| 0.1.x   | ✅ Current development |
+| 1.0.x   | ✅ Current GA release (Linux `x86_64`; Windows/macOS Beta `NOT TESTED` live) |
+| 0.1.x   | ⚠️ Prior release (upgrade to `1.0.x`) |
 
 ## Reporting a Vulnerability
 

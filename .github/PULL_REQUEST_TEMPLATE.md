@@ -28,7 +28,7 @@ Describe how you tested the changes:
 - [ ] Builds with Clang without warnings
 - [ ] New tests added for new functionality
 - [ ] Integration / E2E tests pass (if applicable)
-- [ ] No fabricated test outputs (per [RULES.md](RULES.md))
+- [ ] No fabricated test outputs (per [RULES.md](https://github.com/JustPirate/Jumpup/blob/main/RULES.md))
 
 ## Checklist
 

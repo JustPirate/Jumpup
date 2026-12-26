@@ -4,7 +4,7 @@
 **Date Accessed / Compiled:** 2026-11-28  
 **Purpose:** Document verified protocol specifications, Linux kernel multi-WAN mechanisms, `libtorrent` capabilities and limitations, and published real-world network performance studies prior to implementation.
 
-> **Research Integrity Notice:** All published measurements cited in this document are attributed to their original sources. No synthetic or local benchmark results are included here; JumpUp's own empirical measurements will be recorded separately during execution of [REAL_WORLD_TEST_PLAN.md](file:///media/pirate/Shared/currently%20working/jumpup/docs/REAL_WORLD_TEST_PLAN.md).
+> **Research Integrity Notice:** All published measurements cited in this document are attributed to their original sources. No synthetic or local benchmark results are included here; JumpUp's own empirical measurements will be recorded separately during execution of [REAL_WORLD_TEST_PLAN.md](REAL_WORLD_TEST_PLAN.md).
 
 ---
 
