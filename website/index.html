@@ -1,0 +1,1347 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JumpUp — Multi-WAN BitTorrent Client for Linux</title>
+  <meta name="description" content="JumpUp distributes outgoing BitTorrent peer connections across Ethernet, Wi-Fi, USB tethering, and 4G/5G inside one Linux engine using SO_MARK policy routing and nftables anti-leak protection — with no VPS required." />
+  <link rel="icon" type="image/svg+xml" href="./assets/jumpup-mark.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+
+  <!-- Floating Pill Navigation -->
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand-lockup" href="#hero">
+        <img class="brand-icon" src="./assets/jumpup-mark.svg" alt="JumpUp twin-chevron emblem" width="24" height="24" />
+        <span>JumpUp</span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="#story">Story</a>
+        <a class="nav-link" href="#how-it-works">Routing</a>
+        <a class="nav-link" href="#capabilities">Engine</a>
+        <a class="nav-link" href="#architecture">Security</a>
+        <a class="nav-link" href="#verification">Evidence</a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <span id="theme-label">Light</span>
+        </button>
+
+        <a class="nav-cta" href="#download">Download</a>
+
+        <button type="button" class="icon-btn mobile-menu-toggle" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Toggle navigation menu">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav-drawer" id="mobile-nav-drawer" hidden>
+      <nav class="mobile-nav-links" aria-label="Mobile navigation">
+        <a class="nav-link" href="#story">Story</a>
+        <a class="nav-link" href="#how-it-works">Routing</a>
+        <a class="nav-link" href="#capabilities">Engine</a>
+        <a class="nav-link" href="#architecture">Security</a>
+        <a class="nav-link" href="#verification">Evidence</a>
+        <a class="nav-link" href="#docs">Docs</a>
+      </nav>
+      <div class="mobile-nav-cta">
+        <a class="btn btn-primary btn-sm" href="#download">Download v0.1.0</a>
+        <a class="btn btn-sm" href="https://github.com/JustPirate/Jumpup" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- CHAPTER 1: Full-Bleed Centered Hero with Kinetic Multi-WAN Canvas -->
+    <section class="chapter theme-void hero-chapter" id="hero">
+      <canvas class="hero-canvas" id="hero-flow-canvas" aria-hidden="true"></canvas>
+      <div class="hero-scrim" aria-hidden="true"></div>
+
+      <div class="container">
+        <div class="hero-inner">
+          <h1 class="hero-title hero-stagger">Every connection. One engine.</h1>
+          <p class="hero-sub hero-stagger hero-stagger-2">
+            An open-source multi-WAN BitTorrent client for Linux that spreads outgoing peer connections across <strong>Ethernet, Wi-Fi, USB tethering, and 4G/5G</strong> at the kernel level — with no VPN, no VPS, and no tunnel overhead.
+          </p>
+
+          <div class="hero-actions hero-stagger hero-stagger-3">
+            <a class="btn btn-primary btn-lg" id="hero-download-btn" href="#download">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="hero-download-label">Download v0.1.0 for Linux</span>
+            </a>
+            <a class="btn btn-lg" href="#story">How JumpUp works</a>
+          </div>
+
+          <div class="hero-meta-line hero-stagger hero-stagger-4">
+            <span class="badge badge-healthy" id="hero-platform-badge">Linux x86_64 · GA Release</span>
+            <span id="hero-platform-hint">C++20 · libtorrent 2.x · GPL-2.0-only with OpenSSL Exception</span>
+          </div>
+
+          <a class="hero-scroll-cue hero-stagger hero-stagger-4" href="#story">
+            <span>Read the project story</span>
+            <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <polyline points="19 12 12 19 5 12"></polyline>
+            </svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 2: The JumpUp Project Story (Warm Ivory) -->
+    <section class="chapter theme-ivory" id="story">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Your computer already has multiple lanes to the internet.</h2>
+          <p class="section-lead">
+            Most people have more than one way online — wired Ethernet on the desk, Wi-Fi nearby, a smartphone plugged in over USB, or a cellular modem. Standard BitTorrent clients ignore all of them except one.
+          </p>
+        </div>
+
+        <div class="story-split reveal">
+          <div class="story-col">
+            <h3>The problem with single-route clients</h3>
+            <p>
+              Traditional BitTorrent clients open every outgoing peer connection over whatever default gateway your operating system ranks first. Secondary links sit idle, even when you are downloading a large Linux ISO from dozens of independent seeders.
+            </p>
+            <p>
+              Bonding tools that solve this by tunneling everything through a remote server introduce VPS rental costs, encryption overhead, extra round-trip latency, and poor UDP/uTP behavior.
+            </p>
+          </div>
+          <div class="story-col">
+            <h3>Why JumpUp takes a direct path</h3>
+            <p>
+              BitTorrent already breaks a download into hundreds of independent peer connections requesting separate pieces. JumpUp turns that protocol trait into an advantage: a single <code>libtorrent::session</code> keeps piece picking unified while <strong>Linux Policy-Based Routing</strong> assigns each outgoing socket to a specific interface.
+            </p>
+            <p>
+              The result is native ISP latency, full TCP and uTP support, zero VPS dependency by default, and strict <code>nftables</code> anti-leak rules that prevent traffic from crossing disabled or metered links.
+            </p>
+          </div>
+        </div>
+
+        <div class="lane-strip reveal" aria-label="Peer-to-interface distribution flow">
+          <div class="lane-row">
+            <span class="lane-peer">Peer A</span>
+            <span class="lane-iface"><code>enp3s0</code> · Ethernet</span>
+            <span class="lane-wire" style="--lane-color: #0052ff; --wire-delay: 0s;" aria-hidden="true"></span>
+            <span class="lane-dest">Unified piece picker</span>
+          </div>
+          <div class="lane-row">
+            <span class="lane-peer">Peer B</span>
+            <span class="lane-iface"><code>wlan0</code> · Wi-Fi</span>
+            <span class="lane-wire" style="--lane-color: #ff6b4a; --wire-delay: 0.7s;" aria-hidden="true"></span>
+            <span class="lane-dest">Direct ISP path</span>
+          </div>
+          <div class="lane-row">
+            <span class="lane-peer">Peer C</span>
+            <span class="lane-iface"><code>usb0</code> · USB Tether</span>
+            <span class="lane-wire" style="--lane-color: #0b8a58; --wire-delay: 1.4s;" aria-hidden="true"></span>
+            <span class="lane-dest">Per-socket fwmark</span>
+          </div>
+          <div class="lane-row">
+            <span class="lane-peer">Peer D</span>
+            <span class="lane-iface"><code>wwan0</code> · 4G / 5G</span>
+            <span class="lane-wire" style="--lane-color: #7c3aed; --wire-delay: 2.1s;" aria-hidden="true"></span>
+            <span class="lane-dest">Meter-aware cap</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 3: Electric Cobalt Interactive Routing Lab -->
+    <section class="chapter theme-cobalt" id="how-it-works">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Steer every peer at kernel speed.</h2>
+          <p class="section-lead">
+            Toggle routing modes or click any network interface below to inspect how JumpUp marks sockets, switches Linux policy tables, drains disconnected links, and isolates optional MPTCP subflows.
+          </p>
+        </div>
+
+        <div class="lab-toolbar reveal">
+          <div class="mode-switch" role="group" aria-label="Schematic routing mode">
+            <button type="button" class="mode-btn" data-schematic-mode="direct" aria-pressed="true">Direct Multi-WAN</button>
+            <button type="button" class="mode-btn" data-schematic-mode="failover" aria-pressed="false">Link Failover</button>
+            <button type="button" class="mode-btn" data-schematic-mode="mptcp" aria-pressed="false">Optional MPTCP + VPS</button>
+          </div>
+          <button type="button" class="btn btn-sm" id="schematic-play-btn" aria-pressed="false">Play Failover</button>
+        </div>
+
+        <div class="lab-stage reveal">
+          <svg class="topology-svg" viewBox="0 0 640 296" role="img" aria-labelledby="schematic-svg-title schematic-svg-desc">
+            <title id="schematic-svg-title">JumpUp Multi-WAN Socket Steering and Policy Routing Schematic</title>
+            <desc id="schematic-svg-desc">Protocol routing diagram showing BitTorrent peers routed through libtorrent, libjumpup_steer.so SO_MARK socket marks, Linux kernel PBR routing tables 200+, and physical interfaces enp3s0, wlan0, usb0, and wwan0.</desc>
+
+            <text x="16" y="20" fill="rgba(255,255,255,0.72)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">SWARM PEERS</text>
+            <text x="150" y="20" fill="rgba(255,255,255,0.72)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">ENGINE + STEER</text>
+            <text x="312" y="20" fill="rgba(255,255,255,0.72)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">KERNEL PBR + NFT</text>
+            <text x="488" y="20" fill="rgba(255,255,255,0.72)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">INTERFACES</text>
+
+            <g font-family="JetBrains Mono, monospace" font-size="11">
+              <rect x="14" y="38" width="96" height="36" rx="8" fill="rgba(4,24,78,0.45)" stroke="rgba(255,255,255,0.4)" />
+              <text x="62" y="60" text-anchor="middle" fill="#ffffff">Peer A</text>
+
+              <rect x="14" y="92" width="96" height="36" rx="8" fill="rgba(4,24,78,0.45)" stroke="rgba(255,255,255,0.4)" />
+              <text x="62" y="114" text-anchor="middle" fill="#ffffff">Peer B</text>
+
+              <rect x="14" y="146" width="96" height="36" rx="8" fill="rgba(4,24,78,0.45)" stroke="rgba(255,255,255,0.4)" />
+              <text x="62" y="168" text-anchor="middle" fill="#ffffff">Peer C</text>
+
+              <rect x="14" y="200" width="96" height="36" rx="8" fill="rgba(4,24,78,0.45)" stroke="rgba(255,255,255,0.4)" />
+              <text x="62" y="222" text-anchor="middle" fill="#ffffff">Peer D</text>
+
+              <rect x="14" y="254" width="96" height="36" rx="8" fill="rgba(4,24,78,0.45)" stroke="rgba(255,255,255,0.4)" />
+              <text x="62" y="276" text-anchor="middle" fill="#ffffff">Peer E</text>
+            </g>
+
+            <g fill="none" stroke-width="2.2">
+              <path id="path-peer-a" class="flow-path-active" d="M 110 56 C 130 56, 132 108, 150 108" stroke="#ffffff" />
+              <path id="path-peer-b" class="flow-path-active" d="M 110 110 L 150 128" stroke="#ffd2a6" />
+              <path id="path-peer-c" class="flow-path-active" d="M 110 164 L 150 164" stroke="#7df2be" />
+              <path id="path-peer-d" class="flow-path-active" d="M 110 218 L 150 198" stroke="#d8c4ff" />
+              <path id="path-peer-e" class="flow-path-active" d="M 110 272 C 130 272, 132 220, 150 220" stroke="#ffffff" />
+            </g>
+
+            <rect x="150" y="66" width="128" height="196" rx="12" fill="rgba(4,24,78,0.68)" stroke="#ffffff" stroke-width="1.5" />
+            <text x="214" y="92" text-anchor="middle" fill="#ffffff" font-family="Bricolage Grotesque, sans-serif" font-size="13.5" font-weight="700">JumpUp Engine</text>
+            <text x="214" y="110" text-anchor="middle" fill="rgba(255,255,255,0.78)" font-family="JetBrains Mono, monospace" font-size="10">libtorrent 2.x</text>
+            <line x1="164" y1="124" x2="264" y2="124" stroke="rgba(255,255,255,0.24)" />
+            <text x="214" y="144" text-anchor="middle" fill="#7df2be" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600">libjumpup_steer.so</text>
+            <text id="schematic-engine-sub" x="214" y="162" text-anchor="middle" fill="#dce8ff" font-family="JetBrains Mono, monospace" font-size="10">SO_MARK + bind()</text>
+            <rect x="164" y="180" width="100" height="66" rx="8" fill="rgba(0,0,0,0.26)" stroke="rgba(255,255,255,0.24)" />
+            <text x="214" y="200" text-anchor="middle" fill="#ffffff" font-family="JetBrains Mono, monospace" font-size="10">peer_sched</text>
+            <text id="schematic-engine-mode-tag" x="214" y="218" text-anchor="middle" fill="#7df2be" font-family="JetBrains Mono, monospace" font-size="10">ARCH A: DIRECT</text>
+            <text id="schematic-engine-extra" x="214" y="235" text-anchor="middle" fill="rgba(255,255,255,0.72)" font-family="JetBrains Mono, monospace" font-size="9.5">No VPS / Tunnel</text>
+
+            <g fill="none" stroke-width="2.2">
+              <path id="path-eng-1" class="flow-path-active" d="M 278 96 L 312 68" stroke="#ffffff" />
+              <path id="path-eng-2" class="flow-path-active" d="M 278 138 L 312 132" stroke="#ffd2a6" />
+              <path id="path-eng-3" class="flow-path-active" d="M 278 188 L 312 196" stroke="#7df2be" />
+              <path id="path-eng-4" class="flow-path-active" d="M 278 232 L 312 260" stroke="#d8c4ff" />
+            </g>
+
+            <g font-family="JetBrains Mono, monospace" font-size="10">
+              <rect x="312" y="42" width="136" height="50" rx="8" fill="rgba(4,24,78,0.52)" stroke="rgba(255,255,255,0.36)" />
+              <text id="pbr-mark-1" x="380" y="62" text-anchor="middle" fill="#ffffff" font-weight="600">SO_MARK 0x1001</text>
+              <text id="pbr-sub-1" x="380" y="79" text-anchor="middle" fill="#dce8ff">ip rule -> table 200</text>
+
+              <rect x="312" y="106" width="136" height="50" rx="8" fill="rgba(4,24,78,0.52)" stroke="rgba(255,255,255,0.36)" />
+              <text id="pbr-mark-2" x="380" y="126" text-anchor="middle" fill="#ffd2a6" font-weight="600">SO_MARK 0x1002</text>
+              <text id="pbr-sub-2" x="380" y="143" text-anchor="middle" fill="#dce8ff">ip rule -> table 201</text>
+
+              <rect x="312" y="170" width="136" height="50" rx="8" fill="rgba(4,24,78,0.52)" stroke="rgba(255,255,255,0.36)" />
+              <text id="pbr-mark-3" x="380" y="190" text-anchor="middle" fill="#7df2be" font-weight="600">SO_MARK 0x1003</text>
+              <text id="pbr-sub-3" x="380" y="207" text-anchor="middle" fill="#dce8ff">ip rule -> table 202</text>
+
+              <rect x="312" y="234" width="136" height="50" rx="8" fill="rgba(4,24,78,0.52)" stroke="rgba(255,255,255,0.36)" />
+              <text id="pbr-mark-4" x="380" y="254" text-anchor="middle" fill="#d8c4ff" font-weight="600">SO_MARK 0x1004</text>
+              <text id="pbr-sub-4" x="380" y="271" text-anchor="middle" fill="#dce8ff">ip rule -> table 203</text>
+            </g>
+
+            <g fill="none" stroke-width="2.2">
+              <path id="path-wan-1" class="flow-path-active" d="M 448 67 L 486 67" stroke="#ffffff" />
+              <path id="path-wan-2" class="flow-path-active" d="M 448 131 L 486 131" stroke="#ffd2a6" />
+              <path id="path-wan-3" class="flow-path-active" d="M 448 195 L 486 195" stroke="#7df2be" />
+              <path id="path-wan-4" class="flow-path-active" d="M 448 259 L 486 259" stroke="#d8c4ff" />
+            </g>
+
+            <g font-family="JetBrains Mono, monospace">
+              <g class="svg-wan-node" data-wan-toggle="0" role="button" tabindex="0" aria-label="Toggle enp3s0 interface health state">
+                <rect id="wan-card-1" x="486" y="42" width="140" height="50" rx="8" fill="rgba(4,24,78,0.68)" stroke="#ffffff" stroke-width="1.3" />
+                <text x="498" y="62" fill="#ffffff" font-size="11.5" font-weight="600">enp3s0</text>
+                <text x="498" y="79" fill="#dce8ff" font-size="10">Ethernet</text>
+                <text id="wan-state-1" x="616" y="62" text-anchor="end" fill="#7df2be" font-size="9.5" font-weight="600">t200 · ON</text>
+              </g>
+
+              <g class="svg-wan-node" data-wan-toggle="1" role="button" tabindex="0" aria-label="Toggle wlan0 interface health state">
+                <rect id="wan-card-2" x="486" y="106" width="140" height="50" rx="8" fill="rgba(4,24,78,0.68)" stroke="#ffd2a6" stroke-width="1.3" />
+                <text x="498" y="126" fill="#ffffff" font-size="11.5" font-weight="600">wlan0</text>
+                <text x="498" y="143" fill="#dce8ff" font-size="10">Wi-Fi</text>
+                <text id="wan-state-2" x="616" y="126" text-anchor="end" fill="#7df2be" font-size="9.5" font-weight="600">t201 · ON</text>
+              </g>
+
+              <g class="svg-wan-node" data-wan-toggle="2" role="button" tabindex="0" aria-label="Toggle usb0 interface health state">
+                <rect id="wan-card-3" x="486" y="170" width="140" height="50" rx="8" fill="rgba(4,24,78,0.68)" stroke="#7df2be" stroke-width="1.3" />
+                <text x="498" y="190" fill="#ffffff" font-size="11.5" font-weight="600">usb0</text>
+                <text x="498" y="207" fill="#dce8ff" font-size="10">USB Tether</text>
+                <text id="wan-state-3" x="616" y="190" text-anchor="end" fill="#7df2be" font-size="9.5" font-weight="600">t202 · ON</text>
+              </g>
+
+              <g class="svg-wan-node" data-wan-toggle="3" role="button" tabindex="0" aria-label="Toggle wwan0 interface health state">
+                <rect id="wan-card-4" x="486" y="234" width="140" height="50" rx="8" fill="rgba(4,24,78,0.68)" stroke="#d8c4ff" stroke-width="1.3" />
+                <text x="498" y="254" fill="#ffffff" font-size="11.5" font-weight="600">wwan0</text>
+                <text x="498" y="271" fill="#dce8ff" font-size="10">4G / 5G</text>
+                <text id="wan-state-4" x="616" y="254" text-anchor="end" fill="#7df2be" font-size="9.5" font-weight="600">t203 · ON</text>
+              </g>
+            </g>
+          </svg>
+        </div>
+
+        <div class="wan-controls-bar reveal" id="wan-controls-bar" role="group" aria-label="Toggle individual WAN interface states">
+          <span class="wan-controls-label">Cycle WAN:</span>
+          <button type="button" class="wan-pill" data-wan-toggle="0" data-wan-state="UP_HEALTHY"><code>enp3s0</code> <span class="wan-pill-state">UP</span></button>
+          <button type="button" class="wan-pill" data-wan-toggle="1" data-wan-state="UP_HEALTHY"><code>wlan0</code> <span class="wan-pill-state">UP</span></button>
+          <button type="button" class="wan-pill" data-wan-toggle="2" data-wan-state="UP_HEALTHY"><code>usb0</code> <span class="wan-pill-state">UP</span></button>
+          <button type="button" class="wan-pill" data-wan-toggle="3" data-wan-state="UP_HEALTHY"><code>wwan0</code> <span class="wan-pill-state">UP</span></button>
+          <button type="button" class="btn btn-sm" id="wan-reset-btn">Reset All</button>
+        </div>
+
+        <div class="lab-rule-banner" id="antileak-bar">
+          <code id="antileak-bar-text">nftables table inet jumpup_antileak: drops unmarked or disabled-WAN egress</code>
+        </div>
+        <div class="lab-rule-banner" id="mptcp-vps-overlay" hidden>
+          <code>IPPROTO_MPTCP (fwmark 0x2000) -&gt; tun-mptcp -&gt; User VPS Relay (E8 NOT TESTED)</code>
+        </div>
+
+        <div class="lab-readout reveal">
+          <p class="lab-summary" id="schematic-summary" aria-live="polite">
+            <strong>Direct Multi-WAN (Default):</strong> Each outgoing peer socket receives an interface-specific <code>SO_MARK</code> (<code>0x1001</code>–<code>0x1004</code>) and routes through Linux PBR tables <code>200+</code> across all healthy WANs. No VPS or encapsulation required.
+          </p>
+          <div class="lab-live-meta" id="schematic-live-state" aria-live="polite">
+            <span>Active WANs: <strong>4/4</strong></span>
+            <span>Active PBR Tables: <code>200, 201, 202, 203</code></span>
+            <span>Peer Spread: <code>enp3s0 · wlan0 · usb0 · wwan0</code></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 4: Scheduling Philosophy & Core Subsystems (Carbon) -->
+    <section class="chapter theme-carbon" id="capabilities">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Smart scheduling. Zero fake benchmarks.</h2>
+          <p class="section-lead">
+            Instead of synthetic sliders or inflated speed claims, here is exactly how <code>peer_sched</code> evaluates real kernel signals — and the six C++20 subsystems that cooperate inside JumpUp.
+          </p>
+        </div>
+
+        <div class="compare-editorial reveal">
+          <div class="compare-col">
+            <h3>Why round-robin stalls</h3>
+            <p>
+              <code>libtorrent</code>'s built-in <code>outgoing_interfaces</code> cycles names blindly when sockets are created. It ignores packet loss, RTT latency, upload ACK saturation, stability flaps, and metered caps — sending the same stream of peer attempts to a congested link as to a clean wired link.
+            </p>
+          </div>
+          <div class="compare-col">
+            <h3>Score-weighted selection with hysteresis</h3>
+            <p>
+              JumpUp evaluates every healthy interface using live kernel measurements, applies a <code>WARMUP</code> ramp factor when a link recovers, and never switches an active TCP socket mid-connection.
+            </p>
+            <div class="formula-line">score = (ewma_dl_capacity * loss_factor * latency_factor * stability * ul_headroom * concurrency_penalty) / cost_weight</div>
+            <ul class="signal-list" aria-label="Scheduler inputs">
+              <li>EWMA download capacity</li>
+              <li>Packet loss</li>
+              <li>RTT latency</li>
+              <li>Stability score</li>
+              <li>Upload headroom</li>
+              <li>Active peer count</li>
+              <li>Metered cost weight</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="modules-block reveal">
+          <div class="section-head section-head-split">
+            <div>
+              <h2>Six subsystems behind one session.</h2>
+              <p class="section-lead">
+                Every responsibility is isolated into a small C++20 module so piece selection stays unified while network policy remains strict.
+              </p>
+            </div>
+            <button type="button" class="btn btn-sm" id="modules-expand-all" aria-pressed="false">Expand all modules</button>
+          </div>
+
+          <div class="module-ledger">
+            <div class="module-row">
+              <div>
+                <div class="module-title">Auto Interface Discovery</div>
+                <span class="module-symbol">net_discover</span>
+              </div>
+              <div class="module-desc-col">
+                <p>Subscribes to Linux <code>rtnetlink</code> (<code>NETLINK_ROUTE</code>) and NetworkManager D-Bus hotplug events to detect Ethernet, Wi-Fi, USB tether, and WWAN changes as they happen.</p>
+                <p>Filters non-routable and link-local-only interfaces (Docker bridges or unconfigured <code>fe80::</code> links) via <code>is_usable_wan_ipv4</code> and <code>is_usable_wan_ipv6</code>.</p>
+                <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-discover">Inspect internals</button>
+                <div class="inline-drawer" id="mod-spec-discover" hidden>
+                  <code>src/net_discover/</code> · Reads <code>RTM_NEWLINK</code>, <code>RTM_DELLINK</code>, <code>RTM_NEWADDR</code>, and queries NetworkManager D-Bus device types to classify interfaces without polling.
+                </div>
+              </div>
+            </div>
+
+            <div class="module-row">
+              <div>
+                <div class="module-title">Active Health State Machine</div>
+                <span class="module-symbol">health_mon</span>
+              </div>
+              <div class="module-desc-col">
+                <p>Runs interface-bound reachability probes to <code>1.1.1.1:443</code>, <code>8.8.8.8:443</code>, and <code>9.9.9.9:443</code> measuring RTT, jitter, and packet loss per NIC.</p>
+                <p>Drives deterministic transitions across <code>UP_HEALTHY</code>, <code>WARMUP</code>, <code>DEGRADED</code>, <code>DOWN</code>, and <code>DISABLED_BY_USER</code>.</p>
+                <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-health">Inspect internals</button>
+                <div class="inline-drawer" id="mod-spec-health" hidden>
+                  <code>src/health_mon/</code> · Defaults to port <code>443</code> endpoints to avoid cellular/captive port-80 interference while tracking link RTT and loss thresholds.
+                </div>
+              </div>
+            </div>
+
+            <div class="module-row">
+              <div>
+                <div class="module-title">Passive Kernel Bandwidth Metering</div>
+                <span class="module-symbol">bw_meter</span>
+              </div>
+              <div class="module-desc-col">
+                <p>Reads kernel byte counters from <code>/sys/class/net/&lt;iface&gt;/statistics/</code> and reconciles per-connection <code>libtorrent</code> goodput against background OS traffic.</p>
+                <p>Enforces metered data caps and feeds live capacity estimates to <code>peer_sched</code> without injecting synthetic speed tests.</p>
+                <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-bw">Inspect internals</button>
+                <div class="inline-drawer" id="mod-spec-bw" hidden>
+                  <code>src/bw_meter/</code> · Handles interface hot-removal counter resets cleanly and tracks rolling EWMA rates plus metered byte totals.
+                </div>
+              </div>
+            </div>
+
+            <div class="module-row">
+              <div>
+                <div class="module-title">Anti-Leak Firewall &amp; Socket Steering</div>
+                <span class="module-symbol">route · nethelper · steer</span>
+              </div>
+              <div class="module-desc-col">
+                <p>Programs per-WAN <code>ip rule</code> tables (<code>200+</code>) and <code>nftables</code> <code>table inet jumpup_antileak</code> egress drops, paired with in-process <code>libjumpup_steer.so</code> linked via <code>INSTALL_RPATH</code> (zero manual <code>LD_PRELOAD</code>).</p>
+                <p>On <code>main</code>, <code>libjumpup_steer.so</code> expands to 9 exported symbols adding <code>sendto</code>/<code>sendmsg</code>/<code>getaddrinfo</code> DNS-leak hooks and <code>CrossIfaceSourceGuard</code> against orphaned cross-WAN TCP <code>RST</code> packets.</p>
+                <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-route">Inspect internals</button>
+                <div class="inline-drawer" id="mod-spec-route" hidden>
+                  <code>src/route/</code>, <code>src/nethelper/</code>, <code>src/steer/</code> · Uses <code>libmnl</code> for Netlink routing tables and isolates <code>libnftables</code> (<code>GPL-2.0-only</code>) strictly inside <code>jumpup-nethelper</code>.
+                </div>
+              </div>
+            </div>
+
+            <div class="module-row">
+              <div>
+                <div class="module-title">Failover, Recovery &amp; Metered Caps</div>
+                <span class="module-symbol">recovery_mgr</span>
+              </div>
+              <div class="module-desc-col">
+                <p>Aborts sockets pinned to a failed or capped interface immediately without disturbing healthy WANs, keeping downloads moving during mid-transfer disconnects.</p>
+                <p>Recovered interfaces re-enter via <code>WARMUP</code> before returning to full weight, and <code>jumpup-nethelper</code> tears down all rules on client exit.</p>
+                <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-recovery">Inspect internals</button>
+                <div class="inline-drawer" id="mod-spec-recovery" hidden>
+                  <code>src/recovery_mgr/</code> · Reacts to <code>health_mon</code> <code>DOWN</code> transitions and metered byte thresholds while tracking per-socket WAN ownership.
+                </div>
+              </div>
+            </div>
+
+            <div class="module-row">
+              <div>
+                <div class="module-title">Verification &amp; Local Web UI</div>
+                <span class="module-symbol">verifier · stats · ui</span>
+              </div>
+              <div class="module-desc-col">
+                <p>Verifies every piece against BEP 3 (SHA-1) and BEP 52 (SHA-256) hashes, quarantining peers after two corrupt strikes via <code>lt::ip_filter</code>.</p>
+                <p>Serves live per-WAN telemetry and torrent controls from an in-tree C++20 HTTP/REST and RFC 6455 WebSocket server at <code>http://jumpup.localhost:8080</code> (<code>127.0.0.1:8080</code>).</p>
+                <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-ui">Inspect internals</button>
+                <div class="inline-drawer" id="mod-spec-ui" hidden>
+                  <code>src/verifier/</code>, <code>src/ui/</code>, <code>src/stats/</code> · Zero external HTTP frameworks; reads <code>[ui] bind</code> and <code>port</code> from <code>config.toml</code> with mandatory token/PBKDF2 auth on non-loopback binds.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 5: Architecture C, Privilege Separation & Troubleshooting (Warm Stone) -->
+    <section class="chapter theme-stone" id="architecture">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Unprivileged engine. Isolated firewall.</h2>
+          <p class="section-lead">
+            Hybrid networking keeps direct routing zero-overhead by default while separating all <code>CAP_NET_ADMIN</code> and <code>GPL-2.0</code> <code>libnftables</code> operations out of the BitTorrent process.
+          </p>
+        </div>
+
+        <div class="arch-split reveal">
+          <div class="arch-col">
+            <h3>Default Direct Mode (Architecture A)</h3>
+            <ul>
+              <li><strong>Zero VPS &amp; zero tunnel overhead:</strong> Outgoing peer sockets route directly across physical WAN links via <code>SO_MARK</code> + <code>ip rule</code> tables <code>200+</code>.</li>
+              <li><strong>Full TCP + uTP support:</strong> Native ISP latency per link and per-WAN <code>listen_interfaces</code> binding.</li>
+              <li><strong>Public IP honesty:</strong> Direct multi-WAN exposes each active WAN's public IP to peers and trackers (JumpUp makes no anonymity claims).</li>
+            </ul>
+          </div>
+          <div class="arch-col">
+            <h3>Optional MPTCP + VPS Tunnel (Architecture B)</h3>
+            <ul>
+              <li><strong>Single-seeder &amp; CGNAT fallback:</strong> Bonds multiple WANs into one <code>IPPROTO_MPTCP</code> stream terminating at a user-configured VPS relay.</li>
+              <li><strong>Linux kernel native:</strong> Uses <code>ip mptcp</code> endpoints when <code>net.mptcp.enabled=1</code>.</li>
+              <li><strong>Clean fallback:</strong> Automatically reverts to Direct Mode if the VPS relay is unreachable; physical VPS experiment <code>E8</code> remains <code>NOT TESTED</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="priv-band reveal">
+          <h3>Privilege Separation &amp; GPL-2.0 Boundary</h3>
+          <div class="priv-flow" role="group" aria-label="Privilege separation pipeline stages">
+            <button type="button" class="priv-node-btn" data-priv-stage="core" aria-pressed="true">
+              <strong><code>jumpup</code> (Unprivileged Process)</strong>
+              <p>Runs <code>libtorrent</code>, schedulers, health probing, and the local Web UI with zero <code>CAP_NET_ADMIN</code> and zero <code>libnftables</code> linkage.</p>
+            </button>
+            <button type="button" class="priv-bridge-btn" data-priv-stage="ipc" aria-pressed="false">AF_UNIX NDJSON / pkexec --stdio</button>
+            <button type="button" class="priv-node-btn" data-priv-stage="helper" aria-pressed="false">
+              <strong><code>jumpup-nethelper</code> (<code>CAP_NET_ADMIN</code>)</strong>
+              <p>Isolates <code>ip rule</code> tables, <code>libnftables</code> <code>jumpup_antileak</code>, and <code>ip mptcp</code> with automatic rule teardown on exit.</p>
+            </button>
+          </div>
+          <div class="priv-inspector" id="priv-inspector" aria-live="polite">
+            <strong id="priv-inspector-title">Stage: Unprivileged Engine (jumpup)</strong>
+            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN.</p>
+          </div>
+        </div>
+
+        <div class="wizard-block reveal" id="diagnostic-wizard">
+          <h3>Interactive Troubleshooting Wizard</h3>
+          <p class="panel-sub">Select a symptom to inspect the root cause, recovery steps, and copyable Linux diagnostic commands.</p>
+          <div class="pill-group" role="group" aria-label="Troubleshooting symptoms">
+            <button type="button" class="pill-btn" data-diag-id="eperm" aria-pressed="true">Exit code 77 (EPERM)</button>
+            <button type="button" class="pill-btn" data-diag-id="second-wan" aria-pressed="false">Second WAN gets 0 peers</button>
+            <button type="button" class="pill-btn" data-diag-id="polkit" aria-pressed="false">Polkit prompt on every launch</button>
+            <button type="button" class="pill-btn" data-diag-id="single-seed" aria-pressed="false">1-seeder speed capped</button>
+            <button type="button" class="pill-btn" data-diag-id="leak-audit" aria-pressed="false">Audit ip rule &amp; nftables</button>
+          </div>
+          <div class="diag-output" aria-live="polite">
+            <div class="diag-summary">
+              <strong id="diag-title">Exit code 77 (EX_NOPERM) on AppImage or Portable Tarball</strong>
+              <p id="diag-desc">User-space FUSE mounts (/tmp/.mount_JumpUp*) block root/pkexec access, and SquashFS cannot hold CAP_NET_ADMIN. Extract the archive and run install-helper.sh once, or launch jumpup-nethelper --socket manually.</p>
+            </div>
+            <div class="cmd-block">
+              <div class="cmd-bar">
+                <span class="cmd-label">Diagnostic / Fix Command</span>
+                <button type="button" class="copy-btn" data-copy-target="cmd-diag-snippet">Copy</button>
+              </div>
+              <pre class="cmd-pre" id="cmd-diag-snippet">./JumpUp-0.1.0-x86_64.AppImage --appimage-extract
+sudo ./squashfs-root/install-helper.sh
+./JumpUp-0.1.0-x86_64.AppImage</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="req-block reveal">
+          <h3>Linux System Requirements</h3>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Requirement</th>
+                  <th>Minimum</th>
+                  <th>Recommended / Observed</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Operating System</td>
+                  <td>Linux kernel 6.x+</td>
+                  <td>Arch Linux (<code>x86_64</code>, kernel <code>7.3.x</code>)</td>
+                </tr>
+                <tr>
+                  <td>C++ Standard &amp; Compilers</td>
+                  <td>C++20 · GCC 13+ / Clang 17+</td>
+                  <td>GCC 16.2+ / Clang 23.1+</td>
+                </tr>
+                <tr>
+                  <td>Build System</td>
+                  <td>CMake 3.22+</td>
+                  <td>CMake 4.5+ with Ninja</td>
+                </tr>
+                <tr>
+                  <td>Core Libraries</td>
+                  <td><code>libtorrent</code> 2.0.10+ · <code>Boost</code> 1.83+</td>
+                  <td><code>libtorrent-rasterbar</code> 2.1.3+ · <code>Boost</code> 1.92+</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 6: Download & Client-Side SHA-256 Verification (Void) -->
+    <section class="chapter theme-void" id="download">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Download JumpUp v0.1.0.</h2>
+          <p class="section-lead">
+            <strong>Linux (x86_64)</strong> is the v1.0 GA target platform. <strong>Windows (AMD64)</strong> and <strong>macOS (arm64)</strong> are published as Beta / Preview builds (<code>NOT TESTED</code> on native hardware). Every link below points to GitHub Releases alongside its <code>SHA256SUMS</code> digest.
+          </p>
+        </div>
+
+        <div class="os-tablist reveal" role="tablist" aria-label="Operating system downloads">
+          <button type="button" class="os-tab" role="tab" id="tab-os-linux" aria-selected="true" aria-controls="panel-os-linux" data-os-tab="linux">
+            <span>Linux</span>
+            <span class="badge badge-healthy">GA</span>
+          </button>
+          <button type="button" class="os-tab" role="tab" id="tab-os-windows" aria-selected="false" aria-controls="panel-os-windows" data-os-tab="windows" tabindex="-1">
+            <span>Windows</span>
+            <span class="badge badge-caution">Beta</span>
+          </button>
+          <button type="button" class="os-tab" role="tab" id="tab-os-macos" aria-selected="false" aria-controls="panel-os-macos" data-os-tab="macos" tabindex="-1">
+            <span>macOS</span>
+            <span class="badge badge-caution">Beta</span>
+          </button>
+          <button type="button" class="os-tab" role="tab" id="tab-os-source" aria-selected="false" aria-controls="panel-os-source" data-os-tab="source" tabindex="-1">
+            <span>Source &amp; Verify</span>
+          </button>
+        </div>
+
+        <div class="download-stage reveal">
+          <!-- LINUX -->
+          <div id="panel-os-linux" role="tabpanel" aria-labelledby="tab-os-linux">
+            <div class="distro-tablist" role="tablist" aria-label="Linux package formats">
+              <button type="button" class="distro-tab" role="tab" id="tab-distro-arch" aria-selected="true" aria-controls="panel-distro-arch" data-distro-tab="arch">Arch Linux (.pkg.tar.zst)</button>
+              <button type="button" class="distro-tab" role="tab" id="tab-distro-deb" aria-selected="false" aria-controls="panel-distro-deb" data-distro-tab="deb" tabindex="-1">Debian / Ubuntu (.deb)</button>
+              <button type="button" class="distro-tab" role="tab" id="tab-distro-rpm" aria-selected="false" aria-controls="panel-distro-rpm" data-distro-tab="rpm" tabindex="-1">Fedora (.rpm)</button>
+              <button type="button" class="distro-tab" role="tab" id="tab-distro-appimage" aria-selected="false" aria-controls="panel-distro-appimage" data-distro-tab="appimage" tabindex="-1">AppImage</button>
+              <button type="button" class="distro-tab" role="tab" id="tab-distro-portable" aria-selected="false" aria-controls="panel-distro-portable" data-distro-tab="portable" tabindex="-1">Portable (.tar.xz)</button>
+            </div>
+
+            <div id="panel-distro-arch" role="tabpanel" aria-labelledby="tab-distro-arch">
+              <div class="pkg-layout">
+                <div>
+                  <div class="pkg-header">
+                    <h3>Arch Linux Package</h3>
+                    <span class="badge badge-healthy">Primary Target</span>
+                  </div>
+                  <p class="pkg-desc">Native <code>pacman</code> package installing <code>jumpup</code>, <code>jumpup-launch</code>, <code>libjumpup_steer.so</code>, and <code>/usr/lib/jumpup/jumpup-nethelper</code> with Polkit policy and systemd units.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-1-x86_64.pkg.tar.zst</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.47 MiB (1,539,937 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a</span></li>
+                  </ul>
+                  <div class="pkg-actions">
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1-x86_64.pkg.tar.zst" target="_blank" rel="noopener noreferrer">Download .pkg.tar.zst</a>
+                    <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer">Release v0.1.0</a>
+                  </div>
+                  <div class="notice"><strong>Privilege Default:</strong> <code>jumpup-nethelper.socket</code> (<code>SocketMode=0666</code>) is intentionally disabled on install. Out of the box, <code>jumpup</code> prompts via Polkit (<code>auth_admin_keep</code>).</div>
+                </div>
+                <div class="cmd-stack">
+                  <div class="cmd-block">
+                    <div class="cmd-bar">
+                      <span class="cmd-label">Verify checksum &amp; install</span>
+                      <button type="button" class="copy-btn" data-copy-target="cmd-arch-install">Copy</button>
+                    </div>
+                    <pre class="cmd-pre" id="cmd-arch-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1-x86_64.pkg.tar.zst
+echo "feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a  jumpup-0.1.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
+sudo pacman -U ./jumpup-0.1.0-1-x86_64.pkg.tar.zst</pre>
+                  </div>
+                  <div class="cmd-block">
+                    <div class="cmd-bar">
+                      <span class="cmd-label">Optional zero-prompt helper &amp; launch</span>
+                      <button type="button" class="copy-btn" data-copy-target="cmd-arch-launch">Copy</button>
+                    </div>
+                    <pre class="cmd-pre" id="cmd-arch-launch">sudo systemctl enable --now jumpup-nethelper.socket
+jumpup-launch</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-distro-deb" role="tabpanel" aria-labelledby="tab-distro-deb" hidden>
+              <div class="pkg-layout">
+                <div>
+                  <div class="pkg-header">
+                    <h3>Debian / Ubuntu Package</h3>
+                    <span class="badge badge-sky">ubuntu:24.04 · amd64</span>
+                  </div>
+                  <p class="pkg-desc">Debian binary package built in CI on <code>ubuntu:24.04</code> with <code>shlibs:Depends</code> and <code>--no-enable --no-start</code> systemd unit installation.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup_0.1.0-1_amd64.deb</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">0.99 MiB (1,040,644 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14</span></li>
+                  </ul>
+                  <div class="pkg-actions">
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup_0.1.0-1_amd64.deb" target="_blank" rel="noopener noreferrer">Download .deb</a>
+                    <a class="btn" href="https://github.com/JustPirate/Jumpup/blob/main/docs/PACKAGING.md" target="_blank" rel="noopener noreferrer">Packaging Guide</a>
+                  </div>
+                </div>
+                <div class="cmd-stack">
+                  <div class="cmd-block">
+                    <div class="cmd-bar">
+                      <span class="cmd-label">Verify checksum &amp; install</span>
+                      <button type="button" class="copy-btn" data-copy-target="cmd-deb-install">Copy</button>
+                    </div>
+                    <pre class="cmd-pre" id="cmd-deb-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup_0.1.0-1_amd64.deb
+echo "8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14  jumpup_0.1.0-1_amd64.deb" | sha256sum -c -
+sudo apt install ./jumpup_0.1.0-1_amd64.deb</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-distro-rpm" role="tabpanel" aria-labelledby="tab-distro-rpm" hidden>
+              <div class="pkg-layout">
+                <div>
+                  <div class="pkg-header">
+                    <h3>Fedora RPM Package</h3>
+                    <span class="badge badge-sky">fc45.x86_64</span>
+                  </div>
+                  <p class="pkg-desc">RPM package built via <code>packaging/rpm/jumpup.spec</code> using Fedora systemd presets so <code>jumpup-nethelper.socket</code> remains disabled by default.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-1.fc45.x86_64.rpm</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.13 MiB (1,185,153 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4</span></li>
+                  </ul>
+                  <div class="pkg-actions">
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1.fc45.x86_64.rpm" target="_blank" rel="noopener noreferrer">Download .rpm</a>
+                  </div>
+                </div>
+                <div class="cmd-stack">
+                  <div class="cmd-block">
+                    <div class="cmd-bar">
+                      <span class="cmd-label">Verify checksum &amp; install</span>
+                      <button type="button" class="copy-btn" data-copy-target="cmd-rpm-install">Copy</button>
+                    </div>
+                    <pre class="cmd-pre" id="cmd-rpm-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1.fc45.x86_64.rpm
+echo "4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4  jumpup-0.1.0-1.fc45.x86_64.rpm" | sha256sum -c -
+sudo dnf install ./jumpup-0.1.0-1.fc45.x86_64.rpm</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-distro-appimage" role="tabpanel" aria-labelledby="tab-distro-appimage" hidden>
+              <div class="pkg-layout">
+                <div>
+                  <div class="pkg-header">
+                    <h3>Linux Universal AppImage</h3>
+                    <span class="badge badge-sky">ubuntu:24.04 · glibc 2.39+</span>
+                  </div>
+                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">JumpUp-0.1.0-x86_64.AppImage</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">8.21 MiB (8,608,248 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060</span></li>
+                  </ul>
+                  <div class="pkg-actions">
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/JumpUp-0.1.0-x86_64.AppImage" target="_blank" rel="noopener noreferrer">Download .AppImage</a>
+                  </div>
+                  <div class="notice notice-caution"><strong>FUSE Constraint:</strong> User-space FUSE mounts block <code>root</code>/<code>pkexec</code>. Extract and run <code>sudo ./squashfs-root/install-helper.sh</code> once to avoid exit code <code>77</code>.</div>
+                </div>
+                <div class="cmd-stack">
+                  <div class="cmd-block">
+                    <div class="cmd-bar">
+                      <span class="cmd-label">Install host helper once</span>
+                      <button type="button" class="copy-btn" data-copy-target="cmd-appimage-helper">Copy</button>
+                    </div>
+                    <pre class="cmd-pre" id="cmd-appimage-helper">chmod +x JumpUp-0.1.0-x86_64.AppImage
+./JumpUp-0.1.0-x86_64.AppImage --appimage-extract
+sudo ./squashfs-root/install-helper.sh
+./JumpUp-0.1.0-x86_64.AppImage</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-distro-portable" role="tabpanel" aria-labelledby="tab-distro-portable" hidden>
+              <div class="pkg-layout">
+                <div>
+                  <div class="pkg-header">
+                    <h3>Linux Portable Tarball</h3>
+                    <span class="badge badge-sky">ubuntu:24.04 · glibc 2.39+</span>
+                  </div>
+                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-linux-x86_64.tar.xz</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.18 MiB (1,235,488 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090</span></li>
+                  </ul>
+                  <div class="pkg-actions">
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-linux-x86_64.tar.xz" target="_blank" rel="noopener noreferrer">Download .tar.xz</a>
+                  </div>
+                </div>
+                <div class="cmd-stack">
+                  <div class="cmd-block">
+                    <div class="cmd-bar">
+                      <span class="cmd-label">Verify, extract &amp; install helper</span>
+                      <button type="button" class="copy-btn" data-copy-target="cmd-portable-install">Copy</button>
+                    </div>
+                    <pre class="cmd-pre" id="cmd-portable-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-linux-x86_64.tar.xz
+echo "88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090  jumpup-0.1.0-linux-x86_64.tar.xz" | sha256sum -c -
+tar -xf jumpup-0.1.0-linux-x86_64.tar.xz
+sudo ./jumpup-0.1.0-linux-x86_64/install-helper.sh
+./jumpup-0.1.0-linux-x86_64/bin/jumpup-launch</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Interactive Launch & Privilege Customizer -->
+            <div class="sub-panel" id="setup-configurator">
+              <h3>Launch &amp; Privilege Customizer</h3>
+              <p class="panel-sub">Generate exact commands for your selected Linux package format (<code id="setup-format-badge">arch</code>).</p>
+              <div class="config-controls">
+                <div>
+                  <span class="config-label">Privilege Helper Mode</span>
+                  <div class="pill-group" role="group" aria-label="Privilege helper mode">
+                    <button type="button" class="pill-btn" data-priv-mode="socket" aria-pressed="true">systemd socket (Zero prompt)</button>
+                    <button type="button" class="pill-btn" data-priv-mode="polkit" aria-pressed="false">Polkit pkexec</button>
+                    <button type="button" class="pill-btn" data-priv-mode="manual" aria-pressed="false">Manual root helper</button>
+                  </div>
+                </div>
+                <div>
+                  <span class="config-label">Launch &amp; Web UI Mode</span>
+                  <div class="pill-group" role="group" aria-label="Launch and Web UI mode">
+                    <button type="button" class="pill-btn" data-launch-mode="app" aria-pressed="true">jumpup-launch</button>
+                    <button type="button" class="pill-btn" data-launch-mode="systemd-user" aria-pressed="false">systemd --user</button>
+                    <button type="button" class="pill-btn" data-launch-mode="custom-cli" aria-pressed="false">Custom CLI (--ui-port 8080)</button>
+                  </div>
+                </div>
+              </div>
+              <div class="cmd-block">
+                <div class="cmd-bar">
+                  <span class="cmd-label" id="custom-setup-label">Generated command sequence (arch · socket · app)</span>
+                  <button type="button" class="copy-btn" data-copy-target="cmd-custom-setup">Copy</button>
+                </div>
+                <pre class="cmd-pre" id="cmd-custom-setup">sudo systemctl enable --now jumpup-nethelper.socket
+jumpup-launch</pre>
+              </div>
+              <p class="panel-note" id="custom-setup-note">Enables socket activation on <code>/run/jumpup/nethelper.sock</code> so <code>jumpup</code> starts unprivileged with zero Polkit prompts.</p>
+            </div>
+          </div>
+
+          <!-- WINDOWS -->
+          <div id="panel-os-windows" role="tabpanel" aria-labelledby="tab-os-windows" hidden>
+            <div class="pkg-header">
+              <h3>Windows (AMD64)</h3>
+              <span class="badge badge-caution">Beta / Preview · NOT TESTED live</span>
+            </div>
+            <div class="notice notice-caution">
+              <strong>Disclosure:</strong> Compiled in CI only (unsigned binaries; SmartScreen warning expected). Live execution, Winsock2 <code>IP_UNICAST_IF</code>, and Windows Filtering Platform behavior are <strong><code>NOT TESTED</code></strong> on native Windows 10/11 hardware. <code>IPPROTO_MPTCP</code> is unsupported on Windows.
+            </div>
+            <div class="beta-grid">
+              <div class="beta-artifact">
+                <div>
+                  <div class="beta-artifact-head">
+                    <h4>NSIS Installer (.exe)</h4>
+                    <span class="badge">5.52 MiB · 5,785,112 B</span>
+                  </div>
+                  <p class="pkg-desc">Installs <code>jumpup.exe</code>, <code>jumpup-launch.exe</code>, and bundled runtime DLLs.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-windows-AMD64.exe</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe</span></li>
+                  </ul>
+                </div>
+                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">Download .exe (Beta)</a>
+              </div>
+              <div class="beta-artifact">
+                <div>
+                  <div class="beta-artifact-head">
+                    <h4>Portable Archive (.zip)</h4>
+                    <span class="badge">6.73 MiB · 7,054,873 B</span>
+                  </div>
+                  <p class="pkg-desc">Portable Windows build with <code>install-portable.ps1</code> helper script.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-windows-AMD64.zip</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa</span></li>
+                  </ul>
+                </div>
+                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">Download .zip (Beta)</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- MACOS -->
+          <div id="panel-os-macos" role="tabpanel" aria-labelledby="tab-os-macos" hidden>
+            <div class="pkg-header">
+              <h3>macOS (arm64)</h3>
+              <span class="badge badge-caution">Beta / Preview · NOT TESTED live</span>
+            </div>
+            <div class="notice notice-caution">
+              <strong>Disclosure:</strong> Compiled in CI only (ad-hoc signed; Gatekeeper warning expected). Live execution, <code>IP_BOUND_IF</code> steering, and <code>pfctl</code> anchor enforcement are <strong><code>NOT TESTED</code></strong> on native macOS hardware. <code>IPPROTO_MPTCP</code> is unsupported on macOS.
+            </div>
+            <div class="beta-grid">
+              <div class="beta-artifact">
+                <div>
+                  <div class="beta-artifact-head">
+                    <h4>Disk Image (.dmg)</h4>
+                    <span class="badge">6.61 MiB · 6,935,359 B</span>
+                  </div>
+                  <p class="pkg-desc">Apple Silicon <code>JumpUp.app</code> bundle with rewritten <code>.dylib</code> paths.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-macos-arm64.dmg</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272</span></li>
+                  </ul>
+                </div>
+                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download .dmg (Beta)</a>
+              </div>
+              <div class="beta-artifact">
+                <div>
+                  <div class="beta-artifact-head">
+                    <h4>Tarball (.tar.gz)</h4>
+                    <span class="badge">6.58 MiB · 6,898,041 B</span>
+                  </div>
+                  <p class="pkg-desc">Portable macOS arm64 archive for CLI or custom script deployment.</p>
+                  <ul class="pkg-meta-list">
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-macos-arm64.tar.gz</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7</span></li>
+                  </ul>
+                </div>
+                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.tar.gz" target="_blank" rel="noopener noreferrer">Download .tar.gz (Beta)</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- SOURCE & ALL SHA256SUMS -->
+          <div id="panel-os-source" role="tabpanel" aria-labelledby="tab-os-source" hidden>
+            <div class="pkg-actions">
+              <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/archive/refs/tags/v0.1.0.tar.gz" target="_blank" rel="noopener noreferrer">Download Source (v0.1.0.tar.gz)</a>
+              <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/SHA256SUMS" target="_blank" rel="noopener noreferrer">Open Raw SHA256SUMS</a>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Platform</th>
+                    <th>Status</th>
+                    <th>Artifact</th>
+                    <th>Size</th>
+                    <th>SHA-256 Digest</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Linux (Arch)</td>
+                    <td><span class="badge badge-healthy">GA</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1-x86_64.pkg.tar.zst" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-1-x86_64.pkg.tar.zst</a></td>
+                    <td class="mono-cell">1.47 MiB (1,539,937 B)</td>
+                    <td class="mono-cell"><span id="sha-row-arch">feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-arch" aria-label="Copy Arch SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>Linux (Debian/Ubuntu)</td>
+                    <td><span class="badge badge-healthy">GA</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup_0.1.0-1_amd64.deb" target="_blank" rel="noopener noreferrer">jumpup_0.1.0-1_amd64.deb</a></td>
+                    <td class="mono-cell">0.99 MiB (1,040,644 B)</td>
+                    <td class="mono-cell"><span id="sha-row-deb">8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-deb" aria-label="Copy Debian SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>Linux (Fedora)</td>
+                    <td><span class="badge badge-healthy">GA</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1.fc45.x86_64.rpm" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-1.fc45.x86_64.rpm</a></td>
+                    <td class="mono-cell">1.13 MiB (1,185,153 B)</td>
+                    <td class="mono-cell"><span id="sha-row-rpm">4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-rpm" aria-label="Copy Fedora SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>Linux (AppImage)</td>
+                    <td><span class="badge badge-healthy">GA</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/JumpUp-0.1.0-x86_64.AppImage" target="_blank" rel="noopener noreferrer">JumpUp-0.1.0-x86_64.AppImage</a></td>
+                    <td class="mono-cell">8.21 MiB (8,608,248 B)</td>
+                    <td class="mono-cell"><span id="sha-row-appimage">1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-appimage" aria-label="Copy AppImage SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>Linux (Portable)</td>
+                    <td><span class="badge badge-healthy">GA</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-linux-x86_64.tar.xz" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-linux-x86_64.tar.xz</a></td>
+                    <td class="mono-cell">1.18 MiB (1,235,488 B)</td>
+                    <td class="mono-cell"><span id="sha-row-portable">88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-portable" aria-label="Copy Portable SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>Windows (AMD64 NSIS)</td>
+                    <td><span class="badge badge-caution">Beta</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-windows-AMD64.exe</a></td>
+                    <td class="mono-cell">5.52 MiB (5,785,112 B)</td>
+                    <td class="mono-cell"><span id="sha-row-win-exe">4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-exe" aria-label="Copy Windows installer SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>Windows (AMD64 Zip)</td>
+                    <td><span class="badge badge-caution">Beta</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-windows-AMD64.zip</a></td>
+                    <td class="mono-cell">6.73 MiB (7,054,873 B)</td>
+                    <td class="mono-cell"><span id="sha-row-win-zip">fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-zip" aria-label="Copy Windows zip SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>macOS (arm64 DMG)</td>
+                    <td><span class="badge badge-caution">Beta</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-macos-arm64.dmg</a></td>
+                    <td class="mono-cell">6.61 MiB (6,935,359 B)</td>
+                    <td class="mono-cell"><span id="sha-row-mac-dmg">994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-mac-dmg" aria-label="Copy macOS DMG SHA-256">Copy</button></td>
+                  </tr>
+                  <tr>
+                    <td>macOS (arm64 Tarball)</td>
+                    <td><span class="badge badge-caution">Beta</span></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.tar.gz" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-macos-arm64.tar.gz</a></td>
+                    <td class="mono-cell">6.58 MiB (6,898,041 B)</td>
+                    <td class="mono-cell"><span id="sha-row-mac-tgz">0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-mac-tgz" aria-label="Copy macOS tarball SHA-256">Copy</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Client-Side Web Crypto SHA-256 Verifier -->
+        <div class="sub-panel reveal" id="sha256-verifier">
+          <div class="pkg-header">
+            <h3>Browser SHA-256 Checksum Verifier</h3>
+            <span class="badge badge-sky">100% Client-Side</span>
+          </div>
+          <p class="panel-sub">Verify your downloaded JumpUp file locally using Web Crypto (<code>crypto.subtle.digest</code>) — files are hashed in your browser and never uploaded.</p>
+          <div class="verifier-grid">
+            <label class="sha-dropzone" id="sha-dropzone" for="sha-file-input">
+              <input type="file" id="sha-file-input" class="sr-only" />
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              <span class="dropzone-title">Drop downloaded JumpUp package here or click to select</span>
+              <span class="dropzone-hint">Checks against all 9 published <code>v0.1.0</code> SHA-256 digests</span>
+            </label>
+            <div class="verifier-hex-col">
+              <label class="config-label" for="sha-hex-input">Or paste a SHA-256 hex digest:</label>
+              <div class="hex-input-row">
+                <input type="text" id="sha-hex-input" class="text-input mono" placeholder="feb62f24609a8c505126ea520f0b1a13..." autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn btn-sm" id="sha-clear-btn">Clear</button>
+              </div>
+              <div class="verifier-result" id="sha-verify-result" aria-live="polite">
+                Waiting for a file or 64-character SHA-256 digest to check against <code>v0.1.0/SHA256SUMS</code>.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 7: Honest Evidence Ledger (Warm Ivory) -->
+    <section class="chapter theme-ivory" id="verification">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Evidence, without exaggeration.</h2>
+          <p class="section-lead">
+            Every entry below reflects recorded CI, unit, isolated network-namespace, and browser SPA checks per <a href="https://github.com/JustPirate/Jumpup/blob/main/RULES.md" target="_blank" rel="noopener noreferrer">RULES.md</a>. Real-world physical hardware benchmarks are not claimed until fresh repeatable captures are recorded in <a href="https://github.com/JustPirate/Jumpup/blob/main/docs/TEST_RESULTS.md" target="_blank" rel="noopener noreferrer">docs/TEST_RESULTS.md</a>.
+          </p>
+        </div>
+
+        <div class="gate-strip reveal" aria-label="Automated test gate coverage">
+          <div>
+            <div class="gate-num">10/10 + 11/11</div>
+            <div class="gate-label">Non-<code>dummy0</code> CTest suites (<code>189/189</code> unit tests) and filtered <code>jumpup_nethelper_tests</code> on GCC &amp; Clang</div>
+          </div>
+          <div>
+            <div class="gate-num">4/4 netns</div>
+            <div class="gate-label">Isolated namespace scripts (<code>route_mgr</code>, <code>phase2</code>, <code>libtorrent_steering</code>, <code>nethelper</code>)</div>
+          </div>
+          <div>
+            <div class="gate-num">164 + 198</div>
+            <div class="gate-label"><code>tests/e2e/</code> and <code>tests/e2e_full/</code> isolated namespace test cases</div>
+          </div>
+          <div>
+            <div class="gate-num">0 errors</div>
+            <div class="gate-label">Headless Brave SPA + RFC 6455 WebSocket E2E verification</div>
+          </div>
+        </div>
+
+        <div class="filter-toolbar reveal">
+          <div class="pill-group" role="group" aria-label="Filter verification ledger">
+            <button type="button" class="pill-btn" data-evidence-filter="all" aria-pressed="true">All Records</button>
+            <button type="button" class="pill-btn" data-evidence-filter="verified" aria-pressed="false">Verified CI / Netns</button>
+            <button type="button" class="pill-btn" data-evidence-filter="untested" aria-pressed="false">NOT TESTED</button>
+          </div>
+          <div class="filter-search-wrap">
+            <input type="search" id="evidence-search" class="text-input text-input-sm" placeholder="Filter gates or gaps..." aria-label="Filter verification ledger" />
+            <span class="filter-count mono" id="evidence-count" aria-live="polite">12 items</span>
+          </div>
+        </div>
+
+        <div class="evidence-grid reveal">
+          <div id="evidence-hardware-col">
+            <h3>Verified Software, CI &amp; Namespace Gates</h3>
+            <p class="panel-sub">Executed in compiler, unit, isolated <code>unshare -Urn</code> namespace, and headless browser harnesses — click any row for details.</p>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Gate</th>
+                    <th>Result</th>
+                    <th>Scope</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="compiler matrix ctest gcc clang 189 unit nethelper">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-ctest"><strong>Compiler Matrix &amp; CTest</strong></button>
+                      <div class="row-detail" id="ev-det-ctest" hidden><code>GCC 16.2.1</code> and <code>Clang 23.1.7</code> build all <code>129/129</code> targets cleanly with <code>0</code> warnings; <code>10/10</code> non-<code>dummy0</code> CTest suites and <code>11/11</code> filtered <code>jumpup_nethelper_tests</code> passed.</div>
+                    </td>
+                    <td class="mono-cell">10/10 CTest · 189/189 unit</td>
+                    <td>GCC &amp; Clang, 0 warnings</td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="isolated netns integration route_mgr phase2 libtorrent_steering nethelper">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-netns"><strong>Isolated <code>netns</code> Integration</strong></button>
+                      <div class="row-detail" id="ev-det-netns" hidden><code>test_route_mgr_netns.sh</code>, <code>test_phase2_netns.sh</code>, <code>test_libtorrent_steering.sh</code>, and <code>test_nethelper_netns.sh</code> verified policy routing, steering, and automatic teardown without host leakage.</div>
+                    </td>
+                    <td class="mono-cell">4/4 scripts PASS</td>
+                    <td><code>unshare -Urn</code> namespace</td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="e2e tests 164 198 namespace regression">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-e2e"><strong>Full-Stack E2E Suites</strong></button>
+                      <div class="row-detail" id="ev-det-e2e" hidden><code>tests/e2e/</code> (<code>164/164</code>) and <code>tests/e2e_full/</code> (<code>198/198</code>), plus <code>6/6</code> targeted post-audit regression checks covering DNS-leak hooks, headless <code>pkexec</code> guard, and <code>CrossIfaceSourceGuard</code>.</div>
+                    </td>
+                    <td class="mono-cell">164/164 · 198/198</td>
+                    <td>Isolated netns harness</td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="browser spa websocket brave cdp console_errors">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-spa"><strong>Web UI Browser &amp; WS E2E</strong></button>
+                      <div class="row-detail" id="ev-det-spa" hidden><code>node tests/ui/verify_dashboard_browser.mjs --run-spa-check</code> passed with zero console or page errors across REST API and RFC 6455 WebSocket checks.</div>
+                    </td>
+                    <td class="mono-cell">0 console / page errors</td>
+                    <td>Headless Brave CDP</td>
+                  </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="packaging arch pkg.tar.zst tar.xz appdir">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-pkg"><strong>Arch Packaging Verification</strong></button>
+                      <div class="row-detail" id="ev-det-pkg" hidden><code>tests/packaging/verify_packaging.sh</code> verified <code>.tar.xz</code>, <code>AppDir</code>, and <code>jumpup-0.1.0-1-x86_64.pkg.tar.zst</code> (<code>makepkg</code>) cleanly on Arch Linux.</div>
+                    </td>
+                    <td class="mono-cell">PASS on Arch artifacts</td>
+                    <td>Host packaging tools</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside class="untested-box" id="evidence-untested-col" aria-label="Explicit NOT TESTED hardware and platform disclosure">
+            <h3>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              <code>NOT TESTED</code> Register
+            </h3>
+            <p class="pkg-desc">Per <code>RULES.md</code>, items below remain unverified on real hardware or target operating systems:</p>
+            <ul class="untested-list">
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e1 e2 e3 e4 physical multi-wan hardware benchmarks"><strong>Multi-WAN Hardware Suite (<code>E1</code>–<code>E4</code>):</strong> Pending fresh repeatable capture on live physical interfaces.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e5 e6 failover recovery physical"><strong>Physical Failover &amp; Recovery (<code>E5</code>–<code>E6</code>):</strong> Pending fresh live disconnect/reconnect timings.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e7 e9 tcp utp multi-torrent physical"><strong>Live Swarm Benchmarks (<code>E7</code>, <code>E9</code>):</strong> Pending fresh TCP/uTP and multi-ISO runs.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="wwan0 cellular modem 4g 5g"><strong>Dedicated Cellular Modem (<code>wwan0</code>):</strong> Hardware absent from test host.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e8 remote mptcp vps"><strong>Remote MPTCP VPS (<code>E8</code>):</strong> No remote MPTCP VPS configured.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="e10 soak 4h stability"><strong>Long-Duration Soak (<code>E10</code>):</strong> Sustained multi-hour run not yet recorded.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="windows macos native execution systemd-networkd mptcpd"><strong>Cross-OS &amp; Alt Services:</strong> Native Windows/macOS execution, <code>systemd-networkd</code>, and <code>mptcpd</code> unverified locally.</li>
+            </ul>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 8: Documentation Directory (Carbon) -->
+    <section class="chapter theme-carbon" id="docs">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>Read the source. Verify every claim.</h2>
+          <p class="section-lead">
+            Full specifications, dependency audits, packaging guides, and engineering rules on <code>origin/main</code>.
+          </p>
+        </div>
+
+        <div class="filter-toolbar reveal">
+          <div class="pill-group" role="group" aria-label="Filter documentation categories">
+            <button type="button" class="pill-btn" data-doc-filter="all" aria-pressed="true">All Docs (8)</button>
+            <button type="button" class="pill-btn" data-doc-filter="arch" aria-pressed="false">Architecture &amp; Net</button>
+            <button type="button" class="pill-btn" data-doc-filter="testing" aria-pressed="false">Testing</button>
+            <button type="button" class="pill-btn" data-doc-filter="packaging" aria-pressed="false">Packaging &amp; Rules</button>
+          </div>
+          <div class="filter-search-wrap">
+            <input type="search" id="docs-search" class="text-input text-input-sm" placeholder="Search docs..." aria-label="Search documentation" />
+            <span class="filter-count mono" id="docs-count" aria-live="polite">8 docs</span>
+          </div>
+        </div>
+
+        <div class="docs-grid reveal" id="docs-grid">
+          <div class="doc-card" data-doc-cat="arch" data-doc-text="architecture specification multi_wan_bittorrent_spec modules hybrid scheduling privilege separation">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/MULTI_WAN_BITTORRENT_SPEC.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Architecture Specification</div>
+                <div class="doc-link-sub">14 core modules, Architecture C hybrid design, scheduling formula, and privilege separation</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge">Architecture</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-spec">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-spec" hidden>Covers Architecture A direct routing vs. Architecture B optional MPTCP + VPS tunnel, plus cross-platform PAL boundaries.</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="packaging" data-doc-text="packaging release guide arch debian fedora appimage fuse helper">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/PACKAGING.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Packaging &amp; Release Guide</div>
+                <div class="doc-link-sub">Arch/Debian/Fedora packages, AppImage FUSE helper setup, and CI release pipeline</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge">Packaging</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-pkg">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-pkg" hidden>Documents <code>PKGBUILD</code>, <code>debian/control</code>, <code>jumpup.spec</code>, AppImage FUSE constraints, and <code>RUNPATH=$ORIGIN/../lib</code>.</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="testing" data-doc-text="test verification results ctest netns e2e gates not tested register">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/TEST_RESULTS.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Test &amp; Verification Results</div>
+                <div class="doc-link-sub">CTest, netns E2E gates, and explicit NOT TESTED register</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge badge-healthy">Testing</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-results">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-results" hidden>Records GCC/Clang/ASan builds, isolated <code>netns</code> integration gates, and honest hardware gaps.</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="arch" data-doc-text="networking protocol research bep 3 bep 29 linux pbr so_mark rp_filter 2 mptcp">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/NETWORKING_RESEARCH.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Networking &amp; Protocol Research</div>
+                <div class="doc-link-sub">BEP 3/29, Linux PBR/SO_MARK, rp_filter=2, and MPTCP kernel constraints</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge">Networking</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-net">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-net" hidden>Covers BEP 3/29/15/5 implications, <code>libtorrent</code> round-robin behavior, <code>rp_filter=2</code>, and MPTCP TCP-only constraints.</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="testing" data-doc-text="real-world test plan hardware experiment procedures e1 e10 leak captures windows macos">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/REAL_WORLD_TEST_PLAN.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Real-World Test Plan</div>
+                <div class="doc-link-sub">Hardware experiment procedures (E1–E10), leak captures, and cross-OS kits</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge">Testing</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-plan">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-plan" hidden>Specifies repeatable hardware test protocols <code>E1</code>–<code>E10</code>, <code>tcpdump</code>/<code>ss</code> leak audits, and Linux/Windows/macOS scripts.</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="packaging" data-doc-text="dependencies license vetting gpl-2.0 openssl boundary">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/docs/DEPENDENCIES.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Dependencies &amp; License Vetting</div>
+                <div class="doc-link-sub">Exact package versions and GPL-2.0 / OpenSSL boundary analysis</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge">Licensing</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-deps">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-deps" hidden>Vets <code>libtorrent-rasterbar</code>, <code>Boost</code>, <code>libmnl</code>, <code>libnftables</code>, <code>tomlplusplus</code>, and the IPC isolation boundary.</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="packaging" data-doc-text="changelog v0.1.0 baseline unreleased main bugfixes">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Changelog</div>
+                <div class="doc-link-sub">v0.1.0 baseline and [Unreleased] main branch bugfixes</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge">Release Notes</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-chg">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-chg" hidden>Contrasts published <code>v0.1.0</code> binaries with post-release fixes on <code>main</code> (9-symbol steering and <code>CrossIfaceSourceGuard</code>).</div>
+          </div>
+
+          <div class="doc-card" data-doc-cat="packaging" data-doc-text="project integrity rules rules.md truthfulness evidence integrity">
+            <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/RULES.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="doc-link-title">Project Integrity Rules (RULES.md)</div>
+                <div class="doc-link-sub">Non-negotiable truthfulness, evidence integrity, and testing standards</div>
+              </div>
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
+            </a>
+            <div class="doc-card-bar">
+              <span class="badge badge-sky">Rules</span>
+              <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-rules">Quick preview</button>
+            </div>
+            <div class="inline-drawer" id="doc-prev-rules" hidden>Mandates zero fabricated metrics or mock benchmarks, explicit <code>NOT TESTED</code> labeling, and synchronized docs.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="chapter theme-void site-footer">
+    <div class="container">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <img class="footer-logo-img" id="footer-logo-img" src="./assets/jumpup-logo.png" alt="JumpUp wordmark and twin-chevron emblem" width="124" height="86" />
+          <div class="footer-meta">
+            <strong>JumpUp Multi-WAN BitTorrent Client</strong><br />
+            Licensed under <a href="https://github.com/JustPirate/Jumpup/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-2.0-only</a> with OpenSSL Linking Exception.
+          </div>
+        </div>
+
+        <div class="footer-links">
+          <button type="button" class="footer-jump-btn" id="cmd-palette-trigger" aria-haspopup="dialog">Quick jump (Ctrl+K)</button>
+          <a href="https://github.com/JustPirate/Jumpup" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/JustPirate/Jumpup/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/JustPirate/Jumpup/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
+          <a href="https://github.com/JustPirate/Jumpup/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Quick-Jump Command Palette (Ctrl+K / /) -->
+  <div class="cmd-palette-backdrop" id="cmd-palette-backdrop" hidden>
+    <div class="cmd-palette" role="dialog" aria-modal="true" aria-labelledby="cmd-palette-title">
+      <div class="cmd-palette-head">
+        <label class="sr-only" for="cmd-palette-input" id="cmd-palette-title">Quick jump command palette</label>
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="search" id="cmd-palette-input" class="cmd-palette-input" placeholder="Jump to section, download, SHA-256 verifier..." autocomplete="off" />
+        <button type="button" class="btn btn-sm" id="cmd-palette-close">Esc</button>
+      </div>
+      <div class="cmd-palette-list" id="cmd-palette-list" role="listbox" aria-label="Available actions"></div>
+    </div>
+  </div>
+
+  <div class="sr-only" id="a11y-announcer" aria-live="polite" aria-atomic="true"></div>
+  <script src="./app.js" defer></script>
+</body>
+</html>
