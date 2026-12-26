@@ -1188,6 +1188,15 @@ TEST(NethelperStartupRecoveryTest, RealBinaryStartupRecoveryAcrossModes) {
         return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
     };
 
+    // 0. Binary --version outputs expected v1.0.0 banner unconditionally.
+    {
+        std::string ver_out;
+        const int rc =
+            run_shell("\"" + helper_bin.string() + "\" --version", &ver_out);
+        EXPECT_EQ(rc, 0) << ver_out;
+        EXPECT_EQ(ver_out, "jumpup-nethelper 1.0.0\n");
+    }
+
     // 1. Unprivileged --stdio logs CAP_NET_ADMIN skip notice and stays intact.
     if (::geteuid() != 0) {
         int c2s[2]{-1, -1};

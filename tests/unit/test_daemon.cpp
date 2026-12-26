@@ -260,12 +260,12 @@ TEST(DaemonCliTest, VersionAndHelp) {
     ASSERT_TRUE(ver_res.has_value());
     EXPECT_TRUE(ver_res.value().exit_early);
     EXPECT_EQ(ver_res.value().exit_code, 0);
-    EXPECT_EQ(ver_res.value().stdout_text, "jumpup 0.1.0\n");
+    EXPECT_EQ(ver_res.value().stdout_text, "jumpup 1.0.0\n");
 
     const char* short_ver_argv[] = {"jumpup", "-v"};
     const auto sver_res = jumpup::app::parse_cli_args(2, short_ver_argv);
     ASSERT_TRUE(sver_res.has_value());
-    EXPECT_EQ(sver_res.value().stdout_text, "jumpup 0.1.0\n");
+    EXPECT_EQ(sver_res.value().stdout_text, "jumpup 1.0.0\n");
 
     const char* help_argv[] = {"jumpup", "--help"};
     const auto help_res = jumpup::app::parse_cli_args(2, help_argv);
@@ -1003,7 +1003,7 @@ TEST(DaemonSubprocessTest, VersionFlagOutputsExpectedBanner) {
     }
     const int status = ::pclose(pipe);
     EXPECT_EQ(status, 0);
-    EXPECT_EQ(out, "jumpup 0.1.0\n");
+    EXPECT_EQ(out, "jumpup 1.0.0\n");
 }
 #endif
 

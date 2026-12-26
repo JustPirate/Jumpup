@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 
-VERSION="0.1.0"
+VERSION="1.0.0"
 ARCH="$(uname -m)"
 
 WORK_ROOT=""
@@ -134,7 +134,20 @@ else
     not_tested "release.yml PyYAML validation (python3 unavailable)"
 fi
 
-log_section "3. Debian & Fedora Manifest Validation"
+log_section "3. Debian, Fedora, & Cross-Manifest Version Validation"
+grep -Eq "^pkgver=${VERSION}$" "${REPO_ROOT}/packaging/arch/PKGBUILD" \
+    || fail "packaging/arch/PKGBUILD pkgver does not match ${VERSION}"
+head -n 1 "${REPO_ROOT}/packaging/debian/changelog" | grep -Eq "^jumpup \\(${VERSION}-1\\) " \
+    || fail "packaging/debian/changelog top entry does not match ${VERSION}-1"
+grep -Eq "^Version:[[:space:]]*${VERSION}$" "${REPO_ROOT}/packaging/rpm/jumpup.spec" \
+    || fail "packaging/rpm/jumpup.spec Version does not match ${VERSION}"
+grep -Fq "version=\"${VERSION}.0\"" "${REPO_ROOT}/packaging/windows/jumpup.manifest" \
+    || fail "packaging/windows/jumpup.manifest version does not match ${VERSION}.0"
+grep -Eq "^VERSION=\"${VERSION}\"$" "${REPO_ROOT}/packaging/portable/build_portable.sh" \
+    || fail "packaging/portable/build_portable.sh default VERSION does not match ${VERSION}"
+grep -Eq "^VERSION=\"${VERSION}\"$" "${REPO_ROOT}/packaging/appimage/build_appimage.sh" \
+    || fail "packaging/appimage/build_appimage.sh default VERSION does not match ${VERSION}"
+pass "All packaging manifest versions match ${VERSION}"
 if command -v dpkg-parsechangelog >/dev/null 2>&1; then
     dpkg-parsechangelog -l "${REPO_ROOT}/packaging/debian/changelog" >/dev/null \
         || fail "dpkg-parsechangelog failed"
@@ -211,9 +224,9 @@ if command -v readelf >/dev/null 2>&1; then
 fi
 
 PORTABLE_VER="$("${PORTABLE_TREE}/bin/jumpup" --version)"
-[ "$PORTABLE_VER" = "jumpup 0.1.0" ] || fail "Unexpected portable jumpup --version: '${PORTABLE_VER}'"
-"${PORTABLE_TREE}/libexec/jumpup/jumpup-nethelper" --version >/dev/null \
-    || fail "Portable jumpup-nethelper --version failed"
+[ "$PORTABLE_VER" = "jumpup 1.0.0" ] || fail "Unexpected portable jumpup --version: '${PORTABLE_VER}'"
+NH_VER="$("${PORTABLE_TREE}/libexec/jumpup/jumpup-nethelper" --version)"
+[ "$NH_VER" = "jumpup-nethelper 1.0.0" ] || fail "Unexpected portable jumpup-nethelper --version: '${NH_VER}'"
 
 DRY_RUN_OUT="$("${PORTABLE_TREE}/install-helper.sh" --dry-run)"
 case "$DRY_RUN_OUT" in
@@ -315,8 +328,10 @@ fi
 
 "${APPDIR}/AppRun" --help >/dev/null || fail "AppDir/AppRun --help failed"
 APP_VER="$("${APPDIR}/AppRun" --daemon --version)"
-[ "$APP_VER" = "jumpup 0.1.0" ] || fail "Unexpected AppRun --daemon --version: '${APP_VER}'"
-pass "AppDir layout, AppRun --help, and AppRun --daemon --version validated"
+[ "$APP_VER" = "jumpup 1.0.0" ] || fail "Unexpected AppRun --daemon --version: '${APP_VER}'"
+APP_NH_VER="$("${APPDIR}/usr/libexec/jumpup/jumpup-nethelper" --version)"
+[ "$APP_NH_VER" = "jumpup-nethelper 1.0.0" ] || fail "Unexpected AppDir jumpup-nethelper --version: '${APP_NH_VER}'"
+pass "AppDir layout, AppRun --help, AppRun --daemon --version, and jumpup-nethelper --version validated"
 
 log_section "7. Arch Linux makepkg Build & Archive Verification"
 if command -v makepkg >/dev/null 2>&1; then

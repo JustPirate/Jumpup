@@ -130,6 +130,23 @@ function checkRawWebsiteStaleMetrics(siteDirAbs) {
   );
 }
 
+function checkRawWebsiteReleaseReadiness(siteDirAbs) {
+  const targetFiles = ["index.html", "app.js"];
+  const unreleasedFound = [];
+  for (const rel of targetFiles) {
+    const abs = path.join(siteDirAbs, rel);
+    assert(fs.existsSync(abs), `Required website source file missing: ${abs}`);
+    const content = fs.readFileSync(abs, "utf8");
+    if (/\[unreleased\]/i.test(content)) {
+      unreleasedFound.push(rel);
+    }
+  }
+  assert(
+    unreleasedFound.length === 0,
+    `Stale [Unreleased] occurrence found in raw website source: ${unreleasedFound.join(", ")}`
+  );
+}
+
 function checkWebsiteFontsDirectory(siteDirAbs) {
   const cssPath = path.join(siteDirAbs, "styles.css");
   const fontsDir = path.join(siteDirAbs, "assets", "fonts");
@@ -2375,6 +2392,8 @@ async function main() {
   );
   checkRawWebsiteStaleMetrics(siteDirAbs);
   log("Raw website/index.html & website/app.js stale-metric guard passed");
+  checkRawWebsiteReleaseReadiness(siteDirAbs);
+  log("Raw website/index.html & website/app.js zero-[Unreleased] guard passed");
   checkWebsiteFontsDirectory(siteDirAbs);
   log("website/assets/fonts/ contains only the 6 declared @font-face .woff2 files");
 
@@ -2606,6 +2625,19 @@ async function main() {
           staleInDom.push(tok);
         }
       }
+      const hasUnreleasedInDom = /\\[unreleased\\]/i.test(html) || /\\[unreleased\\]/i.test(bodyText);
+
+      const dlEl = document.getElementById("download");
+      const dlHeadEl = dlEl ? (dlEl.querySelector(".section-head") || dlEl) : null;
+      const dlHeadText = dlHeadEl ? (dlHeadEl.innerText || dlHeadEl.textContent || "") : "";
+      const dlFullText = dlEl ? (dlEl.innerText || dlEl.textContent || "") : "";
+      const dlV1ReadinessOk =
+        /\\bv1\\.0\\.0\\b/.test(dlHeadText) &&
+        /\\bLinux\\b/i.test(dlHeadText) &&
+        /\\bx86_64\\b/i.test(dlHeadText) &&
+        /\\bGA\\b/i.test(dlHeadText) &&
+        /\\bv0\\.1\\.0\\b/.test(dlHeadText) &&
+        /\\bv0\\.1\\.0\\b/.test(dlFullText);
 
       const verEl = document.getElementById("verification");
       const verVisible = Boolean(
@@ -2640,7 +2672,10 @@ async function main() {
         badResourceAttrs,
         forbiddenStrings,
         staleInDom,
-        hasDownloadSection: Boolean(document.getElementById("download")),
+        hasUnreleasedInDom,
+        dlHeadText,
+        dlV1ReadinessOk,
+        hasDownloadSection: Boolean(dlEl),
         hasVerificationSection: Boolean(verEl),
         verVisible,
         notTestedCount: notTestedMatches.length,
@@ -2669,7 +2704,15 @@ async function main() {
       assetReport.staleInDom.length === 0,
       `Stale 2026-12-10/11 metrics found in rendered DOM: ${assetReport.staleInDom.join(", ")}`
     );
+    assert(
+      !assetReport.hasUnreleasedInDom,
+      "Stale [Unreleased] occurrence found in rendered DOM"
+    );
     assert(assetReport.hasDownloadSection, "Missing #download section");
+    assert(
+      assetReport.dlV1ReadinessOk,
+      `#download must explicitly reflect v1.0.0 Linux x86_64 GA readiness alongside live v0.1.0 artifacts (got: ${JSON.stringify(assetReport.dlHeadText)})`
+    );
     assert(
       assetReport.hasVerificationSection && assetReport.verVisible,
       "Missing or hidden #verification section"
