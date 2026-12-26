@@ -9,7 +9,7 @@
   <meta property="og:title" content="JumpUp — Multi-WAN BitTorrent Client for Linux" />
   <meta property="og:description" content="Spread outgoing BitTorrent peer connections across Ethernet, Wi-Fi, USB tethering, and 4G/5G simultaneously using Linux SO_MARK policy routing and isolated nftables anti-leak protection." />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="./assets/jumpup-logo.png" />
+  <meta property="og:image" content="https://justpirate.github.io/Jumpup/assets/jumpup-logo.png" />
   <link rel="icon" type="image/svg+xml" href="./assets/jumpup-mark.svg" />
   <link rel="apple-touch-icon" href="./assets/jumpup-logo.png" />
   <link rel="stylesheet" href="./styles.css" />
@@ -74,7 +74,7 @@
         <a class="nav-link" href="#docs">Docs</a>
       </nav>
       <div class="mobile-nav-cta">
-        <a class="btn btn-primary btn-sm" href="#download">Download v0.1.0</a>
+        <a class="btn btn-primary btn-sm" href="#download">Download v1.0.0</a>
         <a class="btn btn-sm" href="https://github.com/JustPirate/Jumpup" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
       <div class="mobile-nav-prefs">
@@ -103,7 +103,7 @@
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              <span id="hero-download-label">Download v0.1.0 for Linux</span>
+              <span id="hero-download-label">Download v1.0.0 for Linux</span>
             </a>
             <a class="btn btn-lg" href="#showcase">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -699,7 +699,7 @@
               </div>
               <div class="module-desc-col">
                 <p>Programs per-WAN <code>ip rule</code> tables (<code>200+</code>) and <code>nftables</code> <code>table inet jumpup_antileak</code> egress drops, paired with in-process <code>libjumpup_steer.so</code> linked via <code>INSTALL_RPATH</code> (zero manual <code>LD_PRELOAD</code>).</p>
-                <p>In <code>v1.0.0</code> (<code>main</code>), <code>libjumpup_steer.so</code> expands to 9 exported symbols adding <code>sendto</code>/<code>sendmsg</code>/<code>getaddrinfo</code> DNS-leak hooks and <code>CrossIfaceSourceGuard</code> against orphaned cross-WAN TCP <code>RST</code> packets.</p>
+                <p>In <code>v1.0.0</code>, <code>libjumpup_steer.so</code> expands to 9 exported symbols adding <code>sendto</code>/<code>sendmsg</code>/<code>getaddrinfo</code> DNS-leak hooks and <code>CrossIfaceSourceGuard</code> against orphaned cross-WAN TCP <code>RST</code> packets.</p>
                 <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-route">Inspect internals</button>
                 <div class="inline-drawer" id="mod-spec-route" hidden>
                   <code>src/route/</code>, <code>src/nethelper/</code>, <code>src/steer/</code> · Uses <code>libmnl</code> for Netlink routing tables and isolates <code>libnftables</code> (<code>GPL-2.0-only</code>) strictly inside <code>jumpup-nethelper</code>.
@@ -785,7 +785,7 @@
           </div>
           <div class="priv-inspector" id="priv-inspector" aria-live="polite">
             <strong id="priv-inspector-title">Stage: Unprivileged Engine (jumpup)</strong>
-            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered in v1.0.0 (main) by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch.</p>
+            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered in v1.0.0 by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch.</p>
           </div>
         </div>
 
@@ -809,9 +809,9 @@
                 <span class="cmd-label">Diagnostic / Fix Command</span>
                 <button type="button" class="copy-btn" data-copy-target="cmd-diag-snippet">Copy</button>
               </div>
-              <pre class="cmd-pre" id="cmd-diag-snippet">./JumpUp-0.1.0-x86_64.AppImage --appimage-extract
+              <pre class="cmd-pre" id="cmd-diag-snippet">./JumpUp-1.0.0-x86_64.AppImage --appimage-extract
 sudo ./squashfs-root/install-helper.sh
-./JumpUp-0.1.0-x86_64.AppImage</pre>
+./JumpUp-1.0.0-x86_64.AppImage</pre>
             </div>
           </div>
         </div>
@@ -859,9 +859,9 @@ sudo ./squashfs-root/install-helper.sh
     <section class="chapter theme-void" id="download">
       <div class="container">
         <div class="section-head reveal">
-          <h2>Download JumpUp v0.1.0.</h2>
+          <h2>Download JumpUp v1.0.0.</h2>
           <p class="section-lead">
-            <strong><code>v1.0.0</code> source is prepared on <code>main</code> for Linux (<code>x86_64</code>) GA</strong> (<strong>Windows</strong> and <strong>macOS</strong> remain in <strong>Beta / Preview</strong>, <code>NOT TESTED</code> on native hardware). Until <code>v1.0.0</code> CI artifacts are published, the live published release artifacts below remain <strong><code>v0.1.0</code></strong> alongside their 9 verified <code>SHA256SUMS</code> digests.
+            <strong>Live <code>v1.0.0</code> release for Linux (<code>x86_64</code>) GA</strong> (<strong>Windows</strong> and <strong>macOS</strong> remain in <strong>Beta / Preview</strong>, <code>NOT TESTED</code> on native hardware). All published <a href="https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer"><code>v1.0.0</code></a> packages, source archives, and 9 verified <code>SHA256SUMS</code> digests are live below.
           </p>
         </div>
 
@@ -903,13 +903,13 @@ sudo ./squashfs-root/install-helper.sh
                   </div>
                   <p class="pkg-desc">Native <code>pacman</code> package installing <code>jumpup</code>, <code>jumpup-launch</code>, <code>libjumpup_steer.so</code>, and <code>/usr/lib/jumpup/jumpup-nethelper</code> with Polkit policy and systemd units.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-1-x86_64.pkg.tar.zst</span></li>
-                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.47 MiB (1,539,937 B)</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-1-x86_64.pkg.tar.zst</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.49 MiB (1,563,187 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f</span></li>
                   </ul>
                   <div class="pkg-actions">
-                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1-x86_64.pkg.tar.zst" target="_blank" rel="noopener noreferrer">Download .pkg.tar.zst</a>
-                    <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer">Release v0.1.0</a>
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-1-x86_64.pkg.tar.zst" target="_blank" rel="noopener noreferrer">Download .pkg.tar.zst</a>
+                    <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer">Release v1.0.0</a>
                   </div>
                   <div class="notice"><strong>Privilege Default:</strong> <code>jumpup-nethelper.socket</code> (<code>SocketMode=0666</code>) is intentionally disabled on install. Out of the box, <code>jumpup</code> prompts via Polkit (<code>auth_admin_keep</code>).</div>
                 </div>
@@ -919,9 +919,9 @@ sudo ./squashfs-root/install-helper.sh
                       <span class="cmd-label">Verify checksum &amp; install</span>
                       <button type="button" class="copy-btn" data-copy-target="cmd-arch-install">Copy</button>
                     </div>
-                    <pre class="cmd-pre" id="cmd-arch-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1-x86_64.pkg.tar.zst
-echo "feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a  jumpup-0.1.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
-sudo pacman -U ./jumpup-0.1.0-1-x86_64.pkg.tar.zst</pre>
+                    <pre class="cmd-pre" id="cmd-arch-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-1-x86_64.pkg.tar.zst
+echo "28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f  jumpup-1.0.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
+sudo pacman -U ./jumpup-1.0.0-1-x86_64.pkg.tar.zst</pre>
                   </div>
                   <div class="cmd-block">
                     <div class="cmd-bar">
@@ -944,14 +944,15 @@ jumpup-launch</pre>
                   </div>
                   <p class="pkg-desc">Debian binary package built in CI on <code>ubuntu:24.04</code> with <code>shlibs:Depends</code> and <code>--no-enable --no-start</code> systemd unit installation.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup_0.1.0-1_amd64.deb</span></li>
-                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">0.99 MiB (1,040,644 B)</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup_1.0.0.ubuntu24.04-1_amd64.deb</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.03 MiB (1,076,744 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252</span></li>
                   </ul>
                   <div class="pkg-actions">
-                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup_0.1.0-1_amd64.deb" target="_blank" rel="noopener noreferrer">Download .deb</a>
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup_1.0.0.ubuntu24.04-1_amd64.deb" target="_blank" rel="noopener noreferrer">Download .deb</a>
                     <a class="btn" href="https://github.com/JustPirate/Jumpup/blob/main/docs/PACKAGING.md" target="_blank" rel="noopener noreferrer">Packaging Guide</a>
                   </div>
+                  <div class="notice"><strong>SHA256SUMS Note:</strong> GitHub Releases normalized the tilde in the download filename to <code>jumpup_1.0.0.ubuntu24.04-1_amd64.deb</code>, whereas <code>v1.0.0/SHA256SUMS</code> records the pre-sanitized entry <code>jumpup_1.0.0~ubuntu24.04-1_amd64.deb</code> with the identical SHA-256 digest.</div>
                 </div>
                 <div class="cmd-stack">
                   <div class="cmd-block">
@@ -959,9 +960,9 @@ jumpup-launch</pre>
                       <span class="cmd-label">Verify checksum &amp; install</span>
                       <button type="button" class="copy-btn" data-copy-target="cmd-deb-install">Copy</button>
                     </div>
-                    <pre class="cmd-pre" id="cmd-deb-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup_0.1.0-1_amd64.deb
-echo "8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14  jumpup_0.1.0-1_amd64.deb" | sha256sum -c -
-sudo apt install ./jumpup_0.1.0-1_amd64.deb</pre>
+                    <pre class="cmd-pre" id="cmd-deb-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup_1.0.0.ubuntu24.04-1_amd64.deb
+echo "5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252  jumpup_1.0.0.ubuntu24.04-1_amd64.deb" | sha256sum -c -
+sudo apt install ./jumpup_1.0.0.ubuntu24.04-1_amd64.deb</pre>
                   </div>
                 </div>
               </div>
@@ -976,12 +977,12 @@ sudo apt install ./jumpup_0.1.0-1_amd64.deb</pre>
                   </div>
                   <p class="pkg-desc">RPM package built via <code>packaging/rpm/jumpup.spec</code> using Fedora systemd presets so <code>jumpup-nethelper.socket</code> remains disabled by default.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-1.fc45.x86_64.rpm</span></li>
-                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.13 MiB (1,185,153 B)</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-1.fc45.x86_64.rpm</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.17 MiB (1,231,430 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb</span></li>
                   </ul>
                   <div class="pkg-actions">
-                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1.fc45.x86_64.rpm" target="_blank" rel="noopener noreferrer">Download .rpm</a>
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-1.fc45.x86_64.rpm" target="_blank" rel="noopener noreferrer">Download .rpm</a>
                   </div>
                 </div>
                 <div class="cmd-stack">
@@ -990,9 +991,9 @@ sudo apt install ./jumpup_0.1.0-1_amd64.deb</pre>
                       <span class="cmd-label">Verify checksum &amp; install</span>
                       <button type="button" class="copy-btn" data-copy-target="cmd-rpm-install">Copy</button>
                     </div>
-                    <pre class="cmd-pre" id="cmd-rpm-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1.fc45.x86_64.rpm
-echo "4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4  jumpup-0.1.0-1.fc45.x86_64.rpm" | sha256sum -c -
-sudo dnf install ./jumpup-0.1.0-1.fc45.x86_64.rpm</pre>
+                    <pre class="cmd-pre" id="cmd-rpm-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-1.fc45.x86_64.rpm
+echo "fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb  jumpup-1.0.0-1.fc45.x86_64.rpm" | sha256sum -c -
+sudo dnf install ./jumpup-1.0.0-1.fc45.x86_64.rpm</pre>
                   </div>
                 </div>
               </div>
@@ -1003,16 +1004,16 @@ sudo dnf install ./jumpup-0.1.0-1.fc45.x86_64.rpm</pre>
                 <div>
                   <div class="pkg-header">
                     <h3>Linux Universal AppImage</h3>
-                    <span class="badge badge-sky">v0.1.0: ubuntu:24.04 · glibc 2.39+</span>
+                    <span class="badge badge-sky">debian:bookworm · glibc 2.36+</span>
                   </div>
-                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>v1.0.0</code> / <code>main</code> CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) with pinned <code>appimagetool</code> <code>1.9.1</code> SHA-256 verification for upcoming releases.</p>
+                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies, built in CI on <code>debian:bookworm</code> (<code>glibc 2.36+</code>) with pinned <code>appimagetool</code> <code>1.9.1</code> SHA-256 verification.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">JumpUp-0.1.0-x86_64.AppImage</span></li>
-                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">8.21 MiB (8,608,248 B)</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">JumpUp-1.0.0-x86_64.AppImage</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">8.09 MiB (8,485,368 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">ab66d6be4e6304f04ca7d4c26fe24b3b2f854891c959e73bc354b241ede007d5</span></li>
                   </ul>
                   <div class="pkg-actions">
-                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/JumpUp-0.1.0-x86_64.AppImage" target="_blank" rel="noopener noreferrer">Download .AppImage</a>
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/JumpUp-1.0.0-x86_64.AppImage" target="_blank" rel="noopener noreferrer">Download .AppImage</a>
                   </div>
                   <div class="notice notice-caution"><strong>FUSE Constraint:</strong> User-space FUSE mounts block <code>root</code>/<code>pkexec</code>. Extract and run <code>sudo ./squashfs-root/install-helper.sh</code> once to avoid exit code <code>77</code>.</div>
                 </div>
@@ -1022,10 +1023,10 @@ sudo dnf install ./jumpup-0.1.0-1.fc45.x86_64.rpm</pre>
                       <span class="cmd-label">Install host helper once</span>
                       <button type="button" class="copy-btn" data-copy-target="cmd-appimage-helper">Copy</button>
                     </div>
-                    <pre class="cmd-pre" id="cmd-appimage-helper">chmod +x JumpUp-0.1.0-x86_64.AppImage
-./JumpUp-0.1.0-x86_64.AppImage --appimage-extract
+                    <pre class="cmd-pre" id="cmd-appimage-helper">chmod +x JumpUp-1.0.0-x86_64.AppImage
+./JumpUp-1.0.0-x86_64.AppImage --appimage-extract
 sudo ./squashfs-root/install-helper.sh
-./JumpUp-0.1.0-x86_64.AppImage</pre>
+./JumpUp-1.0.0-x86_64.AppImage</pre>
                   </div>
                 </div>
               </div>
@@ -1036,16 +1037,16 @@ sudo ./squashfs-root/install-helper.sh
                 <div>
                   <div class="pkg-header">
                     <h3>Linux Portable Tarball</h3>
-                    <span class="badge badge-sky">v0.1.0: ubuntu:24.04 · glibc 2.39+</span>
+                    <span class="badge badge-sky">debian:bookworm · glibc 2.36+</span>
                   </div>
-                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>v1.0.0</code> / <code>main</code> CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) for upcoming releases and decouples <code>jumpup</code> from <code>libnftables</code> under the OpenSSL linking exception.</p>
+                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>, built in CI on <code>debian:bookworm</code> (<code>glibc 2.36+</code>) and decoupled from <code>libnftables</code> under the OpenSSL linking exception.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-linux-x86_64.tar.xz</span></li>
-                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.18 MiB (1,235,488 B)</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-linux-x86_64.tar.xz</span></li>
+                    <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.16 MiB (1,219,068 B)</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735</span></li>
                   </ul>
                   <div class="pkg-actions">
-                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-linux-x86_64.tar.xz" target="_blank" rel="noopener noreferrer">Download .tar.xz</a>
+                    <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-linux-x86_64.tar.xz" target="_blank" rel="noopener noreferrer">Download .tar.xz</a>
                   </div>
                 </div>
                 <div class="cmd-stack">
@@ -1054,11 +1055,11 @@ sudo ./squashfs-root/install-helper.sh
                       <span class="cmd-label">Verify, extract &amp; install helper</span>
                       <button type="button" class="copy-btn" data-copy-target="cmd-portable-install">Copy</button>
                     </div>
-                    <pre class="cmd-pre" id="cmd-portable-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-linux-x86_64.tar.xz
-echo "88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090  jumpup-0.1.0-linux-x86_64.tar.xz" | sha256sum -c -
-tar -xf jumpup-0.1.0-linux-x86_64.tar.xz
-sudo ./jumpup-0.1.0-linux-x86_64/install-helper.sh
-./jumpup-0.1.0-linux-x86_64/bin/jumpup-launch</pre>
+                    <pre class="cmd-pre" id="cmd-portable-install">curl -fsSLO https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-linux-x86_64.tar.xz
+echo "e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735  jumpup-1.0.0-linux-x86_64.tar.xz" | sha256sum -c -
+tar -xf jumpup-1.0.0-linux-x86_64.tar.xz
+sudo ./jumpup-1.0.0-linux-x86_64/install-helper.sh
+./jumpup-1.0.0-linux-x86_64/bin/jumpup-launch</pre>
                   </div>
                 </div>
               </div>
@@ -1112,29 +1113,29 @@ jumpup-launch</pre>
                 <div>
                   <div class="beta-artifact-head">
                     <h4>NSIS Installer (.exe)</h4>
-                    <span class="badge">5.52 MiB · 5,785,112 B</span>
+                    <span class="badge">5.60 MiB · 5,874,495 B</span>
                   </div>
                   <p class="pkg-desc">Installs <code>jumpup.exe</code>, <code>jumpup-launch.exe</code>, and bundled runtime DLLs.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-windows-AMD64.exe</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-windows-AMD64.exe</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6</span></li>
                   </ul>
                 </div>
-                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">Download .exe (Beta)</a>
+                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">Download .exe (Beta)</a>
               </div>
               <div class="beta-artifact">
                 <div>
                   <div class="beta-artifact-head">
                     <h4>Portable Archive (.zip)</h4>
-                    <span class="badge">6.73 MiB · 7,054,873 B</span>
+                    <span class="badge">6.81 MiB · 7,138,968 B</span>
                   </div>
                   <p class="pkg-desc">Portable Windows build with <code>install-portable.ps1</code> helper script.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-windows-AMD64.zip</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-windows-AMD64.zip</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893</span></li>
                   </ul>
                 </div>
-                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">Download .zip (Beta)</a>
+                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">Download .zip (Beta)</a>
               </div>
             </div>
           </div>
@@ -1153,29 +1154,29 @@ jumpup-launch</pre>
                 <div>
                   <div class="beta-artifact-head">
                     <h4>Disk Image (.dmg)</h4>
-                    <span class="badge">6.61 MiB · 6,935,359 B</span>
+                    <span class="badge">6.71 MiB · 7,037,761 B</span>
                   </div>
                   <p class="pkg-desc">Apple Silicon <code>JumpUp.app</code> bundle with rewritten <code>.dylib</code> paths.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-macos-arm64.dmg</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-macos-arm64.dmg</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">9bc830ff9a2e238b72c17a9f4d969fca9764adcbf51ec2a18251f5b82aeefe5e</span></li>
                   </ul>
                 </div>
-                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download .dmg (Beta)</a>
+                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download .dmg (Beta)</a>
               </div>
               <div class="beta-artifact">
                 <div>
                   <div class="beta-artifact-head">
                     <h4>Tarball (.tar.gz)</h4>
-                    <span class="badge">6.58 MiB · 6,898,041 B</span>
+                    <span class="badge">6.67 MiB · 6,997,589 B</span>
                   </div>
                   <p class="pkg-desc">Portable macOS arm64 archive for CLI or custom script deployment.</p>
                   <ul class="pkg-meta-list">
-                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-macos-arm64.tar.gz</span></li>
-                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7</span></li>
+                    <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-1.0.0-macos-arm64.tar.gz</span></li>
+                    <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad</span></li>
                   </ul>
                 </div>
-                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.tar.gz" target="_blank" rel="noopener noreferrer">Download .tar.gz (Beta)</a>
+                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-macos-arm64.tar.gz" target="_blank" rel="noopener noreferrer">Download .tar.gz (Beta)</a>
               </div>
             </div>
           </div>
@@ -1183,9 +1184,11 @@ jumpup-launch</pre>
           <!-- SOURCE & ALL SHA256SUMS -->
           <div id="panel-os-source" role="tabpanel" aria-labelledby="tab-os-source" hidden>
             <div class="pkg-actions">
-              <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/archive/refs/tags/v0.1.0.tar.gz" target="_blank" rel="noopener noreferrer">Download Source (v0.1.0.tar.gz)</a>
-              <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/SHA256SUMS" target="_blank" rel="noopener noreferrer">Open Raw SHA256SUMS</a>
+              <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/Jumpup-1.0.0-source.tar.gz" target="_blank" rel="noopener noreferrer">Download Source (Jumpup-1.0.0-source.tar.gz · 6.74 MiB)</a>
+              <a class="btn" href="https://github.com/JustPirate/Jumpup/archive/refs/tags/v1.0.0.tar.gz" target="_blank" rel="noopener noreferrer">Git Tag Archive (v1.0.0.tar.gz)</a>
+              <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/SHA256SUMS" target="_blank" rel="noopener noreferrer">Open Raw SHA256SUMS</a>
             </div>
+            <div class="notice"><strong>Source &amp; Checksum Notes:</strong> <code>Jumpup-1.0.0-source.tar.gz</code> (<code>7,068,259 B</code>, SHA-256 <code>b9bff4780ca896f2b07177c9b66eb10fd680bc43250f021d6ded9ea79aedd2c4</code>) provides the GPL-2.0-only §3 source bundle. If running <code>sha256sum -c SHA256SUMS</code> locally on the Debian/Ubuntu package, note that <code>v1.0.0/SHA256SUMS</code> references <code>jumpup_1.0.0~ubuntu24.04-1_amd64.deb</code> while GitHub Releases serves the file at <code>jumpup_1.0.0.ubuntu24.04-1_amd64.deb</code>.</div>
             <div class="table-scroll">
               <table class="data-table">
                 <thead>
@@ -1201,65 +1204,65 @@ jumpup-launch</pre>
                   <tr>
                     <td>Linux (Arch)</td>
                     <td><span class="badge badge-healthy">GA</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1-x86_64.pkg.tar.zst" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-1-x86_64.pkg.tar.zst</a></td>
-                    <td class="mono-cell">1.47 MiB (1,539,937 B)</td>
-                    <td class="mono-cell"><span id="sha-row-arch">feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-arch" aria-label="Copy Arch SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-1-x86_64.pkg.tar.zst" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-1-x86_64.pkg.tar.zst</a></td>
+                    <td class="mono-cell">1.49 MiB (1,563,187 B)</td>
+                    <td class="mono-cell"><span id="sha-row-arch">28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-arch" aria-label="Copy Arch SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Linux (Debian/Ubuntu)</td>
                     <td><span class="badge badge-healthy">GA</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup_0.1.0-1_amd64.deb" target="_blank" rel="noopener noreferrer">jumpup_0.1.0-1_amd64.deb</a></td>
-                    <td class="mono-cell">0.99 MiB (1,040,644 B)</td>
-                    <td class="mono-cell"><span id="sha-row-deb">8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-deb" aria-label="Copy Debian SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup_1.0.0.ubuntu24.04-1_amd64.deb" target="_blank" rel="noopener noreferrer">jumpup_1.0.0.ubuntu24.04-1_amd64.deb</a></td>
+                    <td class="mono-cell">1.03 MiB (1,076,744 B)</td>
+                    <td class="mono-cell"><span id="sha-row-deb">5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-deb" aria-label="Copy Debian SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Linux (Fedora)</td>
                     <td><span class="badge badge-healthy">GA</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-1.fc45.x86_64.rpm" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-1.fc45.x86_64.rpm</a></td>
-                    <td class="mono-cell">1.13 MiB (1,185,153 B)</td>
-                    <td class="mono-cell"><span id="sha-row-rpm">4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-rpm" aria-label="Copy Fedora SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-1.fc45.x86_64.rpm" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-1.fc45.x86_64.rpm</a></td>
+                    <td class="mono-cell">1.17 MiB (1,231,430 B)</td>
+                    <td class="mono-cell"><span id="sha-row-rpm">fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-rpm" aria-label="Copy Fedora SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Linux (AppImage)</td>
                     <td><span class="badge badge-healthy">GA</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/JumpUp-0.1.0-x86_64.AppImage" target="_blank" rel="noopener noreferrer">JumpUp-0.1.0-x86_64.AppImage</a></td>
-                    <td class="mono-cell">8.21 MiB (8,608,248 B)</td>
-                    <td class="mono-cell"><span id="sha-row-appimage">1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-appimage" aria-label="Copy AppImage SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/JumpUp-1.0.0-x86_64.AppImage" target="_blank" rel="noopener noreferrer">JumpUp-1.0.0-x86_64.AppImage</a></td>
+                    <td class="mono-cell">8.09 MiB (8,485,368 B)</td>
+                    <td class="mono-cell"><span id="sha-row-appimage">ab66d6be4e6304f04ca7d4c26fe24b3b2f854891c959e73bc354b241ede007d5</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-appimage" aria-label="Copy AppImage SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Linux (Portable)</td>
                     <td><span class="badge badge-healthy">GA</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-linux-x86_64.tar.xz" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-linux-x86_64.tar.xz</a></td>
-                    <td class="mono-cell">1.18 MiB (1,235,488 B)</td>
-                    <td class="mono-cell"><span id="sha-row-portable">88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-portable" aria-label="Copy Portable SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-linux-x86_64.tar.xz" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-linux-x86_64.tar.xz</a></td>
+                    <td class="mono-cell">1.16 MiB (1,219,068 B)</td>
+                    <td class="mono-cell"><span id="sha-row-portable">e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-portable" aria-label="Copy Portable SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Windows (AMD64 NSIS)</td>
                     <td><span class="badge badge-caution">Beta</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-windows-AMD64.exe</a></td>
-                    <td class="mono-cell">5.52 MiB (5,785,112 B)</td>
-                    <td class="mono-cell"><span id="sha-row-win-exe">4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-exe" aria-label="Copy Windows installer SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-windows-AMD64.exe</a></td>
+                    <td class="mono-cell">5.60 MiB (5,874,495 B)</td>
+                    <td class="mono-cell"><span id="sha-row-win-exe">7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-exe" aria-label="Copy Windows installer SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Windows (AMD64 Zip)</td>
                     <td><span class="badge badge-caution">Beta</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-windows-AMD64.zip</a></td>
-                    <td class="mono-cell">6.73 MiB (7,054,873 B)</td>
-                    <td class="mono-cell"><span id="sha-row-win-zip">fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-zip" aria-label="Copy Windows zip SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-windows-AMD64.zip</a></td>
+                    <td class="mono-cell">6.81 MiB (7,138,968 B)</td>
+                    <td class="mono-cell"><span id="sha-row-win-zip">209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-zip" aria-label="Copy Windows zip SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>macOS (arm64 DMG)</td>
                     <td><span class="badge badge-caution">Beta</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-macos-arm64.dmg</a></td>
-                    <td class="mono-cell">6.61 MiB (6,935,359 B)</td>
-                    <td class="mono-cell"><span id="sha-row-mac-dmg">994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-mac-dmg" aria-label="Copy macOS DMG SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-macos-arm64.dmg</a></td>
+                    <td class="mono-cell">6.71 MiB (7,037,761 B)</td>
+                    <td class="mono-cell"><span id="sha-row-mac-dmg">9bc830ff9a2e238b72c17a9f4d969fca9764adcbf51ec2a18251f5b82aeefe5e</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-mac-dmg" aria-label="Copy macOS DMG SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>macOS (arm64 Tarball)</td>
                     <td><span class="badge badge-caution">Beta</span></td>
-                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v0.1.0/jumpup-0.1.0-macos-arm64.tar.gz" target="_blank" rel="noopener noreferrer">jumpup-0.1.0-macos-arm64.tar.gz</a></td>
-                    <td class="mono-cell">6.58 MiB (6,898,041 B)</td>
-                    <td class="mono-cell"><span id="sha-row-mac-tgz">0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-mac-tgz" aria-label="Copy macOS tarball SHA-256">Copy</button></td>
+                    <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-macos-arm64.tar.gz" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-macos-arm64.tar.gz</a></td>
+                    <td class="mono-cell">6.67 MiB (6,997,589 B)</td>
+                    <td class="mono-cell"><span id="sha-row-mac-tgz">02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-mac-tgz" aria-label="Copy macOS tarball SHA-256">Copy</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -1283,16 +1286,16 @@ jumpup-launch</pre>
                 <line x1="12" y1="3" x2="12" y2="15"></line>
               </svg>
               <span class="dropzone-title">Drop downloaded JumpUp package here or click to select</span>
-              <span class="dropzone-hint">Checks against all 9 published <code>v0.1.0</code> SHA-256 digests</span>
+              <span class="dropzone-hint">Checks against all 9 published <code>v1.0.0</code> package SHA-256 digests</span>
             </label>
             <div class="verifier-hex-col">
               <label class="config-label" for="sha-hex-input">Or paste a SHA-256 hex digest:</label>
               <div class="hex-input-row">
-                <input type="text" id="sha-hex-input" class="text-input mono" placeholder="feb62f24609a8c505126ea520f0b1a13..." autocomplete="off" spellcheck="false" />
+                <input type="text" id="sha-hex-input" class="text-input mono" placeholder="28cc2d0dcba372cd48167b06c078f8bb..." autocomplete="off" spellcheck="false" />
                 <button type="button" class="btn btn-sm" id="sha-clear-btn">Clear</button>
               </div>
               <div class="verifier-result" id="sha-verify-result" aria-live="polite">
-                Waiting for a file or 64-character SHA-256 digest to check against <code>v0.1.0/SHA256SUMS</code>.
+                Waiting for a file or 64-character SHA-256 digest to check against <code>v1.0.0/SHA256SUMS</code>.
               </div>
             </div>
           </div>
@@ -1634,7 +1637,7 @@ jumpup-launch</pre>
               <span class="badge">Release Notes</span>
               <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-chg">Quick preview</button>
             </div>
-            <div class="inline-drawer" id="doc-prev-chg" hidden>Summarizes <code>v1.0.0</code> Linux <code>x86_64</code> GA readiness (Windows/macOS Beta) and the <code>v0.1.0</code> baseline: <code>BUG-01</code>–<code>BUG-50</code> fixes, <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
+            <div class="inline-drawer" id="doc-prev-chg" hidden>Summarizes the published <code>v1.0.0</code> Linux <code>x86_64</code> GA release (with Windows/macOS Beta) and the <code>v0.1.0</code> baseline: <code>BUG-01</code>–<code>BUG-50</code> fixes, <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
           </div>
 
           <div class="doc-card" data-doc-cat="packaging" data-doc-text="project integrity rules rules.md truthfulness evidence integrity">

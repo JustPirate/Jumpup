@@ -17,18 +17,18 @@
   }
 
   /* -------------------------------------------------------------------------
-   * Official v0.1.0 SHA256SUMS Manifest (matches GitHub Releases v0.1.0)
+   * Official v1.0.0 SHA256SUMS Manifest (matches GitHub Releases v1.0.0)
    * ---------------------------------------------------------------------- */
   const RELEASE_ARTIFACTS = [
-    { filename: "jumpup-0.1.0-1-x86_64.pkg.tar.zst", platform: "Linux (Arch x86_64 · GA)", sha256: "feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a" },
-    { filename: "jumpup_0.1.0-1_amd64.deb", platform: "Linux (Debian/Ubuntu amd64 · GA)", sha256: "8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14" },
-    { filename: "jumpup-0.1.0-1.fc45.x86_64.rpm", platform: "Linux (Fedora x86_64 · GA)", sha256: "4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4" },
-    { filename: "JumpUp-0.1.0-x86_64.AppImage", platform: "Linux (AppImage x86_64 · GA)", sha256: "1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060" },
-    { filename: "jumpup-0.1.0-linux-x86_64.tar.xz", platform: "Linux (Portable tar.xz · GA)", sha256: "88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090" },
-    { filename: "jumpup-0.1.0-windows-AMD64.exe", platform: "Windows (AMD64 NSIS · Beta)", sha256: "4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe" },
-    { filename: "jumpup-0.1.0-windows-AMD64.zip", platform: "Windows (AMD64 Portable · Beta)", sha256: "fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa" },
-    { filename: "jumpup-0.1.0-macos-arm64.dmg", platform: "macOS (arm64 DMG · Beta)", sha256: "994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272" },
-    { filename: "jumpup-0.1.0-macos-arm64.tar.gz", platform: "macOS (arm64 Tarball · Beta)", sha256: "0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7" },
+    { filename: "jumpup-1.0.0-1-x86_64.pkg.tar.zst", platform: "Linux (Arch x86_64 · GA)", sha256: "28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f" },
+    { filename: "jumpup_1.0.0.ubuntu24.04-1_amd64.deb", platform: "Linux (Debian/Ubuntu amd64 · GA)", sha256: "5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252" },
+    { filename: "jumpup-1.0.0-1.fc45.x86_64.rpm", platform: "Linux (Fedora x86_64 · GA)", sha256: "fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb" },
+    { filename: "JumpUp-1.0.0-x86_64.AppImage", platform: "Linux (AppImage x86_64 · GA)", sha256: "ab66d6be4e6304f04ca7d4c26fe24b3b2f854891c959e73bc354b241ede007d5" },
+    { filename: "jumpup-1.0.0-linux-x86_64.tar.xz", platform: "Linux (Portable tar.xz · GA)", sha256: "e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735" },
+    { filename: "jumpup-1.0.0-windows-AMD64.exe", platform: "Windows (AMD64 NSIS · Beta)", sha256: "7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6" },
+    { filename: "jumpup-1.0.0-windows-AMD64.zip", platform: "Windows (AMD64 Portable · Beta)", sha256: "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893" },
+    { filename: "jumpup-1.0.0-macos-arm64.dmg", platform: "macOS (arm64 DMG · Beta)", sha256: "9bc830ff9a2e238b72c17a9f4d969fca9764adcbf51ec2a18251f5b82aeefe5e" },
+    { filename: "jumpup-1.0.0-macos-arm64.tar.gz", platform: "macOS (arm64 Tarball · Beta)", sha256: "02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad" },
   ];
 
   /* -------------------------------------------------------------------------
@@ -418,12 +418,12 @@
 
   if (heroDownloadLabel && heroPlatformBadge && heroPlatformHint) {
     if (detectedOs === "windows") {
-      heroDownloadLabel.textContent = "Download v0.1.0 for Windows (Beta)";
+      heroDownloadLabel.textContent = "Download v1.0.0 for Windows (Beta)";
       heroPlatformBadge.className = "badge badge-caution";
       heroPlatformBadge.textContent = "Windows AMD64 · Beta (NOT TESTED live)";
       heroPlatformHint.textContent = "Unsigned preview build; Linux x86_64 is the GA release.";
     } else if (detectedOs === "macos") {
-      heroDownloadLabel.textContent = "Download v0.1.0 for macOS (Beta)";
+      heroDownloadLabel.textContent = "Download v1.0.0 for macOS (Beta)";
       heroPlatformBadge.className = "badge badge-caution";
       heroPlatformBadge.textContent = "macOS arm64 · Beta (NOT TESTED live)";
       heroPlatformHint.textContent = "Ad-hoc signed preview build; Linux x86_64 is the GA release.";
@@ -752,17 +752,17 @@
   function updateSetup() {
     if (!customSetupPre) return;
     const isExtracted = currentDistro === "appimage" || currentDistro === "portable";
-    const binPrefix = currentDistro === "portable" ? "./jumpup-0.1.0-linux-x86_64/bin/" : "";
+    const binPrefix = currentDistro === "portable" ? "./jumpup-1.0.0-linux-x86_64/bin/" : "";
     const extractCmd = currentDistro === "appimage"
-      ? "./JumpUp-0.1.0-x86_64.AppImage --appimage-extract"
-      : "tar -xf jumpup-0.1.0-linux-x86_64.tar.xz";
+      ? "./JumpUp-1.0.0-x86_64.AppImage --appimage-extract"
+      : "tar -xf jumpup-1.0.0-linux-x86_64.tar.xz";
     const helperInstallCmd = currentDistro === "appimage"
       ? "sudo ./squashfs-root/install-helper.sh"
-      : "sudo ./jumpup-0.1.0-linux-x86_64/install-helper.sh";
+      : "sudo ./jumpup-1.0.0-linux-x86_64/install-helper.sh";
     const manualHelperBin = currentDistro === "appimage"
       ? "sudo ./squashfs-root/usr/libexec/jumpup/jumpup-nethelper"
       : currentDistro === "portable"
-        ? "sudo ./jumpup-0.1.0-linux-x86_64/libexec/jumpup/jumpup-nethelper"
+        ? "sudo ./jumpup-1.0.0-linux-x86_64/libexec/jumpup/jumpup-nethelper"
         : currentDistro === "arch"
           ? "sudo /usr/lib/jumpup/jumpup-nethelper"
           : "sudo /usr/libexec/jumpup/jumpup-nethelper";
@@ -784,7 +784,7 @@
 
     if (selectedLaunchMode === "app") {
       if (currentDistro === "appimage") {
-        lines.push(`${sockEnv}./JumpUp-0.1.0-x86_64.AppImage`);
+        lines.push(`${sockEnv}./JumpUp-1.0.0-x86_64.AppImage`);
       } else if (currentDistro === "portable") {
         lines.push(`${sockEnv}${binPrefix}jumpup-launch`);
       } else {
@@ -795,7 +795,7 @@
       if (isExtracted) {
         lines.push("# Note: jumpup.service applies to native distro packages; launch extracted bundle directly:");
         lines.push(currentDistro === "appimage"
-          ? `${sockEnv}./JumpUp-0.1.0-x86_64.AppImage`
+          ? `${sockEnv}./JumpUp-1.0.0-x86_64.AppImage`
           : `${sockEnv}${binPrefix}jumpup-launch`);
       } else {
         if (isManual) lines.push("systemctl --user set-environment JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock");
@@ -803,7 +803,7 @@
         lines.push("xdg-open http://jumpup.localhost:8080");
       }
     } else {
-      const d = currentDistro === "appimage" ? "./JumpUp-0.1.0-x86_64.AppImage --daemon" : `${binPrefix}jumpup`;
+      const d = currentDistro === "appimage" ? "./JumpUp-1.0.0-x86_64.AppImage --daemon" : `${binPrefix}jumpup`;
       lines.push(`${d} --ui-bind 127.0.0.1 --ui-port 8080${sockArg}`);
     }
 
@@ -844,7 +844,7 @@
     if (!clean) {
       shaVerifyResult.removeAttribute("data-status");
       const verCode = document.createElement("code");
-      verCode.textContent = "v0.1.0/SHA256SUMS";
+      verCode.textContent = "v1.0.0/SHA256SUMS";
       shaVerifyResult.replaceChildren(
         document.createTextNode("Waiting for a file or 64-character SHA-256 digest to check against "),
         verCode,
@@ -879,7 +879,7 @@
       const digestCode = document.createElement("code");
       digestCode.textContent = digest;
       const verCode = document.createElement("code");
-      verCode.textContent = "v0.1.0";
+      verCode.textContent = "v1.0.0";
       shaVerifyResult.replaceChildren(
         strong,
         document.createTextNode(" "),
@@ -982,7 +982,7 @@
 
   // Privilege Inspector
   const PRIV = {
-    core: { title: "Stage: Unprivileged Engine (jumpup)", body: "Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered in v1.0.0 (main) by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch." },
+    core: { title: "Stage: Unprivileged Engine (jumpup)", body: "Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered in v1.0.0 by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch." },
     ipc: { title: "Stage: Privilege Boundary (AF_UNIX NDJSON / pkexec --stdio)", body: "Validates strict JSON-line commands over /run/jumpup/nethelper.sock or Polkit pkexec stdin/stdout without exposing shell commands." },
     helper: { title: "Stage: Privileged Network Helper (jumpup-nethelper · CAP_NET_ADMIN)", body: "Runs isolated in /usr/lib/jumpup/jumpup-nethelper (Arch) or /usr/libexec/jumpup/jumpup-nethelper (Debian/Ubuntu/Fedora/Portable) with CAP_NET_ADMIN, programming ip rule tables 200+, nftables table inet jumpup_antileak, and ip mptcp endpoints — tearing down all rules on client exit." },
   };
@@ -997,7 +997,7 @@
 
   // Troubleshooting Wizard
   const DIAG = {
-    eperm: { title: "Exit code 77 (EX_NOPERM) on AppImage or Portable Tarball", desc: "User-space FUSE mounts (/tmp/.mount_JumpUp*) block root/pkexec access, and SquashFS cannot hold CAP_NET_ADMIN. Extract and run install-helper.sh once, or launch jumpup-nethelper --socket manually.", cmd: "./JumpUp-0.1.0-x86_64.AppImage --appimage-extract\nsudo ./squashfs-root/install-helper.sh\n./JumpUp-0.1.0-x86_64.AppImage" },
+    eperm: { title: "Exit code 77 (EX_NOPERM) on AppImage or Portable Tarball", desc: "User-space FUSE mounts (/tmp/.mount_JumpUp*) block root/pkexec access, and SquashFS cannot hold CAP_NET_ADMIN. Extract and run install-helper.sh once, or launch jumpup-nethelper --socket manually.", cmd: "./JumpUp-1.0.0-x86_64.AppImage --appimage-extract\nsudo ./squashfs-root/install-helper.sh\n./JumpUp-1.0.0-x86_64.AppImage" },
     "second-wan": { title: "Second WAN or USB tether shows 0 assigned peers", desc: "Confirm the interface holds a routable IP (link-local fe80:: only is filtered out), check health_mon port-443 probes, and inspect rp_filter (JumpUp uses loose rp_filter=2).", cmd: "ip -br addr show\nsysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter\nip rule show" },
     polkit: { title: "Polkit password prompt appears on every launch", desc: "Native packages intentionally leave jumpup-nethelper.socket disabled by default. Opt in once for zero-prompt activation.", cmd: "sudo systemctl enable --now jumpup-nethelper.socket\nsystemctl status jumpup-nethelper.socket" },
     "single-seed": { title: "Single-seeder torrent is capped at one WAN's speed", desc: "In Direct Mode (Architecture A), one peer socket traverses one WAN link. Bonding a single peer stream requires Optional MPTCP + VPS Mode (Architecture B; E8 NOT TESTED).", cmd: "sysctl net.mptcp.enabled net.mptcp.path_manager\nip mptcp endpoint show\nip mptcp limits show" },
@@ -1049,7 +1049,7 @@
     { label: "Play Failover Demo", group: "Lab", run: () => { document.getElementById("how-it-works")?.scrollIntoView(); playFailoverBtn?.click(); } },
     { label: "Scheduling & Six Core Subsystems", group: "Chapter", run: () => document.getElementById("capabilities")?.scrollIntoView() },
     { label: "Privilege Separation & Troubleshooting", group: "Chapter", run: () => document.getElementById("architecture")?.scrollIntoView() },
-    { label: "Download & Verify v0.1.0", group: "Chapter", run: () => document.getElementById("download")?.scrollIntoView() },
+    { label: "Download & Verify v1.0.0", group: "Chapter", run: () => document.getElementById("download")?.scrollIntoView() },
     { label: "Browser SHA-256 Checksum Verifier", group: "Tool", run: () => { document.getElementById("sha256-verifier")?.scrollIntoView(); window.setTimeout(() => shaHexInput?.focus(), 120); } },
     { label: "Select Windows (Beta)", group: "Download", run: () => { selectOsTab("windows"); document.getElementById("download")?.scrollIntoView(); } },
     { label: "Select macOS (Beta)", group: "Download", run: () => { selectOsTab("macos"); document.getElementById("download")?.scrollIntoView(); } },
