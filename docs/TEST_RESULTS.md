@@ -2,7 +2,7 @@
 
 **Project:** JumpUp — Multi-WAN BitTorrent Client  
 **Last Updated:** 2026-12-26  
-**Target OS:** Arch Linux (`x86_64`, Kernel `7.3.9-arch1-1` observed on `2026-12-25/26`; `7.3.6-arch1-1` on `2026-12-04`–`17`; initial baseline `7.2.11-arch1-1` on `2026-11-30`) — **v1.0 consumer release scoped as Linux-only** (existing Windows/macOS PAL code in `src/platform/{windows,macos}/` remains untouched)  
+**Target OS:** Arch Linux (`x86_64`, Kernel `7.3.9-arch1-1` observed on `2026-12-25/26`; `7.3.6-arch1-1` on `2026-12-04`–`17`; initial baseline `7.2.11-arch1-1` on `2026-11-30`) — **v1.0.0 GA scoped to Linux (`x86_64`)**; Windows and macOS remain in **Beta / Preview** (`NOT TESTED` natively)  
 **Current Gate Status:** **Phases 0–4, Section 8 Modular Web UI, Categories 2–4 Consumer Hardening, Real-World `E1` / `E1b` / `E3` (`debian-13.8.0-amd64-netinst.iso`), `jumpup_nethelper_tests` (`12/12` on `7.3.9-arch1-1`), `verify_website.mjs`, & `NetworkManager+systemd-networkd` Host Coexistence VERIFIED**; **`E2`, `E4` (official ISO completion; live 3-WAN consumer session observed in progress `2026-12-26`), `E5+E6`, `Metered_cap_usb`, `E7`, `E8` (remote MPTCP VPS), `E9`, `E10`, `wwan0`, standalone `systemd-networkd`, `mptcpd`, non-Arch distro packages, and live Windows/macOS builds & runtime remain `NOT TESTED`**.
 
 > **Verification Scope & Evidence Integrity (`RULES.md` §1 & §3.10):**  
@@ -491,3 +491,35 @@ Following the full recursive repository audit recorded in [docs/BUG_REPORT.md](B
    - When `jumpup.service` starts before an external/removable drive finishes mounting at boot, `TorrentEngine::restore_persisted_torrents()` previously dropped any saved torrent whose `save_dir` failed `create_directories`, making downloads vanish until manual daemon restart.
    - Updated `TorrentEngine` (`TorrentRecord::save_path_missing`, `config::validate_download_dir_path(dir, true)`, `reconcile_missing_save_dirs()`) to keep affected torrents loaded in a paused waiting state (`paused: true`), preserve existing `.fastresume` files (skipping overwrite on shutdown, periodic save, `pause_torrent()`, and `save_resume_data_alert`), block `resume_torrent()` / `set_all_wans_down_pause(false)` while unmounted, and automatically clear errors and resume (`save_dir_recovered`) in `pump_loop()` as soon as the path becomes available again.
    - **Full Post-Edit CTest Verification:** `ctest --test-dir build --output-on-failure` passed **`11/11`** (`102.49s`, including `EnginePersistenceTest.RestoresPausedAndAutoResumesWhenMissingSaveDirBecomesAvailable` at `608 ms` and `jumpup_engine_tests` `15.89s`). *(Note: `tests/e2e*` re-run after these final edits remains pending; the system `/usr/bin/jumpup` package `0.1.0-1` has not yet been rebuilt/reinstalled from `build/jumpup`.)*
+
+---
+
+## 8. `v1.0.0` Release Readiness Verification (`2026-12-26`)
+
+Following the `1.0.0` version baseline update (`CMakeLists.txt`, `vcpkg.json`, `src/app/main.cpp`, `src/tools/jumpup_nethelper.cpp`, packaging manifests, `.github/workflows/release.yml`, documentation, website, and test suites), all local Linux (`x86_64`) verification gates were executed on the Arch Linux host (`kernel 7.3.9-arch1-1`):
+
+- **Version Binary Smoke (`PASS`):**
+  - `./build/jumpup --version` -> `jumpup 1.0.0` (exit `0`)
+  - `./build/jumpup-nethelper --version` -> `jumpup-nethelper 1.0.0` (exit `0`)
+- **CTest Full Suite (`ctest --test-dir build --output-on-failure` — `11/11 PASS`, `100%`, `103.61s` total test time):**
+  - `jumpup_unit_tests`: `PASS` (`1.29s`)
+  - `jumpup_steer_bridge_hook_tests`: `PASS` (`1.01s`)
+  - `jumpup_nethelper_tests`: `PASS` (`2.88s`, `12` tests including unconditional `jumpup-nethelper 1.0.0` version check)
+  - `jumpup_packaging_tests`: `PASS` (`1.74s`)
+  - `jumpup_desktop_tests`: `PASS` (`0.26s`)
+  - `jumpup_mptcp_tests`: `PASS` (`0.04s`)
+  - `jumpup_ui_tests`: `PASS` (`3.14s`)
+  - `jumpup_m2_lt_tests`: `PASS` (`3.27s`)
+  - `jumpup_engine_tests`: `PASS` (`17.01s`)
+  - `jumpup_no_preload_steer_tests`: `PASS` (`0.24s`)
+  - `jumpup_daemon_tests`: `PASS` (`72.69s`)
+- **Packaging Verification (`bash tests/packaging/verify_packaging.sh` — `PASS`, exit `0`):**
+  - Verified `1.0.0` manifest consistency across `packaging/arch/PKGBUILD`, `packaging/debian/changelog`, `packaging/rpm/jumpup.spec`, `packaging/windows/jumpup.manifest`, `packaging/portable/build_portable.sh`, and `packaging/appimage/build_appimage.sh`.
+  - Built and verified `jumpup-1.0.0-linux-x86_64.tar.xz` (`$ORIGIN/../lib` `RUNPATH`, `jumpup 1.0.0`, `jumpup-nethelper 1.0.0`), `AppDir` (`--dir-only`), and `jumpup-1.0.0-1-x86_64.pkg.tar.zst` (`makepkg`).
+- **Website Verification (`node tests/website/verify_website.mjs --verbose` — `PASS`, exit `0`):**
+  - `images_verified: 9`, `anchors_verified: 61`, `hashes_verified: 9` (live `v0.1.0` `SHA256SUMS` digests retained until `v1.0.0` CI artifacts are published), `console_errors: 0`, `page_errors: 0`, `http_failures: 0`, `external_requests: 0`, zero `[Unreleased]` occurrences in `website/`, and `v1.0.0` Linux `x86_64` GA readiness confirmed.
+- **Dashboard Browser + SPA Check (`node tests/ui/verify_dashboard_browser.mjs --harness build/tests/unit/jumpup_ui_browser_harness --run-spa-check --verbose` — `PASS`, exit `0`):**
+  - `12` screenshots captured, `console_errors: 0`, `page_errors: 0`, `spa_e2e_check: "passed"`, `ws_frames: 3`, `controls_tested: true`.
+- **Explicit `NOT TESTED` Scope Preservation (`RULES.md` §1 & §3.13):**
+  - **`v1.0.0` GA Target:** **Linux (`x86_64`)** only; **Windows** and **macOS** remain designated **Beta / Preview** (unsigned / ad-hoc signed).
+  - **Hardware, Stack, CI Packaging, & Cross-OS Items Remaining `NOT TESTED`:** `E2`, `E4` (beyond the `2026-12-26` live 3-WAN consumer observation), `E5+E6`, `Metered_cap_usb`, `E7`, `E8` (remote MPTCP VPS), `E9`, `E10` (`>= 4 hours` soak), `wwan0` (dedicated cellular modem), standalone `systemd-networkd` (with `NetworkManager` disabled), `mptcpd`, CI-only `.deb`/`.rpm`/SquashFS `.AppImage` builds, and native Windows/macOS compilation, installer packaging, and runtime execution.
