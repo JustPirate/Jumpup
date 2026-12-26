@@ -136,14 +136,27 @@ def append_chunk_array(
     lines.append("};")
 
 
+def append_byte_array(lines: list[str], array_name: str, data: bytes) -> None:
+    lines.append(
+        f"inline constexpr std::array<unsigned char, {len(data)}> {array_name} = {{"
+    )
+    for offset in range(0, len(data), 16):
+        row = ", ".join(f"0x{b:02x}" for b in data[offset : offset + 16])
+        comma = "," if offset + 16 < len(data) else ""
+        lines.append(f"    {row}{comma}")
+    lines.append("};")
+
+
 def render_hpp(
     html_chunks: list[str],
     svg_chunks: list[str],
     manifest_chunks: list[str],
+    icon_192_bytes: bytes,
+    icon_512_bytes: bytes,
 ) -> str:
     lines: list[str] = [
         "// GENERATED FILE — DO NOT EDIT DIRECTLY.",
-        "// Source: src/ui/assets/{index.html,dashboard.css,dashboard.js,manifest.webmanifest}, packaging/icons/jumpup.svg",
+        "// Source: src/ui/assets/{index.html,dashboard.css,dashboard.js,manifest.webmanifest,icon-192.png,icon-512.png}, packaging/icons/jumpup.svg",
         "// Sync command: python3 tools/sync_dashboard_assets.py",
         "#pragma once",
         "",
@@ -164,6 +177,10 @@ def render_hpp(
     append_chunk_array(
         lines, "kManifestWebmanifestChunks", manifest_chunks, MANIFEST_RAW_DELIM
     )
+    lines.append("")
+    append_byte_array(lines, "kIcon192PngBytes", icon_192_bytes)
+    lines.append("")
+    append_byte_array(lines, "kIcon512PngBytes", icon_512_bytes)
     lines.extend(
         [
             "",
@@ -199,6 +216,18 @@ def render_hpp(
             "    return assembled;",
             "}",
             "",
+            "[[nodiscard]] inline std::string_view icon_192_png() {",
+            "    return std::string_view(",
+            "        reinterpret_cast<const char*>(detail::kIcon192PngBytes.data()),",
+            "        detail::kIcon192PngBytes.size());",
+            "}",
+            "",
+            "[[nodiscard]] inline std::string_view icon_512_png() {",
+            "    return std::string_view(",
+            "        reinterpret_cast<const char*>(detail::kIcon512PngBytes.data()),",
+            "        detail::kIcon512PngBytes.size());",
+            "}",
+            "",
             "}  // namespace jumpup::ui",
             "",
         ]
@@ -215,23 +244,31 @@ def main() -> int:
     assets_dir = repo_root / "src" / "ui" / "assets"
     svg_path = repo_root / "packaging" / "icons" / "jumpup.svg"
     manifest_path = assets_dir / "manifest.webmanifest"
+    icon_192_path = assets_dir / "icon-192.png"
+    icon_512_path = assets_dir / "icon-512.png"
     hpp_path = repo_root / "src" / "ui" / "dashboard_assets.hpp"
 
     assembled_html = assemble_html(assets_dir)
     svg_text = load_raw_asset(svg_path, SVG_RAW_DELIM)
     manifest_text = load_raw_asset(manifest_path, MANIFEST_RAW_DELIM, validate_json=True)
+    icon_192_bytes = icon_192_path.read_bytes()
+    icon_512_bytes = icon_512_path.read_bytes()
 
     html_chunks = split_utf8_chunks(assembled_html, raw_delim=RAW_DELIM)
     svg_chunks = split_utf8_chunks(svg_text, raw_delim=SVG_RAW_DELIM)
     manifest_chunks = split_utf8_chunks(manifest_text, raw_delim=MANIFEST_RAW_DELIM)
 
-    expected = render_hpp(html_chunks, svg_chunks, manifest_chunks)
+    expected = render_hpp(
+        html_chunks, svg_chunks, manifest_chunks, icon_192_bytes, icon_512_bytes
+    )
 
     total_chunks = len(html_chunks) + len(svg_chunks) + len(manifest_chunks)
     total_bytes = (
         len(assembled_html.encode("utf-8"))
         + len(svg_text.encode("utf-8"))
         + len(manifest_text.encode("utf-8"))
+        + len(icon_192_bytes)
+        + len(icon_512_bytes)
     )
 
     if args.check:

@@ -12,14 +12,28 @@
 <header class="cmd-bar">
   <div class="cmd-bar-main">
     <div class="cmd-brand">
-      <svg class="brand-mark" width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M4 20L14 14L24 20" opacity="0.55"></path>
-        <path d="M4 14L14 9L24 14" opacity="0.8"></path>
-        <path d="M14 4V24"></path>
-        <path d="M9.5 8.5L14 4L18.5 8.5"></path>
-        <circle cx="4" cy="20" r="1.5" fill="currentColor" stroke="none"></circle>
-        <circle cx="24" cy="20" r="1.5" fill="currentColor" stroke="none"></circle>
-        <circle cx="14" cy="24" r="1.5" fill="currentColor" stroke="none"></circle>
+      <svg class="brand-mark" width="26" height="26" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="brandBg" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#0d0d11"/>
+            <stop offset="100%" stop-color="#000000"/>
+          </linearGradient>
+          <linearGradient id="brandLeft" x1="55%" y1="5%" x2="42%" y2="95%">
+            <stop offset="0%" stop-color="#ffb18b"/>
+            <stop offset="52%" stop-color="#e789ae"/>
+            <stop offset="74%" stop-color="#b8a3db"/>
+            <stop offset="100%" stop-color="#8dc5e6"/>
+          </linearGradient>
+          <linearGradient id="brandRight" x1="45%" y1="5%" x2="58%" y2="95%">
+            <stop offset="0%" stop-color="#65b5f2"/>
+            <stop offset="35%" stop-color="#8ea6e2"/>
+            <stop offset="62%" stop-color="#e089b4"/>
+            <stop offset="100%" stop-color="#ff9e7d"/>
+          </linearGradient>
+        </defs>
+        <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#brandBg)" stroke="#27272e" stroke-width="2"/>
+        <path d="M 63.00 30.46 Q 63.00 28.26 61.20 29.52 L 25.97 54.39 Q 24.17 55.65 26.37 55.76 L 43.97 56.65 Q 45.76 56.74 44.47 58.00 L 22.15 79.69 Q 20.00 81.78 20.00 84.78 L 20.00 96.42 Q 20.00 99.02 22.25 97.71 L 60.58 75.39 Q 63.00 73.98 63.00 71.18 Z" fill="url(#brandLeft)"/>
+        <path d="M 65.00 30.46 Q 65.00 28.26 66.80 29.52 L 102.03 54.39 Q 103.83 55.65 101.63 55.76 L 84.03 56.65 Q 82.24 56.74 83.53 58.00 L 105.85 79.69 Q 108.00 81.78 108.00 84.78 L 108.00 96.42 Q 108.00 99.02 105.75 97.71 L 67.42 75.39 Q 65.00 73.98 65.00 71.18 Z" fill="url(#brandRight)"/>
       </svg>
       <h1 class="brand-title">JumpUp</h1>
       <span id="ws-badge" class="pill pill-warn"><span class="dot"></span><span id="ws-status-text">Connecting…</span></span>

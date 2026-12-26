@@ -338,9 +338,33 @@ struct ParsedBindAddr {
 
 common::Result<ParsedBindAddr> parse_numeric_bind_addr(std::string_view bind_ip,
                                                        uint16_t port) {
-    std::string effective =
-        (bind_ip == "localhost") ? std::string("127.0.0.1")
-                                 : std::string(bind_ip);
+    auto eq_ci_localhost = [](std::string_view s) noexcept {
+        constexpr std::string_view kLocalhost = "localhost";
+        if (s.size() != kLocalhost.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            const char c = (s[i] >= 'A' && s[i] <= 'Z')
+                               ? static_cast<char>(s[i] + ('a' - 'A'))
+                               : s[i];
+            if (c != kLocalhost[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    bool bracketed_v6 = false;
+    std::string effective;
+    if (eq_ci_localhost(bind_ip)) {
+        effective = "127.0.0.1";
+    } else if (bind_ip.size() >= 2u && bind_ip.front() == '[' &&
+               bind_ip.back() == ']') {
+        bracketed_v6 = true;
+        effective = std::string(bind_ip.substr(1u, bind_ip.size() - 2u));
+    } else {
+        effective = std::string(bind_ip);
+    }
     if (effective.empty()) {
         return common::Result<ParsedBindAddr>::err(
             EINVAL, "bind address must not be empty");
@@ -348,7 +372,8 @@ common::Result<ParsedBindAddr> parse_numeric_bind_addr(std::string_view bind_ip,
 
     ParsedBindAddr out{};
     sockaddr_in sin4{};
-    if (::inet_pton(AF_INET, effective.c_str(), &sin4.sin_addr) == 1) {
+    if (!bracketed_v6 &&
+        ::inet_pton(AF_INET, effective.c_str(), &sin4.sin_addr) == 1) {
         sin4.sin_family = AF_INET;
         sin4.sin_port = htons(port);
         std::memcpy(&out.storage, &sin4, sizeof(sin4));
@@ -600,105 +625,6 @@ struct HttpResponse {
     }
 };
 
-std::optional<HttpResponse> validate_and_prepare_save_dir(
-    std::string_view raw,
-    bool create_if_missing,
-    std::string& out_normalized) {
-    const auto check_res = config::validate_download_dir_path(raw, false);
-    if (!check_res) {
-        return HttpResponse::friendly_errno_error(
-            400, "Bad Request", check_res.error().err_no,
-            check_res.error().message);
-    }
-    if (!check_res.value().is_absolute()) {
-        return HttpResponse::json_error(
-            400, "Bad Request",
-            "Download directory must be an absolute path");
-    }
-    if (create_if_missing) {
-        const auto dir_res = config::validate_download_dir_path(raw, true);
-        if (!dir_res) {
-            return HttpResponse::friendly_errno_error(
-                400, "Bad Request", dir_res.error().err_no,
-                dir_res.error().message);
-        }
-        out_normalized = dir_res.value().string();
-    } else {
-        out_normalized = check_res.value().string();
-    }
-    return std::nullopt;
-}
-
-std::string getenv_nonempty_str(const char* name) {
-    if (name == nullptr) {
-        return {};
-    }
-    const char* val = std::getenv(name);
-    if (val == nullptr || val[0] == '\0') {
-        return {};
-    }
-    return std::string(val);
-}
-
-bool is_dir_writable(const std::filesystem::path& dir) noexcept {
-#if defined(_WIN32)
-    return ::_waccess(dir.c_str(), 2) == 0;
-#else
-    return ::access(dir.c_str(), W_OK | X_OK) == 0;
-#endif
-}
-
-std::optional<std::filesystem::path> expand_browse_path(std::string_view raw) {
-    if (raw.empty()) {
-        return std::nullopt;
-    }
-    std::string home = getenv_nonempty_str("HOME");
-#if defined(_WIN32)
-    if (home.empty()) {
-        home = getenv_nonempty_str("USERPROFILE");
-    }
-#endif
-    if (raw == "~") {
-        if (home.empty()) {
-            return std::nullopt;
-        }
-        return std::filesystem::path(home);
-    }
-    if (raw.rfind("~/", 0) == 0
-#if defined(_WIN32)
-        || raw.rfind("~\\", 0) == 0
-#endif
-    ) {
-        if (home.empty()) {
-            return std::nullopt;
-        }
-        std::string sub(raw.substr(2));
-        while (!sub.empty() && (sub.front() == '/'
-#if defined(_WIN32)
-                                || sub.front() == '\\'
-#endif
-                                )) {
-            sub.erase(sub.begin());
-        }
-        return sub.empty() ? std::filesystem::path(home)
-                           : (std::filesystem::path(home) / sub);
-    }
-    return std::filesystem::path(raw);
-}
-
-struct BrowseShortcut {
-    std::string label;
-    std::string path;
-};
-
-struct NativePickerResult {
-    bool ok = false;
-    bool cancelled = false;
-    int err_no = 0;
-    std::string error{};
-    std::string path{};
-};
-
 #if defined(_WIN32)
 std::wstring utf8_to_wide(std::string_view utf8) {
     if (utf8.empty()) {
@@ -739,7 +665,126 @@ std::string wide_to_utf8(std::wstring_view wide) {
     }
     return out;
 }
+#endif
 
+std::filesystem::path path_from_utf8(std::string_view utf8) {
+#if defined(_WIN32)
+    const std::wstring w = utf8_to_wide(utf8);
+    return w.empty() ? std::filesystem::path(utf8) : std::filesystem::path(w);
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
+
+std::string path_to_utf8(const std::filesystem::path& p) {
+#if defined(_WIN32)
+    const std::string utf8 = wide_to_utf8(p.wstring());
+    return utf8.empty() ? p.string() : utf8;
+#else
+    return p.string();
+#endif
+}
+
+std::optional<HttpResponse> validate_and_prepare_save_dir(
+    std::string_view raw,
+    bool create_if_missing,
+    std::string& out_normalized) {
+    const auto check_res = config::validate_download_dir_path(raw, false);
+    if (!check_res) {
+        return HttpResponse::friendly_errno_error(
+            400, "Bad Request", check_res.error().err_no,
+            check_res.error().message);
+    }
+    if (!check_res.value().is_absolute()) {
+        return HttpResponse::json_error(
+            400, "Bad Request",
+            "Download directory must be an absolute path");
+    }
+    if (create_if_missing) {
+        const auto dir_res = config::validate_download_dir_path(raw, true);
+        if (!dir_res) {
+            return HttpResponse::friendly_errno_error(
+                400, "Bad Request", dir_res.error().err_no,
+                dir_res.error().message);
+        }
+        out_normalized = path_to_utf8(dir_res.value());
+    } else {
+        out_normalized = path_to_utf8(check_res.value());
+    }
+    return std::nullopt;
+}
+
+std::string getenv_nonempty_str(const char* name) {
+    if (name == nullptr) {
+        return {};
+    }
+    const char* val = std::getenv(name);
+    if (val == nullptr || val[0] == '\0') {
+        return {};
+    }
+    return std::string(val);
+}
+
+bool is_dir_writable(const std::filesystem::path& dir) noexcept {
+#if defined(_WIN32)
+    return ::_waccess(dir.c_str(), 2) == 0;
+#else
+    return ::access(dir.c_str(), W_OK | X_OK) == 0;
+#endif
+}
+
+std::optional<std::filesystem::path> expand_browse_path(std::string_view raw) {
+    if (raw.empty()) {
+        return std::nullopt;
+    }
+    std::string home = getenv_nonempty_str("HOME");
+#if defined(_WIN32)
+    if (home.empty()) {
+        home = getenv_nonempty_str("USERPROFILE");
+    }
+#endif
+    if (raw == "~") {
+        if (home.empty()) {
+            return std::nullopt;
+        }
+        return path_from_utf8(home);
+    }
+    if (raw.rfind("~/", 0) == 0
+#if defined(_WIN32)
+        || raw.rfind("~\\", 0) == 0
+#endif
+    ) {
+        if (home.empty()) {
+            return std::nullopt;
+        }
+        std::string sub(raw.substr(2));
+        while (!sub.empty() && (sub.front() == '/'
+#if defined(_WIN32)
+                                || sub.front() == '\\'
+#endif
+                                )) {
+            sub.erase(sub.begin());
+        }
+        return sub.empty() ? path_from_utf8(home)
+                           : (path_from_utf8(home) / path_from_utf8(sub));
+    }
+    return path_from_utf8(raw);
+}
+
+struct BrowseShortcut {
+    std::string label;
+    std::string path;
+};
+
+struct NativePickerResult {
+    bool ok = false;
+    bool cancelled = false;
+    int err_no = 0;
+    std::string error{};
+    std::string path{};
+};
+
+#if defined(_WIN32)
 std::vector<std::string> collect_windows_drive_roots() {
     std::vector<std::string> roots;
     const DWORD needed = ::GetLogicalDriveStringsW(0, nullptr);
@@ -890,7 +935,7 @@ std::vector<BrowseShortcut> collect_browse_shortcuts() {
         if (ec || norm.empty()) {
             norm = p.lexically_normal();
         }
-        const std::string s = norm.string();
+        const std::string s = path_to_utf8(norm);
         if (seen.insert(s).second) {
             out.push_back(BrowseShortcut{std::move(label), s});
         }
@@ -903,11 +948,11 @@ std::vector<BrowseShortcut> collect_browse_shortcuts() {
     }
 #endif
     if (!home_str.empty()) {
-        const std::filesystem::path home(home_str);
+        const std::filesystem::path home = path_from_utf8(home_str);
         try_add("Home", home);
         const std::string xdg_dl = getenv_nonempty_str("XDG_DOWNLOAD_DIR");
         if (!xdg_dl.empty()) {
-            try_add("Downloads", std::filesystem::path(xdg_dl));
+            try_add("Downloads", path_from_utf8(xdg_dl));
         }
         try_add("Downloads", home / "Downloads");
         try_add("Desktop", home / "Desktop");
@@ -917,11 +962,7 @@ std::vector<BrowseShortcut> collect_browse_shortcuts() {
 
 #if defined(_WIN32)
     for (const auto& drive : collect_windows_drive_roots()) {
-        const std::wstring wdrive = utf8_to_wide(drive);
-        const std::filesystem::path dp =
-            wdrive.empty() ? std::filesystem::path(drive)
-                           : std::filesystem::path(wdrive);
-        try_add(drive, dp);
+        try_add(drive, path_from_utf8(drive));
     }
 #else
     std::vector<std::filesystem::path> mount_roots = {
@@ -2845,6 +2886,19 @@ private:
             return r;
         }
 
+        if (raw_path == "/icon-192.png" || raw_path == "/icon-512.png") {
+            if (method != "GET") {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            HttpResponse r{};
+            r.status_code = 200;
+            r.status_text = "OK";
+            r.content_type = "image/png";
+            r.body = std::string(raw_path == "/icon-192.png" ? icon_192_png()
+                                                             : icon_512_png());
+            return r;
+        }
+
         const auto segs_opt = split_and_decode_path(raw_path);
         if (!segs_opt.has_value()) {
             return HttpResponse::json_error(400, "Bad Request",
@@ -2880,8 +2934,7 @@ private:
              method == "POST");
         const bool is_public_api =
             (segs.size() == 4u && resource == "auth" &&
-             ((segs[3] == "status" && method == "GET") || is_login_route ||
-              (segs[3] == "logout" && method == "POST")));
+             ((segs[3] == "status" && method == "GET") || is_login_route));
 
         if (auth_required && !is_public_api && !auth_ctx.authenticated) {
             return HttpResponse::json_error(401, "Unauthorized",
@@ -4507,7 +4560,8 @@ private:
                     const auto cfg_snap = deps.config_mgr->snapshot();
                     std::vector<std::filesystem::path> candidates;
                     if (!cfg_snap.general.save_dir.empty()) {
-                        std::filesystem::path p(cfg_snap.general.save_dir);
+                        std::filesystem::path p =
+                            path_from_utf8(cfg_snap.general.save_dir);
                         while (!p.empty()) {
                             candidates.push_back(p);
                             const auto parent = p.parent_path();
@@ -4519,23 +4573,20 @@ private:
                     }
                     const std::string def_dl = config::default_save_dir();
                     if (!def_dl.empty()) {
-                        candidates.emplace_back(def_dl);
+                        candidates.push_back(path_from_utf8(def_dl));
                     }
                     if (const std::string home = getenv_nonempty_str("HOME");
                         !home.empty()) {
-                        candidates.emplace_back(home);
+                        candidates.push_back(path_from_utf8(home));
                     }
 #if defined(_WIN32)
                     if (const std::string prof =
                             getenv_nonempty_str("USERPROFILE");
                         !prof.empty()) {
-                        candidates.emplace_back(prof);
+                        candidates.push_back(path_from_utf8(prof));
                     }
                     for (const auto& drive : collect_windows_drive_roots()) {
-                        const std::wstring wdrive = utf8_to_wide(drive);
-                        candidates.push_back(
-                            wdrive.empty() ? std::filesystem::path(drive)
-                                           : std::filesystem::path(wdrive));
+                        candidates.push_back(path_from_utf8(drive));
                     }
                     candidates.emplace_back("C:\\");
 #else
@@ -4574,7 +4625,8 @@ private:
                         if (!it->is_directory(dec) || dec) {
                             continue;
                         }
-                        const std::string name = it->path().filename().string();
+                        const std::string name =
+                            path_to_utf8(it->path().filename());
                         if (name.empty()) {
                             continue;
                         }
@@ -4582,7 +4634,7 @@ private:
                             continue;
                         }
                         dirs.push_back(DirItem{
-                            name, it->path().string(),
+                            name, path_to_utf8(it->path()),
                             is_dir_writable(it->path())});
                         if (dirs.size() >= kMaxBrowseEntries) {
                             break;
@@ -4602,7 +4654,7 @@ private:
                 std::string parent_str;
                 const auto parent = target_dir.parent_path();
                 if (!parent.empty() && parent != target_dir) {
-                    parent_str = parent.string();
+                    parent_str = path_to_utf8(parent);
                 }
 #if defined(_WIN32)
                 else if (target_dir == target_dir.root_path()) {
@@ -4640,7 +4692,7 @@ private:
                 }
 
                 stats::JsonObject res_obj;
-                res_obj.emplace("current_path", target_dir.string());
+                res_obj.emplace("current_path", path_to_utf8(target_dir));
                 res_obj.emplace("parent_path", std::move(parent_str));
                 res_obj.emplace("writable", is_dir_writable(target_dir));
                 res_obj.emplace("available_bytes", avail_bytes);
@@ -4710,16 +4762,18 @@ private:
                     return *err_resp;
                 }
                 std::error_code ec;
-                if (!std::filesystem::is_directory(parent_norm, ec) || ec) {
+                const std::filesystem::path parent_path =
+                    path_from_utf8(parent_norm);
+                if (!std::filesystem::is_directory(parent_path, ec) || ec) {
                     return HttpResponse::friendly_errno_error(
                         404, "Not Found", ENOENT,
                         "Parent directory does not exist");
                 }
                 const std::filesystem::path target =
-                    std::filesystem::path(parent_norm) / name_raw;
+                    parent_path / path_from_utf8(name_raw);
                 std::string created_norm;
                 if (auto err_resp = validate_and_prepare_save_dir(
-                        target.string(), true, created_norm);
+                        path_to_utf8(target), true, created_norm);
                     err_resp.has_value()) {
                     return *err_resp;
                 }
@@ -4773,7 +4827,7 @@ private:
                                     std::error_code ec;
                                     if (std::filesystem::is_directory(*exp, ec) &&
                                         !ec) {
-                                        initial_path = exp->string();
+                                        initial_path = path_to_utf8(*exp);
                                     }
                                 }
                             }
@@ -4783,7 +4837,8 @@ private:
                 {
                     std::error_code ec;
                     if (initial_path.empty() ||
-                        !std::filesystem::is_directory(initial_path, ec) ||
+                        !std::filesystem::is_directory(
+                            path_from_utf8(initial_path), ec) ||
                         ec) {
                         initial_path = getenv_nonempty_str("HOME");
 #if defined(_WIN32)
@@ -5598,12 +5653,16 @@ private:
                 auto& c = *ws_clients[i];
                 const auto rev = pfds[ws_start + i].revents;
 #if defined(_WIN32)
-                if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (rev & (POLLERR | POLLNVAL)) {
                     c.evict = true;
                     continue;
                 }
                 if (rev & POLLRDNORM) {
                     read_ws_client(c);
+                }
+                if (!c.evict && (rev & POLLHUP) && c.send_queue.empty()) {
+                    c.evict = true;
+                    continue;
                 }
                 if (!c.evict && ((rev & POLLWRNORM) || !c.send_queue.empty())) {
                     flush_ws_client(c);

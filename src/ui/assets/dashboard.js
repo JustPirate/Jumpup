@@ -2,8 +2,8 @@
   "use strict";
 
   var API_BASE = "/api/v1/";
-  var WAN_PALETTE_DARK = ["#83B69A", "#C5A46D", "#7FA4BA", "#CF8580", "#A99AC8", "#95A87D"];
-  var WAN_PALETTE_LIGHT = ["#275E3E", "#7A5F33", "#2E5B73", "#94322D", "#5D4886", "#4B6434"];
+  var WAN_PALETTE_DARK = ["#5CC990", "#68A8E8", "#E6A852", "#E37A76", "#B392F0", "#45C7D4", "#ED8448", "#E283BE"];
+  var WAN_PALETTE_LIGHT = ["#1E6B43", "#1F5E9C", "#9A5B0E", "#A6342F", "#6241A8", "#166E78", "#A44611", "#9B2F71"];
 
   var state = {
     theme: "dark",
@@ -134,8 +134,13 @@
     return v.toFixed(v >= 100 ? 0 : (v >= 10 ? 1 : 2)) + " " + units[idx];
   }
 
-  function fmtRate(bps) {
-    return fmtBytes(bps) + "/s";
+  function fmtRate(bytesPerSec) {
+    return fmtBytes(bytesPerSec) + "/s";
+  }
+
+  function bitsPerSecToBytesPerSec(bps) {
+    var n = Number(bps);
+    return isFinite(n) && n > 0 ? (n / 8) : 0;
   }
 
   function fmtSpeedPreview(kib) {
@@ -401,6 +406,17 @@
     return inf.enabled !== false && st !== "DISABLED_BY_USER" && st !== "DOWN";
   }
 
+  function isPausedPhysicalConnection(inf) {
+    if (!inf) return false;
+    var st = String(inf.state || "DOWN").toUpperCase();
+    if (inf.enabled !== false && st !== "DISABLED_BY_USER") return false;
+    var typ = String(inf.type || "").toLowerCase();
+    if (typ === "virtual" || typ === "loopback") return false;
+    var hasAddr = (Array.isArray(inf.ipv4_addrs) && inf.ipv4_addrs.length > 0) ||
+      (Array.isArray(inf.ipv6_addrs) && inf.ipv6_addrs.length > 0);
+    return Boolean(inf.carrier_up) || hasAddr;
+  }
+
   function countActiveConnections(list) {
     var arr = Array.isArray(list) ? list : [];
     var active = 0;
@@ -462,24 +478,73 @@
 
   function assignWanSlots(ifaces) {
     var palLen = WAN_PALETTE_DARK.length;
-    var used = Object.create(null);
-    var keys = Object.keys(state.wanColorSlot);
-    for (var k = 0; k < keys.length; k++) {
-      used[state.wanColorSlot[keys[k]]] = true;
-    }
+    var activeNames = Object.create(null);
+    var ordered = [];
     for (var i = 0; i < ifaces.length; i++) {
-      var name = ifaces[i].ifname || ifaces[i].name;
-      if (!name || state.wanColorSlot[name] !== undefined) continue;
-      var h = 0;
-      for (var c = 0; c < name.length; c++) h = (h * 31 + name.charCodeAt(c)) >>> 0;
-      var slot = h % palLen;
-      var tries = 0;
-      while (used[slot] && tries < palLen) {
-        slot = (slot + 1) % palLen;
-        tries++;
+      var inf = ifaces[i];
+      var name = inf && (inf.ifname || inf.name);
+      if (!name) continue;
+      var active = isConnectionActive(inf) || Boolean(inf.is_eligible_wan);
+      if (active) activeNames[name] = true;
+      ordered.push({ name: name, priority: active ? 0 : 1 });
+    }
+    ordered.sort(function(a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+    });
+
+    var activeUsed = Object.create(null);
+    for (var a = 0; a < ordered.length; a++) {
+      if (ordered[a].priority !== 0) break;
+      var nm = ordered[a].name;
+      if (state.wanColorSlot[nm] !== undefined) {
+        var existingSlot = state.wanColorSlot[nm] % palLen;
+        if (!activeUsed[existingSlot]) {
+          activeUsed[existingSlot] = true;
+          continue;
+        }
+        delete state.wanColorSlot[nm];
       }
-      state.wanColorSlot[name] = slot;
-      used[slot] = true;
+    }
+
+    var allCounts = [];
+    for (var s = 0; s < palLen; s++) allCounts.push(0);
+    var prevKeys = Object.keys(state.wanColorSlot);
+    for (var k = 0; k < prevKeys.length; k++) {
+      var kn = prevKeys[k];
+      var sl = state.wanColorSlot[kn] % palLen;
+      if (activeNames[kn]) allCounts[sl]++;
+    }
+
+    for (var j = 0; j < ordered.length; j++) {
+      var item = ordered[j];
+      if (state.wanColorSlot[item.name] !== undefined &&
+          (item.priority !== 0 || activeUsed[state.wanColorSlot[item.name] % palLen])) {
+        continue;
+      }
+      var h = 0;
+      for (var c = 0; c < item.name.length; c++) h = (h * 31 + item.name.charCodeAt(c)) >>> 0;
+      var bestSlot = h % palLen;
+      if (item.priority === 0) {
+        var tries = 0;
+        while (activeUsed[bestSlot] && tries < palLen) {
+          bestSlot = (bestSlot + 1) % palLen;
+          tries++;
+        }
+        activeUsed[bestSlot] = true;
+        allCounts[bestSlot]++;
+      } else {
+        var minCount = allCounts[bestSlot];
+        for (var t = 1; t < palLen; t++) {
+          var cand = (h + t) % palLen;
+          if (allCounts[cand] < minCount) {
+            minCount = allCounts[cand];
+            bestSlot = cand;
+          }
+        }
+        allCounts[bestSlot]++;
+      }
+      state.wanColorSlot[item.name] = bestSlot;
     }
   }
 
@@ -721,8 +786,8 @@
     for (var i = 0; i < ifaces.length; i++) {
       var iface = ifaces[i];
       var name = iface.ifname || iface.name || ("iface" + i);
-      var rx = Math.max(0, Number(iface.rx_bps) || 0);
-      var tx = Math.max(0, Number(iface.tx_bps) || 0);
+      var rx = bitsPerSecToBytesPerSec(iface.rx_bps);
+      var tx = bitsPerSecToBytesPerSec(iface.tx_bps);
       entry.byIface[name] = { rx: rx, tx: tx };
       entry.dlTotal += rx;
       entry.ulTotal += tx;
@@ -890,7 +955,7 @@
         var inf = ifaces[l];
         var lName = inf.ifname || inf.name || ("iface" + l);
         var lLabel = friendlyIfaceLabel(inf);
-        var rate = isDl ? (Number(inf.rx_bps) || 0) : (Number(inf.tx_bps) || 0);
+        var rate = isDl ? bitsPerSecToBytesPerSec(inf.rx_bps) : bitsPerSecToBytesPerSec(inf.tx_bps);
         var item = makeEl("span", "legend-item");
         item.title = lLabel + " (" + lName + ")";
         var sw = makeEl("span", "swatch");
@@ -1120,7 +1185,7 @@
 
     var maxLinkRx = 1;
     for (var m = 0; m < ifaces.length; m++) {
-      var rxm = Number(ifaces[m].rx_bps) || 0;
+      var rxm = bitsPerSecToBytesPerSec(ifaces[m].rx_bps);
       if (rxm > maxLinkRx) maxLinkRx = rxm;
     }
 
@@ -1140,9 +1205,9 @@
       var col = down ? "var(--border-strong)" : wanColor(name, i);
       var cy = areaTop + i * slotH + slotH / 2;
       var by = cy - boxH / 2;
-      var rx = Number(inf.rx_bps) || 0;
-      var tx = Number(inf.tx_bps) || 0;
-      var activeFlow = !down && (rx + tx) > 500;
+      var rx = bitsPerSecToBytesPerSec(inf.rx_bps);
+      var tx = bitsPerSecToBytesPerSec(inf.tx_bps);
+      var activeFlow = !down && (rx + tx) > 64;
       var strokeW = down ? 1.1 : (1.6 + (rx / maxLinkRx) * 3.0);
 
       var leftFrac = count === 1 ? 0.5 : (i / (count - 1));
@@ -1587,8 +1652,8 @@
     ref.root.classList.toggle("wan-node-filtered", isFiltered);
     ref.selectBtn.setAttribute("aria-pressed", isFiltered ? "true" : "false");
 
-    var rx = Number(iface.rx_bps) || 0;
-    var tx = Number(iface.tx_bps) || 0;
+    var rx = bitsPerSecToBytesPerSec(iface.rx_bps);
+    var tx = bitsPerSecToBytesPerSec(iface.tx_bps);
     ref.rxEl.textContent = "\u2193 " + fmtRate(rx);
     ref.txEl.textContent = "\u2191 " + fmtRate(tx);
 
@@ -1869,8 +1934,8 @@
     ref.stBadge.className = hs.cls;
     ref.stBadge.textContent = hs.label;
 
-    var rx = Number(iface.rx_bps) || 0;
-    var tx = Number(iface.tx_bps) || 0;
+    var rx = bitsPerSecToBytesPerSec(iface.rx_bps);
+    var tx = bitsPerSecToBytesPerSec(iface.tx_bps);
     ref.dlEl.textContent = "\u2193 " + fmtRate(rx);
     ref.ulEl.textContent = "\u2191 " + fmtRate(tx);
 
@@ -1901,8 +1966,8 @@
     ref.kvMacMtu.textContent = (iface.mac_addr || "--") + " / " + (iface.mtu || 0);
     ref.kvLink.textContent = "admin " + (iface.admin_up ? "up" : "down") + ", carrier " + (iface.carrier_up ? "up" : "down");
 
-    ref.kvTorrentTraffic.textContent = "\u2193 " + fmtRate(iface.torrent_rx_bps || 0) + " \u2191 " + fmtRate(iface.torrent_tx_bps || 0);
-    ref.kvBgTraffic.textContent = "\u2193 " + fmtRate(iface.background_rx_bps || 0) + " \u2191 " + fmtRate(iface.background_tx_bps || 0);
+    ref.kvTorrentTraffic.textContent = "\u2193 " + fmtRate(bitsPerSecToBytesPerSec(iface.torrent_rx_bps)) + " \u2191 " + fmtRate(bitsPerSecToBytesPerSec(iface.torrent_tx_bps));
+    ref.kvBgTraffic.textContent = "\u2193 " + fmtRate(bitsPerSecToBytesPerSec(iface.background_rx_bps)) + " \u2191 " + fmtRate(bitsPerSecToBytesPerSec(iface.background_tx_bps));
     ref.kvTotals.textContent = "\u2193 " + fmtBytes(iface.total_rx_bytes || 0) + " \u2191 " + fmtBytes(iface.total_tx_bytes || 0);
     ref.kvPeerBreakdown.textContent = (iface.established_peers || 0) + " established, " + (iface.connecting_peers || 0) + " connecting";
     ref.kvBlockLat.textContent = (Number(iface.ewma_block_latency_ms) || 0).toFixed(0) + " ms";
@@ -1971,7 +2036,7 @@
         sw.style.background = wanColor(name, idx);
         btn.appendChild(sw);
         btn.appendChild(document.createTextNode(label + " \u00b7 "));
-        btn.appendChild(makeEl("span", "mono", fmtRate(inf.rx_bps || 0)));
+        btn.appendChild(makeEl("span", "mono", fmtRate(bitsPerSecToBytesPerSec(inf.rx_bps))));
         btn.addEventListener("click", function() {
           toggleWanFilter(name);
         });
@@ -2011,6 +2076,7 @@
     }
 
     var inactiveCount = 0;
+    var pausedHiddenCount = 0;
     var railSeen = Object.create(null);
     var matSeen = Object.create(null);
 
@@ -2050,10 +2116,16 @@
     for (var i = 0; i < state.interfaces.length; i++) {
       var iface = state.interfaces[i];
       var name = iface.ifname || iface.name || ("iface" + i);
-      var isActivePort = Boolean(activeMap[name]);
-      if (!isActivePort) inactiveCount++;
+      var isConnUp = isConnectionActive(iface);
+      var isToggled = Boolean(state.sessionToggledWans[name]);
+      if (!isConnUp) {
+        inactiveCount++;
+        if (!state.showInactiveWans && !isToggled && isPausedPhysicalConnection(iface)) {
+          pausedHiddenCount++;
+        }
+      }
 
-      if (railList && isActivePort) {
+      if (railList && (isConnUp || isToggled)) {
         railSeen[name] = true;
         var railRef = state.railNodes[name];
         if (!railRef) {
@@ -2064,7 +2136,7 @@
         updateWanRailNode(railRef, iface, i);
       }
 
-      if (grid && (isActivePort || state.showInactiveWans || state.sessionToggledWans[name])) {
+      if (grid && (isConnUp || state.showInactiveWans || isToggled)) {
         matSeen[name] = true;
         var matRef = state.matrixRefs[name];
         if (!matRef) {
@@ -2097,10 +2169,22 @@
     }
 
     if (summary) {
-      summary.textContent = activeList.length + " active" + (inactiveCount > 0 ? (" \u00b7 " + inactiveCount + " inactive hidden") : "");
+      var hiddenNote = "";
+      if (inactiveCount > 0) {
+        if (state.showInactiveWans) {
+          hiddenNote = " \u00b7 " + inactiveCount + " inactive shown";
+        } else if (pausedHiddenCount > 0) {
+          var otherInactive = inactiveCount - pausedHiddenCount;
+          hiddenNote = " \u00b7 " + pausedHiddenCount + " paused" +
+            (otherInactive > 0 ? (", " + otherInactive + " inactive") : "") + " hidden";
+        } else {
+          hiddenNote = " \u00b7 " + inactiveCount + " inactive hidden";
+        }
+      }
+      summary.textContent = activeConnsCount + " active" + hiddenNote;
     }
     if (railSummary) {
-      railSummary.textContent = activeList.length + " active";
+      railSummary.textContent = activeConnsCount + " active";
     }
     if (wanKpiSub) {
       wanKpiSub.textContent = activeConnsCount + " / " + state.interfaces.length + " connections active";
@@ -2124,11 +2208,13 @@
     renderTrafficFlow();
   }
 
-  function renderInterfaces(list) {
+  function renderInterfaces(list, recordSample) {
     state.interfaces = Array.isArray(list) ? list : [];
     state.interfacesLoaded = true;
     assignWanSlots(state.interfaces);
-    pushWanHistorySample(state.interfaces);
+    if (recordSample) {
+      pushWanHistorySample(state.interfaces);
+    }
     syncActiveInterfaceViews();
     updateAllDownBanner();
     if ($("onboarding-modal") && !$("onboarding-modal").classList.contains("hidden") && state.onboardingStep === 2) {
@@ -2456,9 +2542,11 @@
     if (btnRm) btnRm.classList.remove("hidden");
   }
 
-  function renderTorrents(list) {
+  function renderTorrents(list, recordSample) {
     state.torrents = Array.isArray(list) ? list : [];
-    recordTorrentHistories(state.torrents);
+    if (recordSample) {
+      recordTorrentHistories(state.torrents);
+    }
 
     var counts = {
       all: state.torrents.length,
@@ -2984,8 +3072,8 @@
       shareTd.appendChild(makeEl("span", "mono", pct.toFixed(0) + "%"));
       tr.appendChild(shareTd);
 
-      tr.appendChild(makeEl("td", "mono", iface ? fmtRate(iface.rx_bps || 0) : "--"));
-      tr.appendChild(makeEl("td", "mono", iface ? fmtRate(iface.tx_bps || 0) : "--"));
+      tr.appendChild(makeEl("td", "mono", iface ? fmtRate(bitsPerSecToBytesPerSec(iface.rx_bps)) : "--"));
+      tr.appendChild(makeEl("td", "mono", iface ? fmtRate(bitsPerSecToBytesPerSec(iface.tx_bps)) : "--"));
       tbody.appendChild(tr);
     }
   }
@@ -3645,12 +3733,59 @@
   function renderOnboardingWans() {
     var listEl = $("onb-wan-list");
     if (!listEl) return;
-    listEl.innerHTML = "";
     var ifaces = state.interfaces || [];
     if (!ifaces.length) {
+      listEl.innerHTML = "";
       listEl.appendChild(makeEl("div", "empty-cell", "No connections detected yet. Downloads stay paused until a connection is available."));
       return;
     }
+
+    var existingCards = listEl.querySelectorAll("[data-onb-iface]");
+    var canReuse = existingCards.length === ifaces.length;
+    if (canReuse) {
+      for (var c = 0; c < ifaces.length; c++) {
+        var expectedName = ifaces[c].ifname || ifaces[c].name || "unknown";
+        if (existingCards[c].getAttribute("data-onb-iface") !== expectedName) {
+          canReuse = false;
+          break;
+        }
+      }
+    }
+
+    if (canReuse) {
+      for (var idx = 0; idx < ifaces.length; idx++) {
+        var updIface = ifaces[idx];
+        var updCard = existingCards[idx];
+        var updSt = String(updIface.state || "DOWN").toUpperCase();
+        var updDisabled = updIface.enabled === false || updSt === "DISABLED_BY_USER";
+        var updMetered = Boolean(updIface.metered || updIface.is_metered);
+        var updLimitBytes = Number(updIface.metered_limit_bytes) || ((Number(updIface.metered_cap_mb) || 0) * 1048576);
+        var updCapMb = Math.round(updLimitBytes / 1048576);
+        var updHs = humanWanState(updSt, updIface.enabled);
+
+        var badgeEl = updCard.querySelector("[data-onb-badge]");
+        if (badgeEl) {
+          badgeEl.className = updHs.cls;
+          badgeEl.textContent = updHs.label;
+        }
+        var toggleEl = updCard.querySelector("[data-onb-toggle]");
+        if (toggleEl && !toggleEl.disabled) {
+          toggleEl.className = updDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger";
+          toggleEl.textContent = updDisabled ? "Enable" : "Pause";
+        }
+        var metEl = updCard.querySelector("[data-onb-metered]");
+        if (metEl && document.activeElement !== metEl && !metEl.disabled) {
+          metEl.checked = updMetered;
+        }
+        var capEl = updCard.querySelector("[data-onb-cap]");
+        if (capEl && document.activeElement !== capEl && capEl.dataset.dirty !== "1") {
+          capEl.value = String(updCapMb);
+        }
+      }
+      return;
+    }
+
+    listEl.innerHTML = "";
     for (var i = 0; i < ifaces.length; i++) {
       (function(iface) {
         var name = iface.ifname || iface.name || "unknown";
@@ -3671,14 +3806,26 @@
         stack.appendChild(makeEl("span", "iface-sub", name));
         left.appendChild(stack);
         var hs = humanWanState(wanSt, iface.enabled);
-        left.appendChild(makeEl("span", hs.cls, hs.label));
+        var badge = makeEl("span", hs.cls, hs.label);
+        badge.setAttribute("data-onb-badge", "1");
+        left.appendChild(badge);
         top.appendChild(left);
 
         var btnEn = makeEl("button", isDisabled ? "btn btn-sm btn-success" : "btn btn-sm btn-danger", isDisabled ? "Enable" : "Pause");
         btnEn.type = "button";
         btnEn.setAttribute("data-onb-toggle", name);
         btnEn.addEventListener("click", async function() {
-          var action = isDisabled ? "enable" : "disable";
+          var liveIface = null;
+          for (var li = 0; li < state.interfaces.length; li++) {
+            var curI = state.interfaces[li];
+            if ((curI.ifname || curI.name) === name || (curI.native_id && curI.native_id === routeId)) {
+              liveIface = curI;
+              break;
+            }
+          }
+          var liveSt = String((liveIface && liveIface.state) || "DOWN").toUpperCase();
+          var liveDisabled = (liveIface && liveIface.enabled === false) || liveSt === "DISABLED_BY_USER";
+          var action = liveDisabled ? "enable" : "disable";
           btnEn.disabled = true;
           try {
             var upd = await apiJson("/api/v1/interfaces/" + encodeURIComponent(routeId) + "/" + action, "POST", {});
@@ -3707,6 +3854,7 @@
         var metChk = document.createElement("input");
         metChk.type = "checkbox";
         metChk.checked = isMetered;
+        metChk.setAttribute("data-onb-metered", "1");
         metLbl.appendChild(metChk);
         metLbl.appendChild(document.createTextNode("Limit data usage (Metered)"));
         ctrls.appendChild(metLbl);
@@ -3717,6 +3865,10 @@
         capInp.type = "number";
         capInp.min = "0";
         capInp.value = String(capMb);
+        capInp.setAttribute("data-onb-cap", "1");
+        capInp.addEventListener("input", function() {
+          capInp.dataset.dirty = "1";
+        });
         capWrap.appendChild(capInp);
         var btnSaveMeter = makeEl("button", "btn btn-sm", "Apply");
         btnSaveMeter.type = "button";
@@ -3731,6 +3883,7 @@
               is_metered: Boolean(metChk.checked),
               metered_limit_bytes: mb * 1048576
             });
+            delete capInp.dataset.dirty;
             if (upd) {
               for (var k = 0; k < state.interfaces.length; k++) {
                 var cur = state.interfaces[k];
@@ -4304,7 +4457,7 @@
   async function refreshTorrents() {
     try {
       var d = await apiJson("/api/v1/torrents", "GET");
-      renderTorrents(Array.isArray(d) ? d : (d && d.torrents) || []);
+      renderTorrents(Array.isArray(d) ? d : (d && d.torrents) || [], true);
     } catch (_e) {}
   }
 
@@ -4344,8 +4497,8 @@
     if (state.daemonStopped || (state.authRequired && !state.authenticated)) return;
     var anyOk = false;
     if (tasks[0].status === "fulfilled" && tasks[0].value) { anyOk = true; renderStatus(tasks[0].value); }
-    if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value); }
-    if (tasks[2].status === "fulfilled" && tasks[2].value) { anyOk = true; renderTorrents(tasks[2].value.torrents || tasks[2].value); }
+    if (tasks[1].status === "fulfilled" && tasks[1].value) { anyOk = true; renderInterfaces(tasks[1].value.interfaces || tasks[1].value, true); }
+    if (tasks[2].status === "fulfilled" && tasks[2].value) { anyOk = true; renderTorrents(tasks[2].value.torrents || tasks[2].value, true); }
     if (tasks[3].status === "fulfilled" && tasks[3].value) { anyOk = true; renderAlerts(tasks[3].value.alerts || []); }
     if (tasks[4].status === "fulfilled" && tasks[4].value) { anyOk = true; renderMptcp(tasks[4].value); }
     if (tasks[5].status === "fulfilled" && tasks[5].value) { anyOk = true; renderGeneralSettings(tasks[5].value); }
@@ -4363,8 +4516,8 @@
   function applySnapshot(snap) {
     if (!snap || typeof snap !== "object") return;
     if (snap.status) renderStatus(snap.status);
-    if (snap.interfaces) renderInterfaces(snap.interfaces);
-    if (snap.torrents) renderTorrents(snap.torrents);
+    if (snap.interfaces) renderInterfaces(snap.interfaces, true);
+    if (snap.torrents) renderTorrents(snap.torrents, true);
     if (snap.alerts) renderAlerts(snap.alerts);
     if (snap.mptcp) renderMptcp(snap.mptcp);
     updateHeaderStatusBadge();
