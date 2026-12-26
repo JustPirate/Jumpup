@@ -2311,7 +2311,54 @@ async function verifyLowBandwidthAndFallback(cdp, log) {
     restored.datasetLb === "false" && restored.vidVisible && restored.fbHidden && restored.preload === "metadata",
     `Failed to restore normal video mode after fallback check: ${JSON.stringify(restored)}`
   );
-  log("Low-bandwidth mode and <video> error fallback poster/storyboard verified");
+
+  // 3. Simulate <source:last-of-type> DOM error event (no 404 network request) to verify fallback poster/storyboard
+  const srcErrFallback = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const lastSrc = document.querySelector("#tour-video source:last-of-type");
+    const fb = document.getElementById("tour-fallback-poster");
+    const fbImg = fb ? fb.querySelector("img") : null;
+    const status = document.getElementById("low-bandwidth-status");
+    if (!vid || !lastSrc || !fb) return { ok: false, reason: "missing video, source:last-of-type, or fallback" };
+    lastSrc.dispatchEvent(new Event("error"));
+    return {
+      ok: !fb.hidden && Boolean(fbImg && fbImg.complete && fbImg.naturalWidth > 0),
+      vidHidden: vid.hidden,
+      statusText: (status?.textContent || "").trim(),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  })()`);
+  assert(
+    srcErrFallback.ok &&
+      srcErrFallback.vidHidden &&
+      srcErrFallback.statusText === "Poster Fallback" &&
+      !srcErrFallback.overflow,
+    `<video> source:last-of-type error fallback check failed: ${JSON.stringify(srcErrFallback)}`
+  );
+  await checkResponsiveGeometry(cdp, "desktop-source-error-fallback");
+
+  // Restore normal video mode cleanly after source error test
+  await cdp.eval(`document.getElementById("tour-fallback-load-btn")?.click()`);
+  await sleep(120);
+  const srcRestored = await cdp.eval(`(() => {
+    const vid = document.getElementById("tour-video");
+    const fb = document.getElementById("tour-fallback-poster");
+    if (vid && !vid.paused) vid.pause();
+    return {
+      datasetLb: document.documentElement.dataset.lowBandwidth,
+      vidVisible: Boolean(vid && !vid.hidden),
+      fbHidden: Boolean(fb && fb.hidden),
+      preload: vid ? vid.getAttribute("preload") || vid.preload : "",
+    };
+  })()`);
+  assert(
+    srcRestored.datasetLb === "false" &&
+      srcRestored.vidVisible &&
+      srcRestored.fbHidden &&
+      srcRestored.preload === "metadata",
+    `Failed to restore normal video mode after source fallback check: ${JSON.stringify(srcRestored)}`
+  );
+  log("Low-bandwidth mode and <video>/<source> error fallback poster/storyboard verified");
 }
 
 async function verifyMobileTouchTargets(cdp, label) {
@@ -2569,6 +2616,18 @@ async function main() {
       }));
       const badImgs = imgs.filter(i => !i.complete || i.naturalWidth <= 0 || i.alt.trim().length === 0);
 
+      const seenIds = new Set();
+      const duplicateIds = [];
+      for (const el of document.querySelectorAll("[id]")) {
+        const id = el.id;
+        if (!id) continue;
+        if (seenIds.has(id)) {
+          if (!duplicateIds.includes(id)) duplicateIds.push(id);
+        } else {
+          seenIds.add(id);
+        }
+      }
+
       const anchors = [...document.querySelectorAll("a[href]")].map(a => a.getAttribute("href") || "");
       const badAnchors = [];
       for (const href of anchors) {
@@ -2667,6 +2726,7 @@ async function main() {
       return {
         imgCount: imgs.length,
         badImgs,
+        duplicateIds,
         anchorCount: anchors.length,
         badAnchors,
         badResourceAttrs,
@@ -2687,6 +2747,10 @@ async function main() {
     assert(
       assetReport.badImgs.length === 0,
       `Image integrity failed: ${JSON.stringify(assetReport.badImgs)}`
+    );
+    assert(
+      assetReport.duplicateIds.length === 0,
+      `Duplicate HTML id attributes found: ${assetReport.duplicateIds.join(", ")}`
     );
     assert(
       assetReport.badAnchors.length === 0,
@@ -3416,13 +3480,35 @@ async function main() {
     );
   } finally {
     if (cdp) {
+      await cdp.send("Browser.close").catch(() => {});
       await cdp.close();
     }
     await stopChild(braveProc);
     if (serverObj && serverObj.server) {
       await new Promise((resolve) => serverObj.server.close(resolve));
     }
-    fs.rmSync(braveProfileDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(braveProfileDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+    } catch (cleanupErr) {
+      await sleep(150);
+      try {
+        fs.rmSync(braveProfileDir, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 100,
+        });
+      } catch (retryErr) {
+        process.stderr.write(
+          `[verify_website:warn] Best-effort cleanup of ${braveProfileDir} incomplete: ${retryErr && retryErr.message ? retryErr.message : String(retryErr)}\n`
+        );
+      }
+    }
   }
 }
 
