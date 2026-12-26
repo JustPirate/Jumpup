@@ -1,10 +1,10 @@
 # JumpUp Packaging & Release Distribution Guide
 
-**Platform Scope:** **Linux** (`x86_64`) is the v1.0 GA target platform. **Windows** (`x64` MSVC + `vcpkg`, NSIS `.exe` + portable `.zip`) and **macOS** (AppleClang + Homebrew, `JumpUp.app` + `.dmg`/`.tar.gz`) packaging rules, presets (`CMakePresets.json`), `vcpkg.json`, and release jobs are **Beta / Preview**; live native Windows/macOS builds, installers (`.exe`/`.dmg`), and runtime execution remain **`NOT TESTED`** on the Arch Linux host (and are currently unsigned/ad-hoc signed — SmartScreen/Gatekeeper warnings apply).
+**Platform Scope:** **Linux** (`x86_64`) is the `v1.0.0` General Availability (GA) target platform. **Windows** (`x64` MSVC + `vcpkg`, NSIS `.exe` + portable `.zip`) and **macOS** (AppleClang + Homebrew, `JumpUp.app` + `.dmg`/`.tar.gz`) packaging rules, presets (`CMakePresets.json`), `vcpkg.json`, and release jobs are **Beta / Preview**; live native Windows/macOS builds, installers (`.exe`/`.dmg`), and runtime execution remain **`NOT TESTED`** on the Arch Linux host (and are currently unsigned/ad-hoc signed — SmartScreen/Gatekeeper warnings apply).
 
 **License:** **`GPL-2.0-only`** (`LICENSE`) with an **OpenSSL Linking Exception** for non-`libnftables` targets (`THIRD_PARTY_NOTICES.md`). `libnftables` (`GPL-2.0-only`) is strictly isolated inside `jumpup-nethelper` (zero OpenSSL linkage), while `jumpup` communicates via IPC. All packages install both `LICENSE` and `THIRD_PARTY_NOTICES.md`, and `release.yml` bundles the corresponding source tarball (`Jumpup-<ver>-source.tar.gz`).
 
-**Base Version Preservation:** `CMakeLists.txt` (`project(jumpup VERSION 0.1.0 LANGUAGES CXX)`) and `--version` strings (`jumpup 0.1.0`) remain pinned to `0.1.0` for unit test invariants, while tag-driven release builds override package versions (`pkgver`, `debian/changelog`, `Version:`, `build_portable.sh --version`, `build_appimage.sh --version`) from the `v*` tag at package-build time.
+**Base Version Baseline:** `CMakeLists.txt` (`project(jumpup VERSION 1.0.0 LANGUAGES CXX)`) and `--version` strings (`jumpup 1.0.0`, `jumpup-nethelper 1.0.0`) match the `1.0.0` release baseline and unit/packaging test invariants, while tag-driven release builds still support overriding package versions (`pkgver`, `debian/changelog`, `Version:`, `build_portable.sh --version`, `build_appimage.sh --version`) from the `v*` tag at package-build time.
 
 ---
 
@@ -47,7 +47,7 @@ systemctl --user enable --now jumpup.service
 
 ### 2.2 Arch Linux (`packaging/arch/PKGBUILD` & `packaging/arch/jumpup.install`)
 
-- **Package metadata:** `pkgname=jumpup`, `pkgver=0.1.0`, `pkgrel=1`, `arch=('x86_64')`, `license=('GPL-2.0-only')`, `options=('!debug')`.
+- **Package metadata:** `pkgname=jumpup`, `pkgver=1.0.0`, `pkgrel=1`, `arch=('x86_64')`, `license=('GPL-2.0-only')`, `options=('!debug')`.
 - **Dependencies:**
   - `depends`: `boost-libs`, `curl`, `hicolor-icon-theme`, `iproute2`, `libmnl`, `libtorrent-rasterbar`, `nftables`, `openssl`, `polkit`, `systemd-libs`, `tomlplusplus`, `xdg-utils`, `zlib`
   - `makedepends`: `boost`, `cmake`, `ninja`, `pkgconf`, `systemd`
@@ -60,10 +60,10 @@ systemctl --user enable --now jumpup.service
 
 ```bash
 WORKDIR=$(mktemp -d)
-git archive --format=tar.gz --prefix=Jumpup-0.1.0/ -o "$WORKDIR/jumpup-0.1.0.tar.gz" HEAD
+git archive --format=tar.gz --prefix=Jumpup-1.0.0/ -o "$WORKDIR/jumpup-1.0.0.tar.gz" HEAD
 cp packaging/arch/PKGBUILD packaging/arch/jumpup.install "$WORKDIR/"
 (cd "$WORKDIR" && makepkg -s --noconfirm)
-# Output: $WORKDIR/jumpup-0.1.0-1-x86_64.pkg.tar.zst
+# Output: $WORKDIR/jumpup-1.0.0-1-x86_64.pkg.tar.zst
 ```
 
 ---
@@ -118,7 +118,7 @@ cpack --config build-deb/CPackConfig.cmake -G DEB
 
 ```bash
 rpmdev-setuptree
-git archive --format=tar.gz --prefix=Jumpup-0.1.0/ -o ~/rpmbuild/SOURCES/jumpup-0.1.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=Jumpup-1.0.0/ -o ~/rpmbuild/SOURCES/jumpup-1.0.0.tar.gz HEAD
 cp packaging/rpm/jumpup.spec ~/rpmbuild/SPECS/
 sudo dnf builddep -y ~/rpmbuild/SPECS/jumpup.spec
 rpmbuild -ba ~/rpmbuild/SPECS/jumpup.spec
@@ -168,7 +168,7 @@ rpmbuild -ba ~/rpmbuild/SPECS/jumpup.spec
 
 ## 4. Automated Release Pipeline (`.github/workflows/release.yml`)
 
-The release workflow runs on `v*` tag pushes and manual `workflow_dispatch` (with `tag` input, e.g., `v0.1.0`):
+The release workflow runs on `v*` tag pushes and manual `workflow_dispatch` (with `tag` input, e.g., `v1.0.0`):
 
 1. **Source staging:** Linux jobs validate `VERSION="${TAG#v}"` and create a deterministic `Jumpup-${VERSION}.tar.gz` from `HEAD` via `git archive` (Windows/macOS jobs check out directly and pass `-DCPACK_PACKAGE_VERSION="$VERSION"`).
 2. **Parallel build jobs:**

@@ -137,10 +137,10 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 
 ---
 
-### 7. Cross-Platform Portability (v1.0 Consumer Release: Linux-Only; Post-v1.0 Windows & macOS Readiness Tracked in §15)
+### 7. Cross-Platform Portability (`v1.0.0` GA: Linux `x86_64`; Windows & macOS Beta / Preview Tracked in §15)
 - [x] Platform abstraction layer interface definitions (`include/jumpup/platform/interfaces.hpp`, `platform.hpp`, `types.hpp`)
 - [x] Common platform dispatch mechanism (`src/platform/common/platform_dispatch.cpp`, `types.cpp`)
-- [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder) — **Primary & verified platform for v1.0 consumer release**
+- [x] Linux PAL backend (`src/platform/linux/`: discovery, bw counters, probe transport, route controller, socket binder) — **Primary & verified GA platform for `v1.0.0` Linux `x86_64` release**
 - [x] Windows PAL backend (`src/platform/windows/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Hardened in §15 (WFP path resolution, route cleanup, tray/notifications); native builds & runtime **`NOT TESTED`** on Linux host*
 - [x] macOS PAL backend (`src/platform/macos/`: discovery, bw counters, probe transport, route controller, socket binder, antileak) — *Hardened in §15 (`pf` source-IP + UID scoping, IPv6 socket binding, tray/notifications); native builds & runtime **`NOT TESTED`** on Linux host*
 - [x] Cross-platform Web Dashboard and configuration management *(Implemented portably via Winsock2/Named Pipes & POSIX sockets/`AF_UNIX`; verified on Linux; Windows/macOS builds **`NOT TESTED`**)*
@@ -204,7 +204,7 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 - [ ] **Alternative Network Stack Verification**
   - [ ] `NetworkManager+systemd-networkd` coexistence (`ju-sd0`) verified live on `2026-12-25`; standalone `systemd-networkd` (with `NetworkManager` disabled) and `mptcpd` remain **`NOT TESTED`**
 - [x] **Windows & macOS Release Scope Decision**
-  - [x] **v1.0 GA release explicitly scoped to Linux (`x86_64`)**; Windows and macOS PAL & packaging builds are designated **Beta / Preview** (`NOT TESTED` on native hardware, unsigned/ad-hoc signed)
+  - [x] **`v1.0.0` GA release explicitly scoped to Linux (`x86_64`)**; Windows and macOS PAL & packaging builds remain designated **Beta / Preview** (`NOT TESTED` on native hardware, unsigned/ad-hoc signed)
 
 ---
 
@@ -278,3 +278,13 @@ All entries strictly comply with [RULES.md](RULES.md) (truthfulness, no fabricat
 - [x] Audited all `303/303` non-`.git` files and cataloged `50` findings (`15` High, `16` Medium, `19` Low) in `docs/BUG_REPORT.md`
 - [x] Resolved `BUG-01`–`BUG-50` plus cross-WAN kernel `RST` protection (`CrossIfaceSourceGuard` under `BUG-15`) and added regression unit coverage across `12` test suites (`jumpup_unit_tests` `189/189`)
 - [x] Re-verified on Arch Linux (`GCC 16.2.1` & `Clang 23.1.7` `129/129` targets `0` warnings, `10/10` CTest suites `-E jumpup_nethelper_tests`, `11/11` `jumpup_nethelper_tests` `-RealBinaryStartupRecoveryAcrossModes`, `4/4` `netns` integration scripts, `6/6` targeted `tests/e2e`, `6/6` targeted `tests/e2e_full`, `verify_dashboard_browser.mjs --run-spa-check`, and `tests/packaging/verify_packaging.sh`; Windows/macOS and `.deb`/`.rpm`/`.AppImage` remain `NOT TESTED` natively)
+
+---
+
+### 17. `v1.0.0` Release Preparation (`Linux x86_64` GA; Windows/macOS Beta / Preview)
+- [x] Bump repository base version from `0.1.0` to `1.0.0` across `CMakeLists.txt`, `vcpkg.json`, `jumpup`, `jumpup-nethelper`, packaging manifests (`PKGBUILD`, `debian/changelog`, `rpm/jumpup.spec`, `windows/jumpup.manifest`, `portable/build_portable.sh`, `appimage/build_appimage.sh`), and `.github/workflows/release.yml`
+- [x] Finalize `CHANGELOG.md` (`## [1.0.0] — 2026-12-26`) and align `docs/PACKAGING.md`, `PRODUCT.md`, and `TODO.md` for `v1.0.0` Linux `x86_64` GA readiness (retaining live `v0.1.0` GitHub Release downloads & 9 `SHA256SUMS` digests until `v1.0.0` CI artifacts are published; zero fabricated `v1.0.0` hashes)
+- [x] Run final `1.0.0` local verification gates (`ctest`, `tests/packaging/verify_packaging.sh`, `tests/website/verify_website.mjs`, `tests/ui/verify_dashboard_browser.mjs --run-spa-check`) and record observed outputs in `docs/TEST_RESULTS.md` §8 (`PASS` on `2026-12-26`)
+- [ ] Post-tag CI & unexecuted verification items remaining explicitly **`NOT TESTED`** locally:
+  - Hardware & stack gaps: `E2`, `E4` (formal official-ISO completion), `E5+E6`, `Metered`, `E7`, `E8` (remote MPTCP VPS), `E9`, `E10` (`>= 4h` soak), `wwan0`, standalone `systemd-networkd` (with `NetworkManager` disabled), and `mptcpd`
+  - CI & native cross-platform gaps: `.deb` (`dpkg-buildpackage`), `.rpm` (`rpmbuild`), SquashFS `.AppImage` (`appimagetool`), `v1.0.0` `.github/workflows/release.yml` artifact publishing, and native Windows/macOS builds, installers, and runtime tests

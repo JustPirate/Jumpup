@@ -7,18 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-26
+
 ### Added
+- Public JumpUp showcase website (`website/`): self-contained static landing page with self-hosted assets/fonts, interactive routing schematic, Linux launch/privilege customizer, client-side Web Crypto `SHA256SUMS` verifier, `peer_sched` weight explorer, filterable evidence ledger, troubleshooting wizard, showcase tour media (`tools/generate_website_media.py`), and headless browser verification (`tests/website/verify_website.mjs`)
 - Brand logo & cross-platform app icons (`docs/assets/jumpup-logo*.png`, `packaging/icons/jumpup.{svg,ico,icns}`, Web UI `.brand-mark`, `/icon-192.png` & `/icon-512.png` PWA manifest icons, and SNI `IconPixmap` fallback in `src/platform/linux/tray_sni.cpp`)
 - `THIRD_PARTY_NOTICES.md` with explicit OpenSSL linking exception for non-`libnftables` targets and corresponding-source archive bundling in `.github/workflows/release.yml`
 - Strict `0600`/`0700` file permissions in `config::save_config()` and `0600` POSIX permissions on `TelemetryStream` `AF_UNIX` sockets
 - IPv4 non-usable WAN filtering (`0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255`) in `is_usable_wan_ipv4()`
 
 ### Changed
+- Bumped repository base version from `0.1.0` to `1.0.0` across `CMakeLists.txt`, `vcpkg.json`, `jumpup`, `jumpup-nethelper`, packaging manifests (`PKGBUILD`, `debian/changelog`, `rpm/jumpup.spec`, `windows/jumpup.manifest`, `portable/build_portable.sh`, `appimage/build_appimage.sh`), and `.github/workflows/release.yml`
+- Scoped `v1.0.0` General Availability (GA) to **Linux (`x86_64`)**; Windows and macOS builds remain designated **Beta / Preview** (`NOT TESTED` natively, unsigned / ad-hoc signed)
 - Decoupled `jumpup` daemon binary from `jumpup_platform_linux_fw` / `libnftables` (`cmake/daemon.cmake`, `src/app/main.cpp`), routing all Linux `ip rule`/`nftables` operations through `jumpup-nethelper` (including direct `--stdio` spawn when elevated)
 - Updated `packaging/desktop/jumpup.desktop.in` `OpenWebUI` action to invoke `jumpup-launch` instead of hardcoding `xdg-open http://127.0.0.1:8080`
-- Switched Linux portable/AppImage CI builds (`release.yml`) to `debian:bookworm` (`glibc 2.36`) with pinned `appimagetool` `1.9.1` SHA-256 verification and `~ubuntu24.04` `.deb` versioning; scoped v1.0 GA to Linux (`x86_64`) with Windows/macOS builds designated **Beta / Preview**
+- Switched Linux portable/AppImage CI builds (`release.yml`) to `debian:bookworm` (`glibc 2.36`) with pinned `appimagetool` `1.9.1` SHA-256 verification and `~ubuntu24.04` `.deb` versioning
 
 ### Fixed
+- **`systemd-networkd` inspection & `netns` isolation (`2026-12-25`):** Fixed `/run/systemd/netif/links/<ifindex>` inspection when `IFNAME` is omitted on modern `systemd`, requiring a managed `ADMIN_STATE` (`OPER_STATE` preferred for detail) and guarding against foreign network namespace `/run` mislabeling
+- **`save_dir` mount-recovery persistence (`2026-12-26`):** Restored torrents as paused (`save_path_missing`) when `save_dir` is unmounted/unavailable at startup, preserving `.fastresume` state and automatically resuming via `pump_loop()` once the storage path becomes available
+- **Web UI link byte-rates & `DEGRADED` resume (`2026-12-26`):** Converted `bw_meter` bits/sec link telemetry to bytes/sec in dashboard charts and connection cards, expanded the WAN palette to 8 colors prioritizing active/eligible links, kept session-paused links visible, and cleared `all_wans_down_paused_` when a WAN recovers to `DEGRADED`
+- **Cross-platform `libtorrent` & CI/packaging fixes:** Added `include/jumpup/common/lt_compat.hpp` compatibility helpers, isolated macOS `io_context` visibility/symbol leaks, and hardened Windows/macOS/Debian CI & CPack packaging flows
 - **Audit Bugfix Pass (`BUG-01`–`BUG-50`, [docs/BUG_REPORT.md](docs/BUG_REPORT.md)):**
   - **Socket steering & DNS/RST anti-leak (`BUG-01`, `BUG-02`, `BUG-15`, `BUG-42`):** Added `sendto()`, `sendmsg()`, and `getaddrinfo()` hooks (`libjumpup_steer.so` now exports `9` symbols) plus `CrossIfaceSourceGuard` (`RouteManager`/`nftables_builder`) to block DNS leaks and orphaned cross-WAN kernel TCP `RST` packets in consumer mode; fixed `::ffff:a.b.c.d` MPTCP redirect and high-FD (`>= 65536`) `HookKind::Close` tracking.
   - **Thread-safety & lifecycle races (`BUG-03`–`BUG-09`, `BUG-17`–`BUG-20`, `BUG-32`, `BUG-33`, `BUG-40`):** Serialized `RecoveryManager::execute_actions()`, fixed `MptcpManager` probe/lifecycle/fwmark cleanup races, ordered `NetDiscover::start()` initial sync & cleared stale `cached_gateways_`, offloaded Linux/Windows tray callbacks so `stop()` from callbacks is safe and restartable, and fixed Windows WFP transaction staging (`WinAntiLeakController`) & watcher synchronization (`WinNetDiscovery`).
@@ -69,4 +78,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code of Conduct (Contributor Covenant v2.1)
 - Security policy
 
-[Unreleased]: https://github.com/JustPirate/Jumpup/commits/main
+[Unreleased]: https://github.com/JustPirate/Jumpup/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/JustPirate/Jumpup/compare/v0.1.0...v1.0.0
+[0.1.0]: https://github.com/JustPirate/Jumpup/releases/tag/v0.1.0
