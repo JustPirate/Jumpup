@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -575,11 +576,24 @@ bool equals_ascii_ci(std::string_view a, std::string_view b) noexcept {
 }
 
 std::optional<std::string> get_env_nonempty(const char* name) {
+#if defined(_WIN32)
+    char* raw = nullptr;
+    std::size_t len = 0;
+    if (::_dupenv_s(&raw, &len, name) != 0 || raw == nullptr) {
+        return std::nullopt;
+    }
+    std::unique_ptr<char, decltype(&std::free)> guard(raw, &std::free);
+    if (raw[0] == '\0') {
+        return std::nullopt;
+    }
+    return std::string(raw);
+#else
     const char* val = std::getenv(name);
     if (val == nullptr || val[0] == '\0') {
         return std::nullopt;
     }
     return std::string(val);
+#endif
 }
 
 common::Result<bool> read_bool(const toml::node& node,
@@ -2074,7 +2088,9 @@ common::Result<void> save_config(const std::filesystem::path& path,
     ec.clear();
     const auto parent = path.parent_path();
     if (!parent.empty()) {
+#if !defined(_WIN32)
         const bool parent_existed = std::filesystem::exists(parent, ec);
+#endif
         std::filesystem::create_directories(parent, ec);
         if (ec) {
             return common::Result<void>::err(

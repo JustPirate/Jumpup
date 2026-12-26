@@ -101,6 +101,21 @@ public:
         }
         return common::Result<void>::ok();
     }
+
+    common::Result<void> teardown() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        close_engine_locked();
+        current_policy_ = AntileakPolicy{};
+        active_ = false;
+        return common::Result<void>::ok();
+    }
+
+    common::Result<AntileakStatus> status() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return common::Result<AntileakStatus>::ok(build_status_locked());
+    }
+
+private:
     common::Result<AntileakStatus> sync_antileak_locked(
         const AntileakPolicy& policy) {
         const auto open_res = ensure_engine_open_locked();

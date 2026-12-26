@@ -6,6 +6,11 @@
 #include <ifaddrs.h>
 #include <libmnl/libmnl.h>
 #include <linux/netlink.h>
+
+// libmnl < 1.0.5 (e.g., Debian bookworm) omits MNL_SOCKET_DUMP_SIZE (32 KiB).
+#ifndef MNL_SOCKET_DUMP_SIZE
+#define MNL_SOCKET_DUMP_SIZE 32768
+#endif
 #include <map>
 #include <memory>
 #include <netinet/in.h>
