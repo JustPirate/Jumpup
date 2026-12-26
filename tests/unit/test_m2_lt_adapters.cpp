@@ -315,7 +315,20 @@ TEST(M2LtAdapterTest, FormatEndpointConvertQueuePeersAndEndgameFromAlert) {
            (ver.torrent_status(tid)->verified_bytes < expected_bytes ||
             !saw_piece_info || !saw_peers)) {
         if (!saw_piece_info) {
+#if LIBTORRENT_VERSION_NUM >= 20009
             dl_th.post_download_queue();
+#else
+            std::vector<lt::partial_piece_info> lt_q;
+            dl_th.get_download_queue(lt_q);
+            if (!lt_q.empty()) {
+                saw_piece_info = true;
+                (void)piece_sched::evaluate_endgame_lt(
+                    ps, tid, dl_th,
+                    [](const lt::tcp::endpoint&, const lt::tcp::endpoint&) {
+                        return std::string("wan0");
+                    });
+            }
+#endif
         }
         std::vector<lt::peer_info> raw_peers;
         dl_th.get_peer_info(raw_peers);
@@ -342,6 +355,7 @@ TEST(M2LtAdapterTest, FormatEndpointConvertQueuePeersAndEndgameFromAlert) {
             dl_trace += "\n";
             (void)ver_bridge.process_alert(al);
             (void)piece_sched::process_piece_alert(ps, al, tid);
+#if LIBTORRENT_VERSION_NUM >= 20009
             if (const auto* pia = lt::alert_cast<lt::piece_info_alert>(al)) {
                 saw_piece_info = true;
                 (void)piece_sched::evaluate_endgame_from_alert(
@@ -350,6 +364,7 @@ TEST(M2LtAdapterTest, FormatEndpointConvertQueuePeersAndEndgameFromAlert) {
                         return std::string("wan0");
                     });
             }
+#endif
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
