@@ -986,7 +986,10 @@ common::Result<void> MptcpManager::start() {
         config_sub_id_ = config_mgr_->subscribe(
             [this](const config::ConfigChangeEvent& ev) {
                 if (ev.changed_interface.has_value()) {
-                    wan_dirty_.store(true, std::memory_order_release);
+                    {
+                        std::lock_guard<std::mutex> wl(wake_mutex_);
+                        wan_dirty_.store(true, std::memory_order_release);
+                    }
                     wake_cv_.notify_all();
                 } else {
                     on_config_changed(ev.config.mptcp);
@@ -996,14 +999,20 @@ common::Result<void> MptcpManager::start() {
     if (net_discover_ != nullptr) {
         discover_sub_id_ = net_discover_->subscribe(
             [this](const net_discover::NetDiscoveryEvent&) {
-                wan_dirty_.store(true, std::memory_order_release);
+                {
+                    std::lock_guard<std::mutex> wl(wake_mutex_);
+                    wan_dirty_.store(true, std::memory_order_release);
+                }
                 wake_cv_.notify_all();
             });
     }
     if (health_mon_ != nullptr) {
         health_sub_id_ = health_mon_->subscribe(
             [this](std::string_view, common::WanState, common::WanState) {
-                wan_dirty_.store(true, std::memory_order_release);
+                {
+                    std::lock_guard<std::mutex> wl(wake_mutex_);
+                    wan_dirty_.store(true, std::memory_order_release);
+                }
                 wake_cv_.notify_all();
             });
     }
@@ -1016,29 +1025,30 @@ common::Result<void> MptcpManager::start() {
 }
 
 void MptcpManager::stop() {
-    {
-        std::lock_guard<std::mutex> lc_lock(lifecycle_mutex_);
-        if (config_mgr_ != nullptr && config_sub_id_ != 0) {
-            config_mgr_->unsubscribe(config_sub_id_);
-            config_sub_id_ = 0;
-        }
-        if (net_discover_ != nullptr && discover_sub_id_ != 0) {
-            net_discover_->unsubscribe(discover_sub_id_);
-            discover_sub_id_ = 0;
-        }
-        if (health_mon_ != nullptr && health_sub_id_ != 0) {
-            health_mon_->unsubscribe(health_sub_id_);
-            health_sub_id_ = 0;
-        }
+    std::lock_guard<std::mutex> lc_lock(lifecycle_mutex_);
+    if (config_mgr_ != nullptr && config_sub_id_ != 0) {
+        config_mgr_->unsubscribe(config_sub_id_);
+        config_sub_id_ = 0;
+    }
+    if (net_discover_ != nullptr && discover_sub_id_ != 0) {
+        net_discover_->unsubscribe(discover_sub_id_);
+        discover_sub_id_ = 0;
+    }
+    if (health_mon_ != nullptr && health_sub_id_ != 0) {
+        health_mon_->unsubscribe(health_sub_id_);
+        health_sub_id_ = 0;
+    }
 
-        if (running_) {
+    if (running_) {
+        {
+            std::lock_guard<std::mutex> wl(wake_mutex_);
             stop_requested_.store(true, std::memory_order_release);
-            wake_cv_.notify_all();
-            if (probe_thread_.joinable()) {
-                probe_thread_.join();
-            }
-            running_ = false;
         }
+        wake_cv_.notify_all();
+        if (probe_thread_.joinable()) {
+            probe_thread_.join();
+        }
+        running_ = false;
     }
 
     stop_relay();
@@ -1136,7 +1146,10 @@ void MptcpManager::on_config_changed(const config::MptcpConfig& cfg) {
     }
 
     sync_internal(true);
-    wake_cv_.notify_all();
+    {
+        std::lock_guard<std::mutex> wl(wake_mutex_);
+        wake_cv_.notify_all();
+    }
 }
 
 void MptcpManager::sync_now() {
@@ -1207,6 +1220,12 @@ void MptcpManager::sync_internal(bool force_probe) {
 
     if (old_fwmark != 0u) {
         (void)ops_->remove_fwmark_rule(old_fwmark, opts_.rule_priority);
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        rules_installed_ = false;
+        installed_fwmark_ = 0;
+        installed_table_id_ = 0;
+        installed_ipv4_ = false;
+        installed_ipv6_ = false;
     }
     const uint32_t prev_fwmark =
         active_fwmark_val_.exchange(cfg.fwmark, std::memory_order_acq_rel);
@@ -1226,7 +1245,9 @@ void MptcpManager::sync_internal(bool force_probe) {
                 already_installed = rules_installed_;
             }
             if (!already_installed) {
-                active_fwmark_val_.store(prev_fwmark, std::memory_order_release);
+                active_fwmark_val_.store(
+                    (old_fwmark != 0u) ? 0u : prev_fwmark,
+                    std::memory_order_release);
             }
         } else {
             rule_sync_ok = true;
@@ -1293,16 +1314,26 @@ void MptcpManager::sync_internal(bool force_probe) {
         do_socks5_probe);
 
     const auto now = std::chrono::steady_clock::now();
+    bool cfg_still_matches = true;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        has_last_sync_ = true;
-        last_synced_cfg_ = cfg;
-        last_probe_at_ = now;
-        if (probe_res.reachable && probe_res.mptcp_capable && do_socks5_probe) {
-            socks5_probed_for_endpoint_ = true;
-            socks5_supported_.store(probe_res.socks5_supported,
-                                    std::memory_order_release);
+        cfg_still_matches =
+            (cfg_.enabled == cfg.enabled && cfg_.vps_host == cfg.vps_host &&
+             cfg_.vps_port == cfg.vps_port && cfg_.fwmark == cfg.fwmark);
+        if (cfg_still_matches) {
+            has_last_sync_ = true;
+            last_synced_cfg_ = cfg;
+            last_probe_at_ = now;
+            if (probe_res.reachable && probe_res.mptcp_capable &&
+                do_socks5_probe) {
+                socks5_probed_for_endpoint_ = true;
+                socks5_supported_.store(probe_res.socks5_supported,
+                                        std::memory_order_release);
+            }
         }
+    }
+    if (!cfg_still_matches) {
+        return;
     }
 
     if (probe_res.reachable && probe_res.mptcp_capable) {

@@ -308,6 +308,12 @@ bool is_systemd_active_stdout(const diag::CommandOutput& out) {
     return to_lower_copy(trim_copy(out.stdout_text)) == "active";
 }
 
+bool is_networkd_managed_admin_state(std::string_view admin_state) {
+    const std::string lower = to_lower_copy(trim_copy(admin_state));
+    return lower == "configured" || lower == "configuring" ||
+           lower == "linger" || lower == "failed";
+}
+
 bool has_dbus_or_permission_failure(const diag::CommandOutput& out) {
     const std::string err = to_lower_copy(out.stderr_text);
     return err.find("operation not permitted") != std::string::npos ||
@@ -402,7 +408,7 @@ NetDiscover::NetDiscover(std::unique_ptr<platform::INetDiscovery> platform_disco
       alerts_(alerts),
       cmd_runner_(cmd_runner ? std::move(cmd_runner)
                              : diag::default_command_runner()),
-      options_(options) {
+      options_(std::move(options)) {
     if (config_mgr_) {
         std::lock_guard<std::mutex> lock(state_mutex_);
         cached_config_ = config_mgr_->snapshot();
@@ -427,7 +433,7 @@ common::Result<std::unique_ptr<NetDiscover>> NetDiscover::create(
     return common::Result<std::unique_ptr<NetDiscover>>::ok(
         std::make_unique<NetDiscover>(
             std::move(plat_res.value()), std::move(config_mgr), logger, alerts,
-            diag::default_command_runner(), options));
+            diag::default_command_runner(), std::move(options)));
 }
 
 common::Result<void> NetDiscover::start() {
@@ -455,9 +461,12 @@ common::Result<void> NetDiscover::start() {
     }
 
     if (options_.detect_host_manager) {
-        host_manager_.store(detect_host_manager_backend(),
-                            std::memory_order_release);
+        const auto detected = detect_host_manager_state();
+        networkd_same_netns_.store(detected.networkd_same_netns,
+                                   std::memory_order_release);
+        host_manager_.store(detected.manager, std::memory_order_release);
     } else {
+        networkd_same_netns_.store(false, std::memory_order_release);
         host_manager_.store(
             platform::current_platform_os() == platform::PlatformOs::Linux
                 ? NetworkBackendManager::Unknown
@@ -483,11 +492,17 @@ common::Result<void> NetDiscover::start() {
         }
     }
 
+    stop_requested_.store(false, std::memory_order_release);
+    initial_emitted_.store(false, std::memory_order_release);
+    start_thread_id_ = std::this_thread::get_id();
+
     const auto watch_res = platform_discovery_->start_watch(
         [this](const platform::NetworkChangeEvent& ev) {
             handle_platform_event(ev);
         });
     if (!watch_res) {
+        stop_requested_.store(true, std::memory_order_release);
+        initial_emitted_.store(true, std::memory_order_release);
         if (config_mgr_ && cfg_sub != 0u) {
             config_mgr_->unsubscribe(cfg_sub);
         }
@@ -495,12 +510,7 @@ common::Result<void> NetDiscover::start() {
     }
 
     config_sub_id_ = cfg_sub;
-    stop_requested_.store(false, std::memory_order_release);
     running_ = true;
-
-    if (options_.poll_interval_ms > 0u) {
-        poll_thread_ = std::thread([this]() { poll_loop(); });
-    }
 
     if (logger_) {
         logger_->info(
@@ -511,6 +521,15 @@ common::Result<void> NetDiscover::start() {
     }
 
     emit_notifications(initial_notes);
+    {
+        std::lock_guard<std::mutex> lk(wake_mutex_);
+        initial_emitted_.store(true, std::memory_order_release);
+    }
+    wake_cv_.notify_all();
+
+    if (options_.poll_interval_ms > 0u) {
+        poll_thread_ = std::thread([this]() { poll_loop(); });
+    }
     return common::Result<void>::ok();
 }
 
@@ -558,8 +577,10 @@ common::Result<std::vector<DiscoveredInterface>> NetDiscover::refresh() {
     if (options_.detect_host_manager &&
         host_manager_.load(std::memory_order_acquire) ==
             NetworkBackendManager::Unknown) {
-        host_manager_.store(detect_host_manager_backend(),
-                            std::memory_order_release);
+        const auto detected = detect_host_manager_state();
+        networkd_same_netns_.store(detected.networkd_same_netns,
+                                   std::memory_order_release);
+        host_manager_.store(detected.manager, std::memory_order_release);
     }
 
     auto enum_res = platform_discovery_->enumerate_interfaces();
@@ -633,6 +654,17 @@ void NetDiscover::handle_platform_event(
     if (stop_requested_.load(std::memory_order_acquire)) {
         return;
     }
+    if (!initial_emitted_.load(std::memory_order_acquire) &&
+        std::this_thread::get_id() != start_thread_id_) {
+        std::unique_lock<std::mutex> lk(wake_mutex_);
+        wake_cv_.wait(lk, [this]() {
+            return initial_emitted_.load(std::memory_order_acquire) ||
+                   stop_requested_.load(std::memory_order_acquire);
+        });
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            return;
+        }
+    }
 
     std::optional<DiscoveryEventKind> hint_kind;
     switch (ev.kind) {
@@ -670,6 +702,7 @@ void NetDiscover::handle_platform_event(
         if (it != interfaces_.end()) {
             DiscoveredInterface removed = it->second;
             interfaces_.erase(it);
+            cached_gateways_.erase(removed.platform_info.native_id);
             ++sequence_;
             NetDiscoveryEvent note{};
             note.kind = DiscoveryEventKind::InterfaceRemoved;
@@ -816,7 +849,8 @@ void NetDiscover::poll_loop() {
     }
 }
 
-NetworkBackendManager NetDiscover::detect_host_manager_backend() const {
+NetDiscover::HostManagerDetection NetDiscover::detect_host_manager_state() const {
+    HostManagerDetection result{};
 #if defined(__linux__)
     bool nm_active = false;
     bool networkd_active = false;
@@ -861,22 +895,31 @@ NetworkBackendManager NetDiscover::detect_host_manager_backend() const {
         }
     }
 
+    if (networkd_active && cmd_runner_ && !invalid_dbus) {
+        // Verify we share systemd-networkd's network namespace so host
+        // /run/systemd/netif/links/<ifindex> files never mislabel netns links.
+        const auto nc_res = cmd_runner_->run(
+            {"networkctl", "status", "--no-pager"},
+            std::chrono::milliseconds(300));
+        result.networkd_same_netns =
+            (nc_res.has_value() && nc_res.value().exit_code == 0);
+    }
+
     if (nm_active && networkd_active) {
-        return NetworkBackendManager::Both;
+        result.manager = NetworkBackendManager::Both;
+    } else if (nm_active) {
+        result.manager = NetworkBackendManager::NetworkManager;
+    } else if (networkd_active) {
+        result.manager = NetworkBackendManager::SystemdNetworkd;
+    } else if (invalid_dbus || systemctl_blocked) {
+        result.manager = NetworkBackendManager::Unknown;
+    } else {
+        result.manager = NetworkBackendManager::Unmanaged;
     }
-    if (nm_active) {
-        return NetworkBackendManager::NetworkManager;
-    }
-    if (networkd_active) {
-        return NetworkBackendManager::SystemdNetworkd;
-    }
-    if (invalid_dbus || systemctl_blocked) {
-        return NetworkBackendManager::Unknown;
-    }
-    return NetworkBackendManager::Unmanaged;
 #else
-    return NetworkBackendManager::OsNative;
+    result.manager = NetworkBackendManager::OsNative;
 #endif
+    return result;
 }
 
 InterfaceManagerInfo NetDiscover::inspect_interface_manager(
@@ -895,23 +938,29 @@ InterfaceManagerInfo NetDiscover::inspect_interface_manager(
     std::error_code ec;
     if ((host_mgr == NetworkBackendManager::SystemdNetworkd ||
          host_mgr == NetworkBackendManager::Both) &&
-        info.ifindex > 0u) {
+        info.ifindex > 0u &&
+        networkd_same_netns_.load(std::memory_order_acquire) &&
+        !options_.systemd_netif_links_dir.empty()) {
         const std::filesystem::path sd_link =
-            std::filesystem::path("/run/systemd/netif/links") /
+            std::filesystem::path(options_.systemd_netif_links_dir) /
             std::to_string(info.ifindex);
         if (std::filesystem::exists(sd_link, ec)) {
             const auto kv = parse_kv_file(sd_link);
-            // Validate IFNAME against current interface to prevent host /run
-            // files from mislabeling netns interfaces with identical ifindex.
+            // systemd-networkd /run/systemd/netif/links/<ifindex> files do not
+            // include IFNAME on modern systemd; if IFNAME is present, still
+            // verify it, and require a managed ADMIN_STATE (not "unmanaged").
             const auto ifname_it = kv.find("IFNAME");
-            if (ifname_it != kv.end() && !ifname_it->second.empty() &&
-                ifname_it->second == info.name) {
+            const bool ifname_ok =
+                (ifname_it == kv.end() || ifname_it->second.empty() ||
+                 ifname_it->second == info.name);
+            const auto ad_it = kv.find("ADMIN_STATE");
+            if (ifname_ok && ad_it != kv.end() &&
+                is_networkd_managed_admin_state(ad_it->second)) {
                 mgr_info.managed_by_networkd = true;
                 if (const auto op_it = kv.find("OPER_STATE");
-                    op_it != kv.end()) {
+                    op_it != kv.end() && !op_it->second.empty()) {
                     mgr_info.state_detail = op_it->second;
-                } else if (const auto ad_it = kv.find("ADMIN_STATE");
-                           ad_it != kv.end()) {
+                } else {
                     mgr_info.state_detail = ad_it->second;
                 }
             }
@@ -920,9 +969,9 @@ InterfaceManagerInfo NetDiscover::inspect_interface_manager(
 
     if ((host_mgr == NetworkBackendManager::NetworkManager ||
          host_mgr == NetworkBackendManager::Both) &&
-        info.ifindex > 0u) {
+        info.ifindex > 0u && !options_.nm_devices_dir.empty()) {
         const std::filesystem::path nm_dev =
-            std::filesystem::path("/run/NetworkManager/devices") /
+            std::filesystem::path(options_.nm_devices_dir) /
             std::to_string(info.ifindex);
         if (std::filesystem::exists(nm_dev, ec)) {
             const auto kv = parse_kv_file(nm_dev);
@@ -1312,6 +1361,7 @@ NetDiscover::reconcile_snapshot_locked(
         for (const auto& [old_key, old_val] : interfaces_) {
             if (next_map.find(old_key) == next_map.end()) {
                 removed.push_back(old_val);
+                cached_gateways_.erase(old_key);
             }
         }
     }

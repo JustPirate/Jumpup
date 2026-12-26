@@ -89,6 +89,7 @@ struct UiConfig {
 };
 
 [[nodiscard]] bool is_loopback_bind(std::string_view bind_addr) noexcept;
+[[nodiscard]] bool is_valid_ui_bind(std::string_view bind_addr) noexcept;
 [[nodiscard]] bool is_ui_auth_required(const UiConfig& ui) noexcept;
 
 struct HealthConfig {

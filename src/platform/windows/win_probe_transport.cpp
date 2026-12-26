@@ -232,8 +232,8 @@ public:
         const auto deadline = start + timeout;
 
         if (target.protocol == ProbeProtocol::IcmpEcho) {
-            return run_icmp_probe(resolved_family, ss, source_ip, timeout,
-                                  start);
+            return run_icmp_probe(resolved_family, ss, iface_native_id,
+                                  source_ip, timeout, start);
         }
 
         const int af =
@@ -329,6 +329,7 @@ private:
     common::Result<ProbeSample> run_icmp_probe(
         AddressFamily family,
         const sockaddr_storage& dst_ss,
+        std::string_view iface_native_id,
         std::string_view source_ip,
         std::chrono::milliseconds timeout,
         std::chrono::steady_clock::time_point start) {
@@ -336,7 +337,76 @@ private:
             static_cast<DWORD>(std::clamp<long long>(timeout.count(), 1, 600000));
         char payload[16] = "JumpUpProbe";
 
+        auto resolve_iface_source =
+            [&](ADDRESS_FAMILY af, IN_ADDR* out_v4,
+                IN6_ADDR* out_v6) -> common::Result<bool> {
+            if (iface_native_id.empty()) {
+                return common::Result<bool>::ok(false);
+            }
+            const auto luid_res = win::guid_string_to_luid(iface_native_id);
+            if (!luid_res) {
+                return common::Result<bool>::err(luid_res.error());
+            }
+            PMIB_UNICASTIPADDRESS_TABLE table = nullptr;
+            const NETIO_STATUS st =
+                ::GetUnicastIpAddressTable(af, &table);
+            if (st != NO_ERROR || table == nullptr) {
+                return common::Result<bool>::err(
+                    win::win32_error_to_errno(st),
+                    "GetUnicastIpAddressTable failed");
+            }
+            struct TableGuard {
+                PMIB_UNICASTIPADDRESS_TABLE ptr;
+                ~TableGuard() {
+                    if (ptr != nullptr) {
+                        ::FreeMibTable(ptr);
+                    }
+                }
+            } guard{table};
+            for (ULONG i = 0; i < table->NumEntries; ++i) {
+                const auto& row = table->Table[i];
+                if (row.InterfaceLuid.Value != luid_res.value().Value ||
+                    row.Address.si_family != af ||
+                    row.DadState != IpDadStatePreferred) {
+                    continue;
+                }
+                if (af == AF_INET && out_v4 != nullptr) {
+                    *out_v4 = row.Address.Ipv4.sin_addr;
+                    return common::Result<bool>::ok(true);
+                }
+                if (af == AF_INET6 && out_v6 != nullptr) {
+                    if (IN6_IS_ADDR_LINKLOCAL(&row.Address.Ipv6.sin6_addr)) {
+                        continue;
+                    }
+                    *out_v6 = row.Address.Ipv6.sin6_addr;
+                    return common::Result<bool>::ok(true);
+                }
+            }
+            return common::Result<bool>::err(
+                EADDRNOTAVAIL,
+                "interface has no matching preferred address for ICMP probe");
+        };
+
         if (family == AddressFamily::IPv4) {
+            IPAddr src_addr = 0;
+            if (!source_ip.empty()) {
+                in_addr sa4{};
+                const std::string src_str(source_ip);
+                if (::inet_pton(AF_INET, src_str.c_str(), &sa4) != 1) {
+                    return common::Result<ProbeSample>::err(
+                        EINVAL,
+                        "ICMPv4 probe source_ip is not a valid IPv4 address");
+                }
+                src_addr = sa4.s_addr;
+            } else if (!iface_native_id.empty()) {
+                in_addr sa4{};
+                const auto found = resolve_iface_source(AF_INET, &sa4, nullptr);
+                if (!found) {
+                    return common::Result<ProbeSample>::err(found.error());
+                }
+                src_addr = sa4.s_addr;
+            }
+
             HANDLE h = ::IcmpCreateFile();
             if (h == INVALID_HANDLE_VALUE) {
                 return common::Result<ProbeSample>::err(
@@ -348,14 +418,6 @@ private:
                 ~IcmpGuard() { ::IcmpCloseHandle(handle); }
             } guard{h};
 
-            IPAddr src_addr = 0;
-            if (!source_ip.empty()) {
-                in_addr sa4{};
-                const std::string src_str(source_ip);
-                if (::inet_pton(AF_INET, src_str.c_str(), &sa4) == 1) {
-                    src_addr = sa4.s_addr;
-                }
-            }
             const auto* dst4 = reinterpret_cast<const sockaddr_in*>(&dst_ss);
             // Include 2 * sizeof(ULONG_PTR) padding for kernel IO_STATUS_BLOCK
             // without requiring <winternl.h>.
@@ -388,6 +450,23 @@ private:
             return common::Result<ProbeSample>::ok(std::move(s));
         }
 
+        sockaddr_in6 src6{};
+        src6.sin6_family = AF_INET6;
+        if (!source_ip.empty()) {
+            const std::string src_str(source_ip);
+            if (::inet_pton(AF_INET6, src_str.c_str(), &src6.sin6_addr) != 1) {
+                return common::Result<ProbeSample>::err(
+                    EINVAL,
+                    "ICMPv6 probe source_ip is not a valid IPv6 address");
+            }
+        } else if (!iface_native_id.empty()) {
+            const auto found =
+                resolve_iface_source(AF_INET6, nullptr, &src6.sin6_addr);
+            if (!found) {
+                return common::Result<ProbeSample>::err(found.error());
+            }
+        }
+
         HANDLE h6 = ::Icmp6CreateFile();
         if (h6 == INVALID_HANDLE_VALUE) {
             return common::Result<ProbeSample>::err(
@@ -399,12 +478,6 @@ private:
             ~Icmp6Guard() { ::IcmpCloseHandle(handle); }
         } guard6{h6};
 
-        sockaddr_in6 src6{};
-        src6.sin6_family = AF_INET6;
-        if (!source_ip.empty()) {
-            const std::string src_str(source_ip);
-            ::inet_pton(AF_INET6, src_str.c_str(), &src6.sin6_addr);
-        }
         sockaddr_in6 dst6{};
         std::memcpy(&dst6, &dst_ss, sizeof(dst6));
 

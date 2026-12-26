@@ -218,7 +218,7 @@ bool send_via_sdbus(sd_bus** bus_ptr, const DesktopNotification& notification) {
         return false;
     }
 
-    sd_bus_error error = SD_BUS_ERROR_NULL;
+    sd_bus_error error = {};
     sd_bus_message* reply = nullptr;
     r = ::sd_bus_call(*bus_ptr, msg, kDbusNotifyTimeoutUsec, &error, &reply);
     ::sd_bus_error_free(&error);

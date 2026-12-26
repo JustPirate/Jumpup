@@ -57,6 +57,12 @@ bool is_interface_eligible_wan(
     if (!platform::has_usable_wan_address(info)) {
         return false;
     }
+    if (info.type == platform::PlatformInterfaceType::Virtual &&
+        (!info.gateway_v4.has_value() || info.gateway_v4->empty()) &&
+        (!info.gateway_v6.has_value() || info.gateway_v6->empty()) &&
+        !policy.table_id.has_value() && !policy.fwmark.has_value()) {
+        return false;
+    }
     return true;
 }
 

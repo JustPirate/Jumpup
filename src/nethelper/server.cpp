@@ -819,9 +819,16 @@ void NethelperServer::handle_client_io(ClientConn& conn, short revents) {
         }
     }
 
-    if ((revents & (POLLERR | POLLHUP)) != 0 && (revents & POLLIN) == 0 &&
-        conn.tx_buf.empty()) {
-        conn.closing = true;
+    if ((revents & (POLLERR | POLLHUP)) != 0 && (revents & POLLIN) == 0) {
+        if (conn.tx_buf.empty() || (revents & POLLERR) != 0) {
+            conn.closing = true;
+        } else {
+            conn.close_after_flush = true;
+            if (!conn.flush_deadline.has_value()) {
+                conn.flush_deadline = std::chrono::steady_clock::now() +
+                                      std::chrono::milliseconds(500);
+            }
+        }
     }
 
     if (!conn.closing && !conn.tx_buf.empty()) {

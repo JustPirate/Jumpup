@@ -311,8 +311,20 @@ bool is_usable_wan_ipv4(std::string_view ip_str,
     if (::inet_pton(AF_INET, raw, &addr) != 1) {
         return false;
     }
-    if (addr.s_addr == 0u) {
-        return false;
+    const uint32_t host_ip = ntohl(addr.s_addr);
+    const uint8_t oct0 = static_cast<uint8_t>((host_ip >> 24) & 0xffu);
+    const uint8_t oct1 = static_cast<uint8_t>((host_ip >> 16) & 0xffu);
+    if (oct0 == 0u) {
+        return false;  // 0.0.0.0/8 ("this" network / unspecified)
+    }
+    // Note: 127.0.0.0/8 loopback interfaces are filtered by NetDiscover via
+    // is_loopback (IFF_LOOPBACK) so synthetic loopback engine/steer tests
+    // binding 127.0.0.1 remain supported.
+    if (oct0 == 169u && oct1 == 254u) {
+        return false;  // 169.254.0.0/16 APIPA link-local
+    }
+    if (oct0 >= 224u) {
+        return false;  // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved & broadcast
     }
 
     if (out_norm != nullptr) {

@@ -719,8 +719,11 @@ private:
                 return common::Result<ProbeSample>::ok(std::move(s));
             }
 
-            const ssize_t nr = ::recvfrom(sock.get(), rx, sizeof(rx), 0,
-                                          nullptr, nullptr);
+            sockaddr_storage rx_from{};
+            socklen_t rx_from_len = sizeof(rx_from);
+            const ssize_t nr = ::recvfrom(
+                sock.get(), rx, sizeof(rx), 0,
+                reinterpret_cast<struct sockaddr*>(&rx_from), &rx_from_len);
             if (nr < 0) {
                 if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                     continue;
@@ -734,6 +737,29 @@ private:
                     common::Error::from_errno(err, "recvfrom(icmp)").message;
                 s.timestamp = std::chrono::steady_clock::now();
                 return common::Result<ProbeSample>::ok(std::move(s));
+            }
+
+            if (af == AF_INET) {
+                if (rx_from_len < static_cast<socklen_t>(sizeof(sockaddr_in)) ||
+                    rx_from.ss_family != AF_INET) {
+                    continue;
+                }
+                const auto* got = reinterpret_cast<const sockaddr_in*>(&rx_from);
+                const auto* exp = reinterpret_cast<const sockaddr_in*>(&ss);
+                if (got->sin_addr.s_addr != exp->sin_addr.s_addr) {
+                    continue;
+                }
+            } else if (af == AF_INET6) {
+                if (rx_from_len < static_cast<socklen_t>(sizeof(sockaddr_in6)) ||
+                    rx_from.ss_family != AF_INET6) {
+                    continue;
+                }
+                const auto* got6 = reinterpret_cast<const sockaddr_in6*>(&rx_from);
+                const auto* exp6 = reinterpret_cast<const sockaddr_in6*>(&ss);
+                if (std::memcmp(&got6->sin6_addr, &exp6->sin6_addr,
+                                sizeof(in6_addr)) != 0) {
+                    continue;
+                }
             }
 
             std::size_t icmp_off = 0;
@@ -750,10 +776,14 @@ private:
             const uint8_t expected_type =
                 (af == AF_INET6) ? ICMP6_ECHO_REPLY : ICMP_ECHOREPLY;
             const uint8_t rx_type = rx[icmp_off];
+            const uint16_t rx_id = static_cast<uint16_t>(
+                (static_cast<uint16_t>(rx[icmp_off + 4]) << 8) |
+                rx[icmp_off + 5]);
             const uint16_t rx_seq = static_cast<uint16_t>(
                 (static_cast<uint16_t>(rx[icmp_off + 6]) << 8) |
                 rx[icmp_off + 7]);
-            if (rx_type == expected_type && rx_seq == seq) {
+            if (rx_type == expected_type && rx_seq == seq &&
+                (!is_raw || rx_id == pid_id)) {
                 ProbeSample s{};
                 s.success = true;
                 s.rtt_ms = elapsed_ms(start);

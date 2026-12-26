@@ -169,6 +169,7 @@ private:
     };
 
     std::string resolve_key_locked(std::string_view ifname_or_id) const;
+    void apply_config_locked(const config::JumpUpConfig& cfg);
     config::InterfacePolicyConfig resolve_policy_locked(std::string_view ifname,
                                                         std::string_view native_id) const;
     void prune_stale_connecting_locked(std::chrono::steady_clock::time_point now);
@@ -183,8 +184,10 @@ private:
         const std::map<std::string, double>& warmup_factors,
         std::chrono::steady_clock::time_point now,
         std::string* out_selected_key = nullptr);
+    double compute_base_score_locked(const WanEntry& entry) const;
     double compute_raw_score_locked(const WanEntry& entry,
                                     std::optional<double> external_warmup_factor) const;
+    double compute_degraded_fallback_score_locked(const WanEntry& entry) const;
     void refresh_entry_immediate_locked(WanEntry& entry,
                                         std::optional<double> external_warmup_factor,
                                         bool force_seed_if_warmup = false);

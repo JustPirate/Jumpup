@@ -14,7 +14,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -130,11 +134,16 @@ public:
         if (running_.load(std::memory_order_acquire)) {
             return common::Result<void>::ok();
         }
+        if (worker_thread_.joinable()) {
+            worker_thread_.join();
+        }
+        stop_callback_dispatcher_locked();
         if (!has_interactive_desktop_tray()) {
             // Headless / Session 0 / no Explorer shell: degrade cleanly.
             return common::Result<void>::ok();
         }
 
+        start_callback_dispatcher_locked();
         std::promise<bool> ready_promise;
         auto ready_future = ready_promise.get_future();
 
@@ -146,6 +155,7 @@ public:
             if (worker_thread_.joinable()) {
                 worker_thread_.join();
             }
+            stop_callback_dispatcher_locked();
             running_.store(false, std::memory_order_release);
         }
         return common::Result<void>::ok();
@@ -174,12 +184,9 @@ public:
             (void)::PostMessageW(target_hwnd, WM_CLOSE, 0, 0);
         }
         if (worker_thread_.joinable()) {
-            if (worker_thread_.get_id() != std::this_thread::get_id()) {
-                worker_thread_.join();
-            } else {
-                worker_thread_.detach();
-            }
+            worker_thread_.join();
         }
+        stop_callback_dispatcher_locked();
         running_.store(false, std::memory_order_release);
     }
 
@@ -188,6 +195,69 @@ public:
     }
 
 private:
+    struct CallbackQueue {
+        std::mutex mu{};
+        std::condition_variable cv{};
+        std::deque<std::function<void()>> tasks{};
+        bool stop = false;
+    };
+
+    void start_callback_dispatcher_locked() {
+        cb_queue_ = std::make_shared<CallbackQueue>();
+        callback_thread_ = std::thread([q = cb_queue_]() {
+            for (;;) {
+                std::function<void()> fn;
+                {
+                    std::unique_lock<std::mutex> lk(q->mu);
+                    q->cv.wait(lk, [&]() {
+                        return q->stop || !q->tasks.empty();
+                    });
+                    if (q->stop && q->tasks.empty()) {
+                        break;
+                    }
+                    fn = std::move(q->tasks.front());
+                    q->tasks.pop_front();
+                }
+                if (fn) {
+                    fn();
+                }
+            }
+        });
+    }
+
+    void stop_callback_dispatcher_locked() noexcept {
+        if (cb_queue_) {
+            {
+                std::lock_guard<std::mutex> lk(cb_queue_->mu);
+                cb_queue_->stop = true;
+                cb_queue_->tasks.clear();
+            }
+            cb_queue_->cv.notify_all();
+            cb_queue_.reset();
+        }
+        if (callback_thread_.joinable()) {
+            if (callback_thread_.get_id() != std::this_thread::get_id()) {
+                callback_thread_.join();
+            } else {
+                callback_thread_.detach();
+            }
+        }
+    }
+
+    void post_callback(std::function<void()> fn) const {
+        if (!fn || !cb_queue_) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(cb_queue_->mu);
+            if (cb_queue_->stop) {
+                return;
+            }
+            cb_queue_->tasks.push_back(std::move(fn));
+        }
+        cb_queue_->cv.notify_one();
+    }
+
     TrayStatus snapshot_status() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
         return status_;
@@ -249,11 +319,11 @@ private:
         ::DestroyMenu(menu);
 
         if (cmd == kCmdOpenUi && callbacks_.on_open_ui) {
-            callbacks_.on_open_ui();
+            post_callback(callbacks_.on_open_ui);
         } else if (cmd == kCmdTogglePause && callbacks_.on_toggle_pause) {
-            callbacks_.on_toggle_pause();
+            post_callback(callbacks_.on_toggle_pause);
         } else if (cmd == kCmdQuit && callbacks_.on_quit) {
-            callbacks_.on_quit();
+            post_callback(callbacks_.on_quit);
         }
     }
 
@@ -283,7 +353,7 @@ private:
                     show_context_menu(hwnd);
                 } else if (ev == WM_LBUTTONDBLCLK) {
                     if (callbacks_.on_open_ui) {
-                        callbacks_.on_open_ui();
+                        post_callback(callbacks_.on_open_ui);
                     }
                 }
                 return 0;
@@ -401,6 +471,8 @@ private:
     HICON icon_ = nullptr;
     UINT taskbar_created_msg_ = 0;
     bool icon_added_ = false;
+    std::shared_ptr<CallbackQueue> cb_queue_{};
+    std::thread callback_thread_{};
     std::thread worker_thread_{};
     std::atomic<bool> running_{false};
 };

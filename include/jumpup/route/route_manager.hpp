@@ -31,6 +31,11 @@ public:
 
     [[nodiscard]] virtual common::Result<void> send_rule(
         uint16_t type, uint16_t flags, const RuleSpec& spec) = 0;
+
+    [[nodiscard]] virtual std::vector<InterfaceLocalAddrs>
+    list_interface_addrs() {
+        return {};
+    }
 };
 
 class INftablesClient {

@@ -297,6 +297,7 @@ private:
         int32_t num_pieces = 0;
         bool user_paused = false;
         bool disk_paused = false;
+        bool save_path_missing = false;
         lt::torrent_handle handle{};
         std::string magnet_uri{};
         std::optional<std::chrono::steady_clock::time_point>
@@ -389,6 +390,9 @@ private:
                                   lt::resume_data_flags_t flags);
     void flush_resume_state_on_shutdown();
     void restore_persisted_torrents();
+    void reconcile_missing_save_dirs();
+    void resume_handle_and_announce(const lt::torrent_handle& th,
+                                    bool force_announce = true);
     void pump_loop();
     void run_disk_check_internal(bool force_enospc = false,
                                  const std::filesystem::path& enospc_dir = {});

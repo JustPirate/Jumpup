@@ -257,9 +257,11 @@ public:
                 EALREADY, "Windows interface watcher is already running");
         }
 
-        stop_requested_.store(false, std::memory_order_release);
-        change_pending_ = false;
-        callback_ = std::move(on_change);
+        {
+            std::lock_guard<std::mutex> cv_lock(cv_mutex_);
+            stop_requested_.store(false, std::memory_order_release);
+            change_pending_ = false;
+        }
 
         // NOTE: Do NOT call GetAdaptersAddresses synchronously inside
         // NotifyIpInterfaceChange callbacks (prohibited by Microsoft Learn).
@@ -267,7 +269,6 @@ public:
             AF_UNSPEC, &WinNetDiscovery::on_ip_interface_change, this, FALSE,
             &ip_iface_notify_handle_);
         if (st != NO_ERROR) {
-            callback_ = nullptr;
             return common::Result<void>::err(
                 win::win32_error_to_errno(st),
                 "NotifyIpInterfaceChange failed");
@@ -281,34 +282,29 @@ public:
                 ::CancelMibChangeNotify2(ip_iface_notify_handle_);
                 ip_iface_notify_handle_ = nullptr;
             }
-            callback_ = nullptr;
             return common::Result<void>::err(
                 win::win32_error_to_errno(st),
                 "NotifyUnicastIpAddressChange failed");
         }
 
         watching_ = true;
-        watch_thread_ = std::thread([this]() { watcher_loop(); });
+        watch_thread_ = std::thread(
+            [this, cb = std::move(on_change)]() mutable {
+                watcher_loop(std::move(cb));
+            });
         return common::Result<void>::ok();
     }
 
     void stop_watch() override {
-        HANDLE iface_h = nullptr;
-        HANDLE addr_h = nullptr;
-        std::thread to_join;
-        {
-            std::lock_guard<std::mutex> lock(watch_mutex_);
-            if (!watching_) {
-                return;
-            }
-            iface_h = ip_iface_notify_handle_;
-            addr_h = unicast_notify_handle_;
-            ip_iface_notify_handle_ = nullptr;
-            unicast_notify_handle_ = nullptr;
-            watching_ = false;
-            stop_requested_.store(true, std::memory_order_release);
-            to_join = std::move(watch_thread_);
+        std::lock_guard<std::mutex> lock(watch_mutex_);
+        if (!watching_) {
+            return;
         }
+        HANDLE iface_h = ip_iface_notify_handle_;
+        HANDLE addr_h = unicast_notify_handle_;
+        ip_iface_notify_handle_ = nullptr;
+        unicast_notify_handle_ = nullptr;
+        watching_ = false;
 
         if (iface_h != nullptr) {
             ::CancelMibChangeNotify2(iface_h);
@@ -319,13 +315,12 @@ public:
 
         {
             std::lock_guard<std::mutex> cv_lock(cv_mutex_);
-            cv_.notify_all();
+            stop_requested_.store(true, std::memory_order_release);
         }
-        if (to_join.joinable()) {
-            to_join.join();
+        cv_.notify_all();
+        if (watch_thread_.joinable()) {
+            watch_thread_.join();
         }
-        std::lock_guard<std::mutex> lock(watch_mutex_);
-        callback_ = nullptr;
     }
 
 private:
@@ -350,16 +345,18 @@ private:
     }
 
     void signal_change(NetworkEventKind kind) {
-        if (stop_requested_.load(std::memory_order_acquire)) {
-            return;
+        {
+            std::lock_guard<std::mutex> lock(cv_mutex_);
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                return;
+            }
+            pending_kind_ = kind;
+            change_pending_ = true;
         }
-        std::lock_guard<std::mutex> lock(cv_mutex_);
-        pending_kind_ = kind;
-        change_pending_ = true;
         cv_.notify_one();
     }
 
-    void watcher_loop() {
+    void watcher_loop(WatchCallback cb) {
         while (!stop_requested_.load(std::memory_order_acquire)) {
             NetworkEventKind kind = NetworkEventKind::Resync;
             {
@@ -389,8 +386,8 @@ private:
             NetworkChangeEvent ev{};
             ev.kind = kind;
             ev.snapshot = std::move(snap.value());
-            if (callback_) {
-                callback_(ev);
+            if (cb) {
+                cb(ev);
             }
         }
     }
@@ -404,7 +401,6 @@ private:
     std::atomic<bool> stop_requested_{false};
     HANDLE ip_iface_notify_handle_ = nullptr;
     HANDLE unicast_notify_handle_ = nullptr;
-    WatchCallback callback_{};
     std::thread watch_thread_{};
 };
 

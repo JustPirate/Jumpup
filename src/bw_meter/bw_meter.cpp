@@ -157,19 +157,17 @@ common::Result<std::vector<InterfaceBandwidth>> BwMeter::sample_once() {
             if (has_known_interfaces_) {
                 const auto kit = known_interfaces_.find(key);
                 if (kit == known_interfaces_.end()) {
-                    // Check if loopback or untracked
-                    if (!options_.include_loopback && is_loopback_counter(c)) {
-                        continue;
-                    }
-                } else {
-                    if (!options_.include_loopback &&
-                        kit->second.type ==
-                            platform::PlatformInterfaceType::Loopback) {
-                        continue;
-                    }
-                    if (!kit->second.name.empty()) {
-                        display_name = kit->second.name;
-                    }
+                    // Exclude interfaces omitted or removed by on_interfaces_updated()
+                    // (including Windows loopback GUIDs and non-WAN interfaces).
+                    continue;
+                }
+                if (!options_.include_loopback &&
+                    kit->second.type ==
+                        platform::PlatformInterfaceType::Loopback) {
+                    continue;
+                }
+                if (!kit->second.name.empty()) {
+                    display_name = kit->second.name;
                 }
             } else if (!options_.include_loopback && is_loopback_counter(c)) {
                 continue;

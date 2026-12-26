@@ -28,6 +28,8 @@ struct NetDiscoveryOptions {
     bool include_loopback = false;
     bool detect_host_manager = true;
     bool run_initial_refresh_on_start = true;
+    std::string systemd_netif_links_dir = "/run/systemd/netif/links";
+    std::string nm_devices_dir = "/run/NetworkManager/devices";
 };
 
 class INetDiscoveryService {
@@ -126,7 +128,12 @@ private:
     void apply_gateway_cache_locked(const std::string& key,
                                     platform::PlatformInterfaceInfo& info);
 
-    NetworkBackendManager detect_host_manager_backend() const;
+    struct HostManagerDetection {
+        NetworkBackendManager manager = NetworkBackendManager::Unknown;
+        bool networkd_same_netns = false;
+    };
+
+    HostManagerDetection detect_host_manager_state() const;
     InterfaceManagerInfo inspect_interface_manager(
         const platform::PlatformInterfaceInfo& info,
         NetworkBackendManager host_mgr) const;
@@ -151,6 +158,8 @@ private:
     std::mutex lifecycle_mutex_{};
     bool running_ = false;
     std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> initial_emitted_{true};
+    std::thread::id start_thread_id_{};
     config::ConfigManager::SubscriptionId config_sub_id_ = 0;
 
     std::mutex wake_mutex_{};
@@ -162,6 +171,7 @@ private:
     uint64_t last_seen_config_gen_ = 0;
     std::atomic<NetworkBackendManager> host_manager_{
         NetworkBackendManager::Unknown};
+    std::atomic<bool> networkd_same_netns_{false};
     std::map<std::string, DiscoveredInterface> interfaces_{};
     std::map<std::string, CachedInterfaceGateways> cached_gateways_{};
     uint64_t sequence_ = 0;

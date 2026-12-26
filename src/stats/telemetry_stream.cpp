@@ -811,6 +811,7 @@ private:
             return common::Result<void>::err(
                 common::Error::from_errno(errno, "bind(AF_UNIX)"));
         }
+        (void)::chmod(options.ipc_endpoint.c_str(), 0600);
         ipc_socket_created = true;
         if (::listen(ipc_listen, 64) != 0) {
             return common::Result<void>::err(
@@ -1551,12 +1552,16 @@ private:
                 auto& c = *clients[i];
                 const auto rev = pfds[client_start + i].revents;
 #if defined(_WIN32)
-                if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (rev & (POLLERR | POLLNVAL)) {
                     c.evict = true;
                     continue;
                 }
                 if (rev & POLLRDNORM) {
                     read_from_client(c, current_json);
+                }
+                if (!c.evict && (rev & POLLHUP) && c.send_queue.empty()) {
+                    c.evict = true;
+                    continue;
                 }
                 if (!c.evict && ((rev & POLLWRNORM) || !c.send_queue.empty())) {
                     flush_client(c);

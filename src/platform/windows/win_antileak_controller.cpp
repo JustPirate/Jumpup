@@ -41,6 +41,34 @@ public:
     common::Result<AntileakStatus> sync_antileak(
         const AntileakPolicy& policy) override {
         std::lock_guard<std::mutex> lock(mutex_);
+        return sync_antileak_locked(policy);
+    }
+
+    common::Result<void> disable_interface(
+        std::string_view iface_native_id) override {
+        const auto valid =
+            validate_native_id(iface_native_id, PlatformOs::Windows);
+        if (!valid) {
+            return valid;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        AntileakPolicy updated = current_policy_;
+        std::erase_if(updated.allowed_wans, [&](const AllowedWanBinding& b) {
+            return b.native_id == iface_native_id;
+        });
+        if (std::find(updated.denied_native_ids.begin(),
+                      updated.denied_native_ids.end(),
+                      iface_native_id) == updated.denied_native_ids.end()) {
+            updated.denied_native_ids.emplace_back(iface_native_id);
+        }
+        const auto res = sync_antileak_locked(updated);
+        if (!res) {
+            return common::Result<void>::err(res.error());
+        }
+        return common::Result<void>::ok();
+    }
+    common::Result<AntileakStatus> sync_antileak_locked(
+        const AntileakPolicy& policy) {
         const auto open_res = ensure_engine_open_locked();
         if (!open_res) {
             return common::Result<AntileakStatus>::err(open_res.error());
@@ -86,11 +114,12 @@ public:
                     : msg);
         };
 
-        // Remove previous JumpUp filters tracked in this dynamic session.
+        // Queue removal of previous JumpUp filters; only replace filter_ids_ after
+        // FwpmTransactionCommit0 succeeds so an aborted transaction never loses active IDs.
         for (const UINT64 fid : filter_ids_) {
             (void)::FwpmFilterDeleteById0(engine_, fid);
         }
-        filter_ids_.clear();
+        std::vector<UINT64> next_filter_ids;
 
         // Keep UINT64 LUID values alive in stable deque storage until AFTER
         // FwpmTransactionCommit0() completes.
@@ -132,7 +161,7 @@ public:
             UINT64 id = 0;
             const DWORD rc = ::FwpmFilterAdd0(engine_, &f, nullptr, &id);
             if (rc == ERROR_SUCCESS) {
-                filter_ids_.push_back(id);
+                next_filter_ids.push_back(id);
             }
             return rc;
         };
@@ -178,7 +207,7 @@ public:
             UINT64 id = 0;
             const DWORD rc = ::FwpmFilterAdd0(engine_, &f, nullptr, &id);
             if (rc == ERROR_SUCCESS) {
-                filter_ids_.push_back(id);
+                next_filter_ids.push_back(id);
             }
             return rc;
         };
@@ -249,7 +278,7 @@ public:
                 UINT64 id = 0;
                 const DWORD rc = ::FwpmFilterAdd0(engine_, &f, nullptr, &id);
                 if (rc == ERROR_SUCCESS) {
-                    filter_ids_.push_back(id);
+                    next_filter_ids.push_back(id);
                 }
                 return rc;
             };
@@ -268,49 +297,13 @@ public:
             return abort_on_exit(st, "FwpmTransactionCommit0 failed");
         }
         committed = true;
+        filter_ids_ = std::move(next_filter_ids);
         current_policy_ = policy;
         active_ = true;
 
         return common::Result<AntileakStatus>::ok(build_status_locked());
     }
 
-    common::Result<void> disable_interface(
-        std::string_view iface_native_id) override {
-        const auto valid =
-            validate_native_id(iface_native_id, PlatformOs::Windows);
-        if (!valid) {
-            return valid;
-        }
-        AntileakPolicy updated = current_policy_;
-        std::erase_if(updated.allowed_wans, [&](const AllowedWanBinding& b) {
-            return b.native_id == iface_native_id;
-        });
-        if (std::find(updated.denied_native_ids.begin(),
-                      updated.denied_native_ids.end(),
-                      iface_native_id) == updated.denied_native_ids.end()) {
-            updated.denied_native_ids.emplace_back(iface_native_id);
-        }
-        const auto res = sync_antileak(updated);
-        if (!res) {
-            return common::Result<void>::err(res.error());
-        }
-        return common::Result<void>::ok();
-    }
-
-    common::Result<void> teardown() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        close_engine_locked();
-        current_policy_ = AntileakPolicy{};
-        active_ = false;
-        return common::Result<void>::ok();
-    }
-
-    common::Result<AntileakStatus> status() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return common::Result<AntileakStatus>::ok(build_status_locked());
-    }
-
-private:
     common::Result<void> ensure_engine_open_locked() {
         if (engine_ != nullptr) {
             return common::Result<void>::ok();

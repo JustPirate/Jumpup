@@ -106,6 +106,12 @@ common::Result<AntileakPolicy> load_existing_antileak_policy(
     std::erase_if(sanitized.denied_ifaces, [](const std::string& iface) {
         return !common::is_valid_ifname(iface);
     });
+    std::erase_if(sanitized.cross_saddr_guards,
+                  [](const CrossIfaceSourceGuard& g) {
+                      return !common::is_valid_ifname(g.oifname) ||
+                             g.oifname == "lo" ||
+                             (g.ipv4_saddrs.empty() && g.ipv6_saddrs.empty());
+                  });
     return common::Result<AntileakPolicy>::ok(std::move(sanitized));
 }
 
@@ -1150,10 +1156,15 @@ common::Result<void> RouteManager::disable(std::string_view ifname) {
         return r;
     }
 
-    // Remove iface from allowed_marks and add explicit oifname drop.
+    // Remove iface from allowed_marks, drop any cross_saddr_guard on iface,
+    // and add explicit oifname drop.
     std::erase_if(policy.allowed_bindings, [&](const AllowedBinding& b) {
         return b.ifname == ifname;
     });
+    std::erase_if(policy.cross_saddr_guards,
+                  [&](const CrossIfaceSourceGuard& g) {
+                      return g.oifname == ifname;
+                  });
     if (std::find(policy.denied_ifaces.begin(), policy.denied_ifaces.end(),
                   ifname) == policy.denied_ifaces.end()) {
         policy.denied_ifaces.emplace_back(ifname);
@@ -1294,6 +1305,7 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
     AntileakPolicy policy{};
     policy.uid = request.uid;
     policy.strict_unmarked = request.strict_unmarked;
+    policy.block_dns_leaks = request.block_dns_leaks;
     policy.denied_ifaces = request.deny_ifaces;
 
     std::set<std::string> seen_allow;
@@ -1336,6 +1348,75 @@ common::Result<AntileakPolicy> RouteManager::sync_antileak(
     for (const auto& eb : next_extra) {
         if (seen_pairs.emplace(eb.fwmark, eb.ifname).second) {
             policy.allowed_bindings.push_back(eb);
+        }
+    }
+
+    if (!policy.strict_unmarked) {
+        const auto iface_addrs = netlink_->list_interface_addrs();
+        if (!iface_addrs.empty()) {
+            std::map<std::string, std::set<std::string>> v4_by_iface;
+            std::map<std::string, std::set<std::string>> v6_by_iface;
+            for (const auto& entry : iface_addrs) {
+                if (entry.ifname.empty() || entry.ifname == "lo") {
+                    continue;
+                }
+                v4_by_iface[entry.ifname].insert(entry.ipv4_addrs.begin(),
+                                                 entry.ipv4_addrs.end());
+                v6_by_iface[entry.ifname].insert(entry.ipv6_addrs.begin(),
+                                                 entry.ipv6_addrs.end());
+            }
+
+            std::set<std::string> policy_ifaces;
+            for (const auto& d : policy.denied_ifaces) {
+                policy_ifaces.insert(d);
+            }
+            for (const auto& b : policy.allowed_bindings) {
+                policy_ifaces.insert(b.ifname);
+            }
+
+            for (const auto& target_oif : policy_ifaces) {
+                if (target_oif.empty() || target_oif == "lo") {
+                    continue;
+                }
+                std::set<std::string> foreign_v4;
+                std::set<std::string> foreign_v6;
+                const auto own_v4_it = v4_by_iface.find(target_oif);
+                const auto own_v6_it = v6_by_iface.find(target_oif);
+                for (const auto& src_iface : policy_ifaces) {
+                    if (src_iface == target_oif) {
+                        continue;
+                    }
+                    if (const auto it = v4_by_iface.find(src_iface);
+                        it != v4_by_iface.end()) {
+                        for (const auto& ip : it->second) {
+                            if (own_v4_it == v4_by_iface.end() ||
+                                own_v4_it->second.find(ip) ==
+                                    own_v4_it->second.end()) {
+                                foreign_v4.insert(ip);
+                            }
+                        }
+                    }
+                    if (const auto it = v6_by_iface.find(src_iface);
+                        it != v6_by_iface.end()) {
+                        for (const auto& ip : it->second) {
+                            if (own_v6_it == v6_by_iface.end() ||
+                                own_v6_it->second.find(ip) ==
+                                    own_v6_it->second.end()) {
+                                foreign_v6.insert(ip);
+                            }
+                        }
+                    }
+                }
+                if (!foreign_v4.empty() || !foreign_v6.empty()) {
+                    CrossIfaceSourceGuard guard{};
+                    guard.oifname = target_oif;
+                    guard.ipv4_saddrs.assign(foreign_v4.begin(),
+                                             foreign_v4.end());
+                    guard.ipv6_saddrs.assign(foreign_v6.begin(),
+                                             foreign_v6.end());
+                    policy.cross_saddr_guards.push_back(std::move(guard));
+                }
+            }
         }
     }
 
@@ -1551,6 +1632,11 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         table_to_ifindex[rt.table_id] = idx;
     }
 
+    std::set<uint32_t> extra_marks;
+    for (const auto& eb : extra_bindings_) {
+        extra_marks.insert(eb.fwmark);
+    }
+
     for (const auto& rule : rules_v4_res.value()) {
         if (rule.protocol != common::kJumpUpRouteProto) {
             continue;
@@ -1559,7 +1645,9 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         if (it != table_to_ifindex.end()) {
             auto& entry = iface_map[it->second];
             ++entry.ipv4_rules;
-            if (rule.fwmark.has_value()) {
+            if (rule.fwmark.has_value() &&
+                extra_marks.find(*rule.fwmark) == extra_marks.end() &&
+                entry.fwmark == 0u) {
                 entry.fwmark = *rule.fwmark;
             }
         }
@@ -1572,7 +1660,9 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         if (it != table_to_ifindex.end()) {
             auto& entry = iface_map[it->second];
             ++entry.ipv6_rules;
-            if (rule.fwmark.has_value() && entry.fwmark == 0u) {
+            if (rule.fwmark.has_value() &&
+                extra_marks.find(*rule.fwmark) == extra_marks.end() &&
+                entry.fwmark == 0u) {
                 entry.fwmark = *rule.fwmark;
             }
         }
@@ -1582,7 +1672,8 @@ common::Result<RouteSystemStatus> RouteManager::status() {
         const auto name_it = name_to_idx.find(b.ifname);
         if (name_it != name_to_idx.end()) {
             auto& entry = ensure_entry(name_it->second, b.ifname);
-            if (entry.fwmark == 0u) {
+            if (entry.fwmark == 0u &&
+                extra_marks.find(b.fwmark) == extra_marks.end()) {
                 entry.fwmark = b.fwmark;
             }
         }
@@ -1648,6 +1739,8 @@ std::string format_status_json(const RouteSystemStatus& status) {
     oss << "\"active\":" << (status.antileak_active ? "true" : "false") << ",";
     oss << "\"strict_unmarked\":"
         << (status.antileak_policy.strict_unmarked ? "true" : "false") << ",";
+    oss << "\"block_dns_leaks\":"
+        << (status.antileak_policy.block_dns_leaks ? "true" : "false") << ",";
     oss << "\"uid\":";
     if (status.antileak_policy.uid.has_value()) {
         oss << *status.antileak_policy.uid;
@@ -1731,7 +1824,9 @@ std::string format_up_json(const InterfaceRouteStatus& iface,
 std::string format_antileak_json(const AntileakPolicy& policy) {
     std::ostringstream oss;
     oss << "{\"status\":\"ok\",\"strict_unmarked\":"
-        << (policy.strict_unmarked ? "true" : "false") << ",\"uid\":";
+        << (policy.strict_unmarked ? "true" : "false")
+        << ",\"block_dns_leaks\":"
+        << (policy.block_dns_leaks ? "true" : "false") << ",\"uid\":";
     if (policy.uid.has_value()) {
         oss << *policy.uid;
     } else {

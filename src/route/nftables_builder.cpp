@@ -1,5 +1,7 @@
 #include "jumpup/route/nftables_builder.hpp"
 
+#include <algorithm>
+#include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
@@ -422,6 +424,48 @@ std::optional<std::string_view> meta_key_name(const JsonValue* val) {
     return std::string_view(*key->as_string());
 }
 
+void extract_saddr_literals(const JsonValue* right,
+                            int family,
+                            std::vector<std::string>& out) {
+    if (right == nullptr) {
+        return;
+    }
+    auto try_push = [&](const std::string& s) {
+        if (family == AF_INET) {
+            struct in_addr addr4 {};
+            if (::inet_pton(AF_INET, s.c_str(), &addr4) == 1) {
+                out.push_back(s);
+            }
+        } else if (family == AF_INET6) {
+            struct in6_addr addr6 {};
+            if (::inet_pton(AF_INET6, s.c_str(), &addr6) == 1) {
+                out.push_back(s);
+            }
+        }
+    };
+    if (const std::string* single = right->as_string()) {
+        try_push(*single);
+        return;
+    }
+    if (const JsonValue* set_arr = right->get("set");
+        set_arr != nullptr && set_arr->is_array()) {
+        for (const auto& elem : *set_arr->as_array()) {
+            if (const std::string* item = elem.as_string()) {
+                try_push(*item);
+            }
+        }
+    }
+}
+
+void append_unique_saddrs(std::vector<std::string>& dst,
+                          const std::vector<std::string>& src) {
+    for (const auto& ip : src) {
+        if (std::find(dst.begin(), dst.end(), ip) == dst.end()) {
+            dst.push_back(ip);
+        }
+    }
+}
+
 }  // namespace
 
 common::Result<std::string> build_antileak_apply_script(
@@ -481,13 +525,77 @@ common::Result<std::string> build_antileak_apply_script(
             if (policy.uid.has_value()) {
                 oss << "        meta skuid " << *policy.uid << " oifname \""
                     << denied << "\" counter drop\n";
+                if (policy.block_dns_leaks) {
+                    for (const char* proto : {"udp", "tcp"}) {
+                        oss << "        meta skuid " << *policy.uid
+                            << " oifname \"" << denied << "\" " << proto
+                            << " dport { 53, 853 } counter drop\n";
+                    }
+                }
             } else {
                 oss << "        oifname \"" << denied << "\" counter drop\n";
+                if (policy.block_dns_leaks) {
+                    for (const char* proto : {"udp", "tcp"}) {
+                        oss << "        oifname \"" << denied << "\" " << proto
+                            << " dport { 53, 853 } counter drop\n";
+                    }
+                }
             }
         } else {
             oss << "        oifname \"" << denied
                 << "\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta "
                    "mark <= 0xffff counter drop\n";
+            if (policy.block_dns_leaks) {
+                for (const char* proto : {"udp", "tcp"}) {
+                    oss << "        oifname \"" << denied
+                        << "\" meta mark & 0xffff0000 == 0x0 meta mark >= "
+                           "0x1000 meta mark <= 0xffff "
+                        << proto << " dport { 53, 853 } counter drop\n";
+                }
+            }
+        }
+    }
+    if (!policy.strict_unmarked) {
+        for (const auto& guard : policy.cross_saddr_guards) {
+            if (!common::is_valid_ifname(guard.oifname) ||
+                guard.oifname == "lo") {
+                return common::Result<std::string>::err(
+                    EINVAL, "invalid cross_saddr_guards interface name");
+            }
+            if (!guard.ipv4_saddrs.empty()) {
+                oss << "        oifname \"" << guard.oifname
+                    << "\" ip saddr { ";
+                for (std::size_t i = 0; i < guard.ipv4_saddrs.size(); ++i) {
+                    struct in_addr addr4 {};
+                    if (::inet_pton(AF_INET, guard.ipv4_saddrs[i].c_str(),
+                                    &addr4) != 1) {
+                        return common::Result<std::string>::err(
+                            EINVAL, "invalid cross_saddr IPv4 literal");
+                    }
+                    if (i > 0) {
+                        oss << ", ";
+                    }
+                    oss << guard.ipv4_saddrs[i];
+                }
+                oss << " } counter drop\n";
+            }
+            if (!guard.ipv6_saddrs.empty()) {
+                oss << "        oifname \"" << guard.oifname
+                    << "\" ip6 saddr { ";
+                for (std::size_t i = 0; i < guard.ipv6_saddrs.size(); ++i) {
+                    struct in6_addr addr6 {};
+                    if (::inet_pton(AF_INET6, guard.ipv6_saddrs[i].c_str(),
+                                    &addr6) != 1) {
+                        return common::Result<std::string>::err(
+                            EINVAL, "invalid cross_saddr IPv6 literal");
+                    }
+                    if (i > 0) {
+                        oss << ", ";
+                    }
+                    oss << guard.ipv6_saddrs[i];
+                }
+                oss << " } counter drop\n";
+            }
         }
     }
     oss << "        meta mark . meta oifname @allowed_marks counter accept\n";
@@ -496,8 +604,27 @@ common::Result<std::string> build_antileak_apply_script(
         if (policy.uid.has_value()) {
             oss << "        meta skuid " << *policy.uid
                 << " oifname != \"lo\" counter drop\n";
+            if (policy.block_dns_leaks) {
+                for (const char* proto : {"udp", "tcp"}) {
+                    oss << "        meta skuid " << *policy.uid
+                        << " oifname != \"lo\" " << proto
+                        << " dport { 53, 853 } counter drop\n";
+                }
+            }
         } else {
             oss << "        oifname != \"lo\" counter drop\n";
+            if (policy.block_dns_leaks) {
+                for (const char* proto : {"udp", "tcp"}) {
+                    oss << "        oifname != \"lo\" " << proto
+                        << " dport { 53, 853 } counter drop\n";
+                }
+            }
+        }
+    } else if (policy.block_dns_leaks && unique_allowed.empty()) {
+        for (const char* proto : {"udp", "tcp"}) {
+            oss << "        oifname != \"lo\" meta mark & 0xffff0000 == 0x0 "
+                   "meta mark >= 0x1000 meta mark <= 0xffff "
+                << proto << " dport { 53, 853 } counter drop\n";
         }
     }
     oss << "    }\n";
@@ -591,6 +718,10 @@ common::Result<AntileakState> parse_antileak_json(std::string_view json_text) {
             std::optional<std::string> oif_eq;
             bool has_oif_neq_lo = false;
             std::optional<uint32_t> skuid_eq;
+            bool has_dns_dport = false;
+            bool has_saddr_match = false;
+            std::vector<std::string> rule_v4_saddrs;
+            std::vector<std::string> rule_v6_saddrs;
 
             for (const auto& ex : *expr_arr->as_array()) {
                 if (ex.get("drop") != nullptr) {
@@ -603,6 +734,33 @@ common::Result<AntileakState> parse_antileak_json(std::string_view json_text) {
                     const JsonValue* right = match->get("right");
                     if (op == nullptr || !op->is_string() || right == nullptr) {
                         continue;
+                    }
+                    if (left != nullptr) {
+                        if (const JsonValue* payload = left->get("payload")) {
+                            const JsonValue* proto = payload->get("protocol");
+                            const JsonValue* field = payload->get("field");
+                            if (proto != nullptr && proto->is_string() &&
+                                field != nullptr && field->is_string()) {
+                                const std::string& p = *proto->as_string();
+                                const std::string& f = *field->as_string();
+                                if ((p == "udp" || p == "tcp") &&
+                                    f == "dport") {
+                                    has_dns_dport = true;
+                                } else if (p == "ip" && f == "saddr" &&
+                                           (*op->as_string() == "==" ||
+                                            *op->as_string() == "in")) {
+                                    has_saddr_match = true;
+                                    extract_saddr_literals(right, AF_INET,
+                                                           rule_v4_saddrs);
+                                } else if (p == "ip6" && f == "saddr" &&
+                                           (*op->as_string() == "==" ||
+                                            *op->as_string() == "in")) {
+                                    has_saddr_match = true;
+                                    extract_saddr_literals(right, AF_INET6,
+                                                           rule_v6_saddrs);
+                                }
+                            }
+                        }
                     }
                     const auto key = meta_key_name(left);
                     if (!key.has_value()) {
@@ -626,11 +784,48 @@ common::Result<AntileakState> parse_antileak_json(std::string_view json_text) {
 
             if (has_drop && oif_eq.has_value() && !oif_eq->empty() &&
                 *oif_eq != "lo" && common::is_valid_ifname(*oif_eq)) {
-                if (seen_denied.insert(*oif_eq).second) {
-                    state.policy.denied_ifaces.push_back(*oif_eq);
+                if (has_saddr_match || !rule_v4_saddrs.empty() ||
+                    !rule_v6_saddrs.empty()) {
+                    if (!rule_v4_saddrs.empty() || !rule_v6_saddrs.empty()) {
+                        auto it = std::find_if(
+                            state.policy.cross_saddr_guards.begin(),
+                            state.policy.cross_saddr_guards.end(),
+                            [&](const CrossIfaceSourceGuard& g) {
+                                return g.oifname == *oif_eq;
+                            });
+                        if (it == state.policy.cross_saddr_guards.end()) {
+                            CrossIfaceSourceGuard guard{};
+                            guard.oifname = *oif_eq;
+                            append_unique_saddrs(guard.ipv4_saddrs,
+                                                 rule_v4_saddrs);
+                            append_unique_saddrs(guard.ipv6_saddrs,
+                                                 rule_v6_saddrs);
+                            state.policy.cross_saddr_guards.push_back(
+                                std::move(guard));
+                        } else {
+                            append_unique_saddrs(it->ipv4_saddrs,
+                                                 rule_v4_saddrs);
+                            append_unique_saddrs(it->ipv6_saddrs,
+                                                 rule_v6_saddrs);
+                        }
+                    }
+                } else {
+                    if (seen_denied.insert(*oif_eq).second) {
+                        state.policy.denied_ifaces.push_back(*oif_eq);
+                    }
+                    if (has_dns_dport) {
+                        state.policy.block_dns_leaks = true;
+                        if (skuid_eq.has_value()) {
+                            state.policy.uid = skuid_eq;
+                        }
+                    }
                 }
             } else if (has_drop && has_oif_neq_lo) {
-                state.policy.strict_unmarked = true;
+                if (has_dns_dport) {
+                    state.policy.block_dns_leaks = true;
+                } else {
+                    state.policy.strict_unmarked = true;
+                }
                 if (skuid_eq.has_value()) {
                     state.policy.uid = skuid_eq;
                 }

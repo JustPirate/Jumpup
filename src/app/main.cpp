@@ -587,19 +587,7 @@ resolve_token_dir_candidates(
 }
 
 bool is_valid_bind_ip(std::string_view addr) {
-    if (addr.empty() || addr.size() > 64u) {
-        return false;
-    }
-    const std::string addr_str(addr);
-    struct in_addr v4 {};
-    if (::inet_pton(AF_INET, addr_str.c_str(), &v4) == 1) {
-        return true;
-    }
-    struct in6_addr v6 {};
-    if (::inet_pton(AF_INET6, addr_str.c_str(), &v6) == 1) {
-        return true;
-    }
-    return false;
+    return config::is_valid_ui_bind(addr);
 }
 
 common::Result<uint16_t> parse_strict_port(std::string_view s) {
@@ -1441,8 +1429,7 @@ public:
         }
 
         const bool want_nethelper =
-            opts_.enable_platform_route_antileak && opts_.enable_nethelper &&
-            (!explicit_sock.empty() || !caps.has_elevation);
+            opts_.enable_platform_route_antileak && opts_.enable_nethelper;
 
         if (want_nethelper) {
             const std::filesystem::path sock_path =
@@ -1463,23 +1450,47 @@ public:
                 }
             }
 
-            if (!client && !caps.has_elevation && opts_.allow_pkexec_fallback &&
-                std::getenv("JUMPUP_NO_PKEXEC") == nullptr) {
-                const auto nethelper_bin =
-                    nethelper::find_nethelper_binary(opts_.executable_path);
-                const auto pkexec_bin = nethelper::find_pkexec_binary();
-                if (nethelper_bin.has_value() && pkexec_bin.has_value()) {
-                    auto spawn_res = nethelper::NethelperClient::spawn_stdio(
-                        {pkexec_bin->string(), nethelper_bin->string(),
-                         "--stdio"},
-                        nethelper::kDefaultRpcTimeout);
-                    if (spawn_res) {
-                        auto ping_res = spawn_res.value()->ping(
-                            nethelper::kPkexecPingTimeout);
-                        if (ping_res) {
-                            client = std::move(spawn_res.value());
-                        } else {
-                            spawn_res.value()->close();
+            if (!client && explicit_sock.empty()) {
+                if (caps.has_elevation) {
+                    const auto nethelper_bin = nethelper::find_nethelper_binary(
+                        opts_.executable_path, /*prefer_sibling=*/true);
+                    if (nethelper_bin.has_value()) {
+                        auto spawn_res = nethelper::NethelperClient::spawn_stdio(
+                            {nethelper_bin->string(), "--stdio"},
+                            nethelper::kDefaultRpcTimeout);
+                        if (spawn_res) {
+                            auto ping_res = spawn_res.value()->ping(
+                                nethelper::kDefaultRpcTimeout);
+                            if (ping_res) {
+                                client = std::move(spawn_res.value());
+                            } else {
+                                spawn_res.value()->close();
+                            }
+                        }
+                    }
+                } else if (opts_.allow_pkexec_fallback &&
+                           std::getenv("JUMPUP_NO_PKEXEC") == nullptr &&
+                           (::isatty(STDIN_FILENO) != 0 ||
+                            (std::getenv("DISPLAY") != nullptr &&
+                             std::getenv("DISPLAY")[0] != '\0') ||
+                            (std::getenv("WAYLAND_DISPLAY") != nullptr &&
+                             std::getenv("WAYLAND_DISPLAY")[0] != '\0'))) {
+                    const auto nethelper_bin = nethelper::find_nethelper_binary(
+                        opts_.executable_path);
+                    const auto pkexec_bin = nethelper::find_pkexec_binary();
+                    if (nethelper_bin.has_value() && pkexec_bin.has_value()) {
+                        auto spawn_res = nethelper::NethelperClient::spawn_stdio(
+                            {pkexec_bin->string(), nethelper_bin->string(),
+                             "--stdio"},
+                            nethelper::kDefaultRpcTimeout);
+                        if (spawn_res) {
+                            auto ping_res = spawn_res.value()->ping(
+                                nethelper::kPkexecPingTimeout);
+                            if (ping_res) {
+                                client = std::move(spawn_res.value());
+                            } else {
+                                spawn_res.value()->close();
+                            }
                         }
                     }
                 }
@@ -1500,11 +1511,9 @@ public:
             }
 
             nethelper_client_ = std::move(client);
-        } else if (opts_.enable_platform_route_antileak && !caps.has_elevation) {
+        } else if (opts_.enable_platform_route_antileak) {
             const std::string msg =
-                "CAP_NET_ADMIN or running jumpup-nethelper.socket is required; "
-                "run 'sudo systemctl enable --now jumpup-nethelper.socket' or "
-                "install Polkit policy";
+                "jumpup-nethelper is required for Linux route/anti-leak control";
             if (logger_) {
                 const auto fe = diag::translate_error(EPERM, msg, "nethelper");
                 logger_->error("daemon", fe.summary + " " + fe.hint);
@@ -1513,15 +1522,39 @@ public:
             return common::Result<void>::err(EPERM, msg);
         }
 #endif
-        platform::PlatformOptions plat_opts{};
 #if defined(__linux__)
-        const bool use_direct_route_antileak =
-            should_enable_platform_route_antileak(
-                opts_.enable_platform_route_antileak,
-                caps.os,
-                caps.has_elevation,
-                static_cast<bool>(nethelper_client_));
+        {
+            auto disc_res = platform::create_net_discovery();
+            if (!disc_res) {
+                const auto err = disc_res.error();
+                stop();
+                return common::Result<void>::err(err);
+            }
+            auto probe_res = platform::create_probe_transport();
+            if (!probe_res) {
+                const auto err = probe_res.error();
+                stop();
+                return common::Result<void>::err(err);
+            }
+            auto bw_res = platform::create_bw_counters();
+            if (!bw_res) {
+                const auto err = bw_res.error();
+                stop();
+                return common::Result<void>::err(err);
+            }
+            auto bind_res = platform::create_socket_binder();
+            if (!bind_res) {
+                const auto err = bind_res.error();
+                stop();
+                return common::Result<void>::err(err);
+            }
+            backend_.discovery = std::move(disc_res.value());
+            backend_.probe_transport = std::move(probe_res.value());
+            backend_.bw_counters = std::move(bw_res.value());
+            backend_.socket_binder = std::move(bind_res.value());
+        }
 #else
+        platform::PlatformOptions plat_opts{};
         const bool use_direct_route_antileak =
             should_enable_platform_route_antileak(
                 opts_.enable_platform_route_antileak,
@@ -1549,7 +1582,6 @@ public:
                 "enabled; elevated route and anti-leak controllers disabled.");
 #endif
         }
-#endif
         plat_opts.enable_route_controller = use_direct_route_antileak;
         plat_opts.enable_antileak_controller = use_direct_route_antileak;
         plat_opts.app_executable_path =
@@ -1569,6 +1601,7 @@ public:
             return common::Result<void>::err(err);
         }
         backend_ = std::move(plat_res.value());
+#endif
 
 #if defined(__linux__)
         if (opts_.enable_platform_route_antileak) {

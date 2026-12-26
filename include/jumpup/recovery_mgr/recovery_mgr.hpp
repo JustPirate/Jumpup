@@ -184,6 +184,8 @@ private:
     net_discover::INetDiscoveryService::SubscriptionId discover_sub_id_ = 0;
 
     mutable std::mutex mutex_{};
+    std::mutex actions_mutex_{};
+    std::optional<bool> last_executed_pause_{};
     uint64_t last_config_gen_ = 0;
     uint32_t warmup_duration_sec_ = 10;
     bool all_wans_down_paused_ = false;

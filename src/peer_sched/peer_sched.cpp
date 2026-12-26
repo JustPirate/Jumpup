@@ -70,17 +70,7 @@ PeerScheduler::PeerScheduler(std::shared_ptr<config::ConfigManager> config_mgr,
                     return;
                 }
                 last_seen_config_gen_ = ev.generation;
-                cached_config_ = ev.config;
-                for (auto& [key, entry] : wans_) {
-                    (void)key;
-                    entry.policy = resolve_policy_locked(entry.ifname, entry.native_id);
-                    entry.bw.is_metered = entry.policy.is_metered;
-                    entry.bw.metered_limit_bytes = entry.policy.metered_limit_bytes;
-                    if (!entry.policy.is_metered) {
-                        entry.bw.metered_cap_reached = false;
-                    }
-                }
-                refresh_all_immediate_locked({});
+                apply_config_locked(ev.config);
             });
     }
 }
@@ -153,19 +143,9 @@ void PeerScheduler::prune_stale_connecting_locked(
     }
 }
 
-double PeerScheduler::compute_raw_score_locked(
-    const WanEntry& entry,
-    std::optional<double> external_warmup_factor) const {
+double PeerScheduler::compute_base_score_locked(
+    const WanEntry& entry) const {
     const uint32_t active_peers = entry.connecting_peers + entry.established_peers;
-    if (!entry.policy.enabled ||
-        !entry.is_eligible_wan ||
-        !common::is_schedulable_wan_state(entry.health.state) ||
-        (entry.policy.is_metered && entry.bw.metered_cap_reached) ||
-        entry.policy.max_peers == 0u ||
-        active_peers >= entry.policy.max_peers) {
-        return 0.0;
-    }
-
     const double fallback_cap =
         std::max(0.01, cached_config_.scheduler.initial_capacity_mbps);
     const double bg_dl_mbps = std::max(0.0, entry.bw.background_rx_bps) / 1.0e6;
@@ -188,9 +168,25 @@ double PeerScheduler::compute_raw_score_locked(
         1.0 / (1.0 + (static_cast<double>(active_peers) / denom_target));
     const double cost_weight = std::max(1.0, entry.policy.cost_weight);
 
-    double raw = (dl_cap_mbps * loss_factor * latency_factor * stability *
-                  ul_headroom * concurrency_penalty) /
-                 cost_weight;
+    return std::max(0.0, (dl_cap_mbps * loss_factor * latency_factor *
+                          stability * ul_headroom * concurrency_penalty) /
+                             cost_weight);
+}
+
+double PeerScheduler::compute_raw_score_locked(
+    const WanEntry& entry,
+    std::optional<double> external_warmup_factor) const {
+    const uint32_t active_peers = entry.connecting_peers + entry.established_peers;
+    if (!entry.policy.enabled ||
+        !entry.is_eligible_wan ||
+        !common::is_schedulable_wan_state(entry.health.state) ||
+        (entry.policy.is_metered && entry.bw.metered_cap_reached) ||
+        entry.policy.max_peers == 0u ||
+        active_peers >= entry.policy.max_peers) {
+        return 0.0;
+    }
+
+    double raw = compute_base_score_locked(entry);
 
     if (external_warmup_factor.has_value() && *external_warmup_factor < 1.0) {
         raw *= std::clamp(*external_warmup_factor, 0.0, 1.0);
@@ -199,6 +195,20 @@ double PeerScheduler::compute_raw_score_locked(
     }
 
     return std::max(0.0, raw);
+}
+
+double PeerScheduler::compute_degraded_fallback_score_locked(
+    const WanEntry& entry) const {
+    const uint32_t active_peers = entry.connecting_peers + entry.established_peers;
+    if (!entry.policy.enabled ||
+        !entry.is_eligible_wan ||
+        entry.health.state != common::WanState::DEGRADED ||
+        (entry.policy.is_metered && entry.bw.metered_cap_reached) ||
+        entry.policy.max_peers == 0u ||
+        active_peers >= entry.policy.max_peers) {
+        return 0.0;
+    }
+    return std::max(0.0, 0.15 * compute_base_score_locked(entry));
 }
 
 void PeerScheduler::refresh_entry_immediate_locked(
@@ -447,19 +457,26 @@ void PeerScheduler::on_bandwidth_updated(
     }
 }
 
-void PeerScheduler::on_config_updated(const config::JumpUpConfig& cfg) {
-    std::lock_guard<std::mutex> lock(mutex_);
+void PeerScheduler::apply_config_locked(const config::JumpUpConfig& cfg) {
     cached_config_ = cfg;
     for (auto& [key, entry] : wans_) {
         (void)key;
         entry.policy = resolve_policy_locked(entry.ifname, entry.native_id);
         entry.bw.is_metered = entry.policy.is_metered;
         entry.bw.metered_limit_bytes = entry.policy.metered_limit_bytes;
-        if (!entry.policy.is_metered) {
+        if (!entry.policy.is_metered || entry.policy.metered_limit_bytes == 0u) {
             entry.bw.metered_cap_reached = false;
+        } else {
+            entry.bw.metered_cap_reached =
+                entry.bw.metered_bytes_used >= entry.policy.metered_limit_bytes;
         }
     }
     refresh_all_immediate_locked({});
+}
+
+void PeerScheduler::on_config_updated(const config::JumpUpConfig& cfg) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    apply_config_locked(cfg);
 }
 
 void PeerScheduler::tick(std::chrono::steady_clock::time_point now) {
@@ -567,7 +584,24 @@ std::optional<SelectedWan> PeerScheduler::select_interface_for_new_peer_locked(
     }
 
     if (eligible.empty() || total <= 0.0) {
-        return std::nullopt;
+        // Fallback: if NO UP_HEALTHY or WARMUP WAN can serve target.family,
+        // allow active DEGRADED WANs so single-WAN high-RTT links do not stall.
+        for (const auto& [key, entry] : wans_) {
+            (void)key;
+            std::string bind_ip;
+            if (!supports_family_locked(entry, target.family, bind_ip)) {
+                continue;
+            }
+            const double deg_score =
+                compute_degraded_fallback_score_locked(entry);
+            if (deg_score > 0.0) {
+                eligible.push_back(Candidate{&entry, deg_score});
+                total += deg_score;
+            }
+        }
+        if (eligible.empty() || total <= 0.0) {
+            return std::nullopt;
+        }
     }
 
     double max_score = 0.0;
@@ -649,7 +683,8 @@ std::optional<SelectedWan> PeerScheduler::select_interface_for_tracker_or_dht(
     platform::AddressFamily family) const {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    auto pick_tier = [&](bool allow_warmup, bool allow_metered) -> std::optional<SelectedWan> {
+    auto pick_tier = [&](bool allow_warmup, bool allow_degraded,
+                         bool allow_metered) -> std::optional<SelectedWan> {
         const WanEntry* best = nullptr;
         std::tuple<double, double, double> best_rank{-1.0, -1.0, -1.0};
 
@@ -659,8 +694,13 @@ std::optional<SelectedWan> PeerScheduler::select_interface_for_tracker_or_dht(
                 (entry.policy.is_metered && entry.bw.metered_cap_reached)) {
                 continue;
             }
-            if (entry.health.state != common::WanState::UP_HEALTHY &&
-                !(allow_warmup && entry.health.state == common::WanState::WARMUP)) {
+            if (allow_degraded) {
+                if (entry.health.state != common::WanState::DEGRADED) {
+                    continue;
+                }
+            } else if (entry.health.state != common::WanState::UP_HEALTHY &&
+                       !(allow_warmup &&
+                         entry.health.state == common::WanState::WARMUP)) {
                 continue;
             }
             if (!allow_metered && entry.policy.is_metered) {
@@ -671,9 +711,11 @@ std::optional<SelectedWan> PeerScheduler::select_interface_for_tracker_or_dht(
                 continue;
             }
             const double effective_score =
-                (entry.smoothed_score > 0.0)
-                    ? entry.smoothed_score
-                    : compute_raw_score_locked(entry, std::nullopt);
+                allow_degraded
+                    ? compute_degraded_fallback_score_locked(entry)
+                    : ((entry.smoothed_score > 0.0)
+                           ? entry.smoothed_score
+                           : compute_raw_score_locked(entry, std::nullopt));
             if (effective_score <= 0.0) {
                 continue;
             }
@@ -693,19 +735,33 @@ std::optional<SelectedWan> PeerScheduler::select_interface_for_tracker_or_dht(
     };
 
     // Tier 1: UP_HEALTHY & non-metered
-    if (auto res = pick_tier(/*allow_warmup=*/false, /*allow_metered=*/false)) {
+    if (auto res = pick_tier(/*allow_warmup=*/false, /*allow_degraded=*/false,
+                             /*allow_metered=*/false)) {
         return res;
     }
     // Tier 2: WARMUP & non-metered
-    if (auto res = pick_tier(/*allow_warmup=*/true, /*allow_metered=*/false)) {
+    if (auto res = pick_tier(/*allow_warmup=*/true, /*allow_degraded=*/false,
+                             /*allow_metered=*/false)) {
         return res;
     }
     // Tier 3: UP_HEALTHY metered
-    if (auto res = pick_tier(/*allow_warmup=*/false, /*allow_metered=*/true)) {
+    if (auto res = pick_tier(/*allow_warmup=*/false, /*allow_degraded=*/false,
+                             /*allow_metered=*/true)) {
         return res;
     }
     // Tier 4: WARMUP metered
-    return pick_tier(/*allow_warmup=*/true, /*allow_metered=*/true);
+    if (auto res = pick_tier(/*allow_warmup=*/true, /*allow_degraded=*/false,
+                             /*allow_metered=*/true)) {
+        return res;
+    }
+    // Tier 5: DEGRADED & non-metered (fallback when no UP_HEALTHY/WARMUP WAN exists)
+    if (auto res = pick_tier(/*allow_warmup=*/false, /*allow_degraded=*/true,
+                             /*allow_metered=*/false)) {
+        return res;
+    }
+    // Tier 6: DEGRADED metered (last resort)
+    return pick_tier(/*allow_warmup=*/false, /*allow_degraded=*/true,
+                     /*allow_metered=*/true);
 }
 
 bool PeerScheduler::record_peer_connecting_locked(

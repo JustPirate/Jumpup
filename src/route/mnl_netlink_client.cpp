@@ -1,10 +1,14 @@
 #include "jumpup/route/route_manager.hpp"
 
+#include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
+#include <ifaddrs.h>
 #include <libmnl/libmnl.h>
 #include <linux/netlink.h>
+#include <map>
 #include <memory>
+#include <netinet/in.h>
 #include <string>
 #include <vector>
 
@@ -102,6 +106,57 @@ public:
         }
         return send_ack(msg.value(), seq,
                         (type == RTM_DELRULE) ? "RTM_DELRULE" : "RTM_NEWRULE");
+    }
+
+    std::vector<InterfaceLocalAddrs> list_interface_addrs() override {
+        std::vector<InterfaceLocalAddrs> out;
+        struct ifaddrs* ifa = nullptr;
+        if (::getifaddrs(&ifa) != 0 || ifa == nullptr) {
+            return out;
+        }
+        std::map<std::string, InterfaceLocalAddrs> by_name;
+        for (struct ifaddrs* cur = ifa; cur != nullptr; cur = cur->ifa_next) {
+            if (cur->ifa_name == nullptr || cur->ifa_addr == nullptr) {
+                continue;
+            }
+            const std::string name(cur->ifa_name);
+            if (name == "lo") {
+                continue;
+            }
+            if (cur->ifa_addr->sa_family == AF_INET) {
+                const auto* sin =
+                    reinterpret_cast<const struct sockaddr_in*>(cur->ifa_addr);
+                const uint32_t host_ip = ntohl(sin->sin_addr.s_addr);
+                if ((host_ip >> 24) == 127u) {
+                    continue;
+                }
+                char buf[INET_ADDRSTRLEN]{};
+                if (::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) !=
+                    nullptr) {
+                    by_name[name].ifname = name;
+                    by_name[name].ipv4_addrs.emplace_back(buf);
+                }
+            } else if (cur->ifa_addr->sa_family == AF_INET6) {
+                const auto* sin6 =
+                    reinterpret_cast<const struct sockaddr_in6*>(cur->ifa_addr);
+                if (IN6_IS_ADDR_LOOPBACK(&sin6->sin6_addr) ||
+                    IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr)) {
+                    continue;
+                }
+                char buf[INET6_ADDRSTRLEN]{};
+                if (::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)) !=
+                    nullptr) {
+                    by_name[name].ifname = name;
+                    by_name[name].ipv6_addrs.emplace_back(buf);
+                }
+            }
+        }
+        ::freeifaddrs(ifa);
+        for (auto& [k, v] : by_name) {
+            (void)k;
+            out.push_back(std::move(v));
+        }
+        return out;
     }
 
 private:

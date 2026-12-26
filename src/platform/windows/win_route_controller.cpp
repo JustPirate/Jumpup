@@ -193,6 +193,7 @@ public:
                     if (!already_saved) {
                         saved_if_metrics_.push_back(SavedIfMetric{
                             luid,
+                            ifindex,
                             af,
                             if_row.UseAutomaticMetric,
                             if_row.Metric,
@@ -246,6 +247,13 @@ public:
         } else if (ifindex == 0u) {
             return common::Result<void>::err(
                 EINVAL, "iface_native_id or ifindex is required");
+        } else {
+            NET_LUID luid{};
+            if (::ConvertInterfaceIndexToLuid(
+                    static_cast<NET_IFINDEX>(ifindex), &luid) == NO_ERROR) {
+                target_luid = luid;
+                have_luid = true;
+            }
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
@@ -255,11 +263,12 @@ public:
                 return have_luid ? (r.InterfaceLuid.Value == target_luid.Value)
                                  : (r.InterfaceIndex == ifindex);
             }) ||
-            (have_luid &&
-             std::any_of(saved_if_metrics_.begin(), saved_if_metrics_.end(),
-                         [&](const SavedIfMetric& m) {
-                             return m.luid.Value == target_luid.Value;
-                         }));
+            std::any_of(saved_if_metrics_.begin(), saved_if_metrics_.end(),
+                        [&](const SavedIfMetric& m) {
+                            return have_luid
+                                       ? (m.luid.Value == target_luid.Value)
+                                       : (m.ifindex == ifindex);
+                        });
 
         if (!any_matching) {
             return common::Result<void>::ok();
@@ -295,15 +304,16 @@ public:
             }
         }
 
-        if (have_luid) {
-            for (auto mit = saved_if_metrics_.begin();
-                 mit != saved_if_metrics_.end();) {
-                if (mit->luid.Value == target_luid.Value) {
-                    restore_if_metric(*mit);
-                    mit = saved_if_metrics_.erase(mit);
-                } else {
-                    ++mit;
-                }
+        for (auto mit = saved_if_metrics_.begin();
+             mit != saved_if_metrics_.end();) {
+            const bool match = have_luid
+                                   ? (mit->luid.Value == target_luid.Value)
+                                   : (mit->ifindex == ifindex);
+            if (match) {
+                restore_if_metric(*mit);
+                mit = saved_if_metrics_.erase(mit);
+            } else {
+                ++mit;
             }
         }
 
@@ -426,6 +436,7 @@ public:
 private:
     struct SavedIfMetric {
         NET_LUID luid{};
+        NET_IFINDEX ifindex = 0;
         ADDRESS_FAMILY family = AF_UNSPEC;
         BOOLEAN use_automatic_metric = TRUE;
         ULONG metric = 0;

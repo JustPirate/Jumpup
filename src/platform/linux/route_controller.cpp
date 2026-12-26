@@ -33,6 +33,7 @@ AntileakPolicy map_antileak_policy(const route::AntileakPolicy& src) {
     AntileakPolicy out{};
     out.uid = src.uid;
     out.strict_unmarked = src.strict_unmarked;
+    out.block_dns_leaks = src.block_dns_leaks;
     out.allowed_wans.reserve(src.allowed_bindings.size());
     for (const auto& b : src.allowed_bindings) {
         AllowedWanBinding wb{};
@@ -189,6 +190,7 @@ public:
         route::SyncAntileakRequest req{};
         req.uid = policy.uid;
         req.strict_unmarked = policy.strict_unmarked;
+        req.block_dns_leaks = policy.block_dns_leaks;
         req.allow_ifaces.reserve(policy.allowed_wans.size());
         for (const auto& w : policy.allowed_wans) {
             const auto valid =

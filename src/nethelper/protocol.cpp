@@ -2170,6 +2170,7 @@ JsonValue to_json(const route::AntileakPolicy& policy) {
         obj.emplace("uid", nullptr);
     }
     obj.emplace("strict_unmarked", policy.strict_unmarked);
+    obj.emplace("block_dns_leaks", policy.block_dns_leaks);
     return JsonValue(std::move(obj));
 }
 
@@ -2233,6 +2234,12 @@ common::Result<route::AntileakPolicy> parse_route_antileak_policy(
         return common::Result<route::AntileakPolicy>::err(strict.error());
     }
     out.strict_unmarked = strict.value();
+
+    auto dns = get_bool_field(v, "block_dns_leaks", false, false);
+    if (!dns) {
+        return common::Result<route::AntileakPolicy>::err(dns.error());
+    }
+    out.block_dns_leaks = dns.value();
     return common::Result<route::AntileakPolicy>::ok(std::move(out));
 }
 

@@ -72,11 +72,29 @@ struct AllowedBinding {
     bool operator==(const AllowedBinding&) const = default;
 };
 
+struct InterfaceLocalAddrs {
+    std::string ifname{};
+    std::vector<std::string> ipv4_addrs{};
+    std::vector<std::string> ipv6_addrs{};
+
+    bool operator==(const InterfaceLocalAddrs&) const = default;
+};
+
+struct CrossIfaceSourceGuard {
+    std::string oifname{};
+    std::vector<std::string> ipv4_saddrs{};
+    std::vector<std::string> ipv6_saddrs{};
+
+    bool operator==(const CrossIfaceSourceGuard&) const = default;
+};
+
 struct AntileakPolicy {
     std::vector<AllowedBinding> allowed_bindings{};
     std::vector<std::string> denied_ifaces{};
     std::optional<uint32_t> uid{};
     bool strict_unmarked = false;
+    bool block_dns_leaks = false;
+    std::vector<CrossIfaceSourceGuard> cross_saddr_guards{};
 
     bool operator==(const AntileakPolicy&) const = default;
 };
@@ -86,6 +104,7 @@ struct SyncAntileakRequest {
     std::vector<std::string> deny_ifaces{};
     std::optional<uint32_t> uid{};
     bool strict_unmarked = false;
+    bool block_dns_leaks = false;
     std::vector<AllowedBinding> extra_bindings{};
 
     bool operator==(const SyncAntileakRequest&) const = default;

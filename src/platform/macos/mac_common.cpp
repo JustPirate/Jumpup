@@ -10,6 +10,7 @@
 #include <crt_externs.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <set>
 #include <spawn.h>
 #include <sstream>
 #include <sys/wait.h>
@@ -408,15 +409,23 @@ common::Result<AntileakStatus> MacPfAnchorManager::sync_antileak(
         return common::Result<AntileakStatus>::err(
             EPERM, "macOS pf anti-leak requires root privileges");
     }
+    std::set<std::string> allowed_ids;
     for (const auto& w : policy.allowed_wans) {
         if (const auto v = validate_native_id(w.native_id, PlatformOs::MacOs);
             !v) {
             return common::Result<AntileakStatus>::err(v.error());
         }
+        allowed_ids.insert(w.native_id);
     }
     for (const auto& d : policy.denied_native_ids) {
         if (const auto v = validate_native_id(d, PlatformOs::MacOs); !v) {
             return common::Result<AntileakStatus>::err(v.error());
+        }
+        if (allowed_ids.find(d) != allowed_ids.end()) {
+            return common::Result<AntileakStatus>::err(
+                EINVAL,
+                "macOS pf anti-leak interface '" + d +
+                    "' cannot appear in both allowed_wans and denied_native_ids");
         }
     }
 

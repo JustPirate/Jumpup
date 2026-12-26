@@ -22,6 +22,7 @@ common::Result<std::vector<InterfaceCounters>> read_all_iflist2() {
     std::size_t len = 0;
     std::vector<uint8_t> buf;
 
+    bool fetched = false;
     for (int attempt = 0; attempt < 4; ++attempt) {
         if (::sysctl(mib, 6, nullptr, &len, nullptr, 0) != 0) {
             return common::Result<std::vector<InterfaceCounters>>::err(
@@ -31,12 +32,17 @@ common::Result<std::vector<InterfaceCounters>> read_all_iflist2() {
         std::size_t out_len = buf.size();
         if (::sysctl(mib, 6, buf.data(), &out_len, nullptr, 0) == 0) {
             len = out_len;
+            fetched = true;
             break;
         }
         if (errno != ENOMEM) {
             return common::Result<std::vector<InterfaceCounters>>::err(
                 common::Error::from_errno(errno, "sysctl(NET_RT_IFLIST2)"));
         }
+    }
+    if (!fetched) {
+        return common::Result<std::vector<InterfaceCounters>>::err(
+            ENOMEM, "sysctl(NET_RT_IFLIST2) buffer repeatedly exceeded capacity");
     }
 
     std::vector<InterfaceCounters> result;

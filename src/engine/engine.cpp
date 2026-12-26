@@ -1724,6 +1724,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_torrent_bytes(
                                   num_pieces,
                                   false,
                                   disk_paused,
+                                  false,
                                   th,
                                   {},
                                   std::nullopt,
@@ -1919,6 +1920,7 @@ common::Result<TorrentAddResult> TorrentEngine::add_magnet(
                                   0,
                                   false,
                                   disk_paused,
+                                  false,
                                   th,
                                   std::string(magnet_uri),
                                   std::nullopt,
@@ -2001,9 +2003,36 @@ common::Result<void> TorrentEngine::pause_torrent(
             std::lock_guard<std::mutex> io_lock(state_io_mutex_);
             write_meta_locked(rec_copy);
         }
-        request_save_resume_data(th, lt::torrent_handle::save_info_dict);
+        if (!rec_copy.save_path_missing) {
+            request_save_resume_data(th, lt::torrent_handle::save_info_dict);
+        }
     }
     return common::Result<void>::ok();
+}
+
+void TorrentEngine::resume_handle_and_announce(const lt::torrent_handle& th,
+                                               bool force_announce) {
+    if (!th.is_valid()) {
+        return;
+    }
+    try {
+        th.clear_error();
+        th.unset_flags(lt::torrent_flags::auto_managed);
+        th.resume();
+        if (force_announce) {
+            th.force_reannounce(
+                0, -1, lt::torrent_handle::ignore_min_interval);
+            bool dht_enabled = false;
+            {
+                std::lock_guard<std::mutex> plk(policy_mutex_);
+                dht_enabled = applied_dht_;
+            }
+            if (dht_enabled) {
+                th.force_dht_announce();
+            }
+        }
+    } catch (const lt::system_error&) {
+    }
 }
 
 common::Result<void> TorrentEngine::resume_torrent(
@@ -2025,7 +2054,30 @@ common::Result<void> TorrentEngine::resume_torrent(
             return common::Result<void>::err(
                 ENOENT, "Torrent not found");
         }
+        rec_copy = torrents_.at(key);
+        th = rec_copy.handle;
+    }
+
+    if (rec_copy.save_path_missing) {
+        const auto dir_res = config::validate_download_dir_path(
+            rec_copy.save_dir, /*create_if_missing=*/true);
+        if (!dir_res) {
+            return common::Result<void>::err(
+                dir_res.error().err_no,
+                "Save directory '" + rec_copy.save_dir +
+                    "' is unavailable: " + dir_res.error().message);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        const std::string key = find_torrent_key_locked(id_or_infohash);
+        if (key.empty()) {
+            return common::Result<void>::err(
+                ENOENT, "Torrent not found");
+        }
         auto& rec = torrents_.at(key);
+        rec.save_path_missing = false;
         rec.user_paused = false;
         rec.disk_paused = false;
         rec_copy = rec;
@@ -2035,22 +2087,13 @@ common::Result<void> TorrentEngine::resume_torrent(
     const bool global_paused =
         all_wans_down_paused_.load(std::memory_order_acquire);
     if (th.is_valid()) {
-        try {
-            th.unset_flags(lt::torrent_flags::auto_managed);
-            if (!global_paused) {
-                th.resume();
-                th.force_reannounce(
-                    0, -1, lt::torrent_handle::ignore_min_interval);
-                bool dht_enabled = false;
-                {
-                    std::lock_guard<std::mutex> plk(policy_mutex_);
-                    dht_enabled = applied_dht_;
-                }
-                if (dht_enabled) {
-                    th.force_dht_announce();
-                }
+        if (!global_paused) {
+            resume_handle_and_announce(th, /*force_announce=*/true);
+        } else {
+            try {
+                th.unset_flags(lt::torrent_flags::auto_managed);
+            } catch (const lt::system_error&) {
             }
-        } catch (const lt::system_error&) {
         }
     }
     if (deps_.verifier != nullptr) {
@@ -2310,11 +2353,6 @@ void TorrentEngine::sync_wan_network_policy() {
 
     const ComputedPolicy pol = compute_network_policy();
 
-    tracker_endpoints_.replace_bootstrap_nodes(
-        pol.enable_dht ? pol.dht_bootstrap_nodes : std::vector<std::string>{},
-        (pol.enable_dht && options_.resolve_tracker_hostnames) ? io_ctx_.get()
-                                                               : nullptr);
-
 #if defined(__linux__)
     update_steer_wan_bindings(deps_.steer_bridge, pol);
 #endif
@@ -2354,6 +2392,7 @@ void TorrentEngine::sync_wan_network_policy() {
     bool need_reopen = false;
     bool need_per_torrent_update = false;
     bool need_disk_check = false;
+    bool had_custom_dht_nodes = false;
     std::vector<std::string> added_dht_nodes;
     const bool eff_lsd =
         (deps_.config_mgr != nullptr)
@@ -2453,6 +2492,7 @@ void TorrentEngine::sync_wan_network_policy() {
         applied_outgoing_tcp_ = pol.enable_outgoing_tcp;
         applied_outgoing_utp_ = pol.enable_outgoing_utp;
         applied_dht_ = pol.enable_dht;
+        had_custom_dht_nodes = !applied_dht_bootstrap_nodes_.empty();
         applied_dht_bootstrap_nodes_ = eff_dht_nodes;
         applied_max_dl_bps_ = next_max_dl;
         applied_max_ul_bps_ = next_max_ul;
@@ -2490,7 +2530,7 @@ void TorrentEngine::sync_wan_network_policy() {
         if (pol.enable_dht && !pol.dht_bootstrap_nodes.empty()) {
             sp.set_str(lt::settings_pack::dht_bootstrap_nodes,
                        join_csv(pol.dht_bootstrap_nodes));
-        } else if (!pol.enable_dht) {
+        } else if (!pol.enable_dht || had_custom_dht_nodes) {
             sp.set_str(lt::settings_pack::dht_bootstrap_nodes, "");
         }
         ses_->apply_settings(std::move(sp));
@@ -2560,6 +2600,10 @@ void TorrentEngine::sync_wan_network_policy() {
     }
 
     sync_lock.unlock();
+    tracker_endpoints_.replace_bootstrap_nodes(
+        pol.enable_dht ? pol.dht_bootstrap_nodes : std::vector<std::string>{},
+        (pol.enable_dht && options_.resolve_tracker_hostnames) ? io_ctx_.get()
+                                                               : nullptr);
     if (need_disk_check) {
         run_disk_check_internal();
     }
@@ -2699,6 +2743,7 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
         lt::torrent_handle handle;
         bool user_paused;
         bool disk_paused;
+        bool save_path_missing;
     };
     std::vector<Target> targets;
     {
@@ -2706,8 +2751,11 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
         targets.reserve(torrents_.size());
         for (const auto& [id, rec] : torrents_) {
             (void)id;
-            targets.push_back(
-                Target{rec.id, rec.handle, rec.user_paused, rec.disk_paused});
+            targets.push_back(Target{rec.id,
+                                     rec.handle,
+                                     rec.user_paused,
+                                     rec.disk_paused,
+                                     rec.save_path_missing});
         }
     }
 
@@ -2717,7 +2765,8 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
                 t.handle.unset_flags(lt::torrent_flags::auto_managed);
                 if (paused) {
                     t.handle.pause();
-                } else if (!t.user_paused && !t.disk_paused) {
+                } else if (!t.user_paused && !t.disk_paused &&
+                           !t.save_path_missing) {
                     t.handle.resume();
                     if (was_paused) {
                         t.handle.force_reannounce(
@@ -2730,7 +2779,9 @@ void TorrentEngine::set_all_wans_down_pause(bool paused) {
         }
         if (deps_.verifier != nullptr) {
             deps_.verifier->set_torrent_paused(
-                t.id, paused || t.user_paused || t.disk_paused);
+                t.id,
+                paused || t.user_paused || t.disk_paused ||
+                    t.save_path_missing);
         }
     }
 }
@@ -2770,6 +2821,15 @@ stats::TorrentTelemetrySnapshot TorrentEngine::build_torrent_summary(
             std::max<std::int64_t>(0, st.total_done));
     }
 
+    if (rec.save_path_missing && snap.progress == 0.0 &&
+        snap.total_bytes > 0u && snap.verified_bytes > 0u) {
+        snap.progress = std::clamp(
+            static_cast<double>(snap.verified_bytes) /
+                static_cast<double>(snap.total_bytes),
+            0.0,
+            1.0);
+    }
+
     snap.dl_rate = static_cast<double>(std::max(0, st.download_rate));
     snap.ul_rate = static_cast<double>(std::max(0, st.upload_rate));
 
@@ -2784,7 +2844,8 @@ stats::TorrentTelemetrySnapshot TorrentEngine::build_torrent_summary(
         snap.eta_sec = -1;
     }
 
-    snap.paused = rec.user_paused || rec.disk_paused || global_paused ||
+    snap.paused = rec.user_paused || rec.disk_paused ||
+                  rec.save_path_missing || global_paused ||
                   static_cast<bool>(st.flags & lt::torrent_flags::paused);
     snap.state = torrent_state_string(st, snap.paused);
 
@@ -3042,7 +3103,7 @@ TorrentEngine::active_peer_sockets() const {
         handles.reserve(torrents_.size());
         for (const auto& [id, rec] : torrents_) {
             (void)id;
-            if (rec.handle.is_valid()) {
+            if (!rec.save_path_missing && rec.handle.is_valid()) {
                 handles.push_back(rec.handle);
             }
         }
@@ -4003,7 +4064,7 @@ void TorrentEngine::flush_resume_state_on_shutdown() {
         handles.reserve(torrents_.size());
         for (const auto& [id, rec] : torrents_) {
             (void)id;
-            if (rec.handle.is_valid()) {
+            if (!rec.save_path_missing && rec.handle.is_valid()) {
                 handles.push_back(rec.handle);
             }
         }
@@ -4274,17 +4335,25 @@ void TorrentEngine::restore_persisted_torrents() {
             effective_save_dir = config::default_save_dir();
         }
 
-        std::error_code fs_ec;
-        std::filesystem::create_directories(effective_save_dir, fs_ec);
-        if (fs_ec) {
+        const auto dir_res = config::validate_download_dir_path(
+            effective_save_dir, /*create_if_missing=*/true);
+        const bool save_path_missing = !dir_res.has_value();
+        if (save_path_missing) {
+            const std::string msg =
+                "Save directory '" + effective_save_dir +
+                "' is unavailable while restoring " + canonical_id + " (" +
+                dir_res.error().message +
+                "); keeping torrent paused until the path is mounted.";
             if (deps_.logger != nullptr) {
-                deps_.logger->warn(
-                    "engine",
-                    "Failed to create save_dir '" + effective_save_dir +
-                        "' while restoring " + canonical_id + ": " +
-                        fs_ec.message());
+                deps_.logger->warn("engine", msg);
             }
-            continue;
+            if (deps_.alerts != nullptr) {
+                deps_.alerts->push_alert(
+                    diag::AlertSeverity::Warning,
+                    "engine",
+                    "save_dir_unavailable",
+                    msg);
+            }
         }
 
         atp.save_path = effective_save_dir;
@@ -4296,8 +4365,8 @@ void TorrentEngine::restore_persisted_torrents() {
         } else {
             atp.flags &= ~lt::torrent_flags::disable_pex;
         }
-        const bool effective_paused =
-            meta.user_paused || meta.disk_paused || global_paused;
+        const bool effective_paused = meta.user_paused || meta.disk_paused ||
+                                      save_path_missing || global_paused;
         if (effective_paused) {
             atp.flags |= lt::torrent_flags::paused;
         } else {
@@ -4398,10 +4467,110 @@ void TorrentEngine::restore_persisted_torrents() {
                                   num_pieces,
                                   meta.user_paused,
                                   meta.disk_paused,
+                                  save_path_missing,
                                   th,
                                   magnet_text,
                                   std::nullopt,
                               });
+        }
+    }
+}
+
+void TorrentEngine::reconcile_missing_save_dirs() {
+    if (!ses_) {
+        return;
+    }
+
+    struct MissingCandidate {
+        std::string id;
+        std::string save_dir;
+    };
+    std::vector<MissingCandidate> candidates;
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        for (const auto& [id, rec] : torrents_) {
+            (void)id;
+            if (rec.save_path_missing && !rec.save_dir.empty()) {
+                candidates.push_back(MissingCandidate{rec.id, rec.save_dir});
+            }
+        }
+    }
+    if (candidates.empty()) {
+        return;
+    }
+
+    std::vector<std::string> recovered_ids;
+    for (const auto& c : candidates) {
+        if (config::validate_download_dir_path(
+                c.save_dir, /*create_if_missing=*/true)
+                .has_value()) {
+            recovered_ids.push_back(c.id);
+        }
+    }
+    if (recovered_ids.empty()) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
+    const bool global_paused =
+        all_wans_down_paused_.load(std::memory_order_acquire);
+    const bool disk_paused_global =
+        disk_full_paused_.load(std::memory_order_acquire);
+
+    struct RecoveredAction {
+        std::string id;
+        std::string save_dir;
+        lt::torrent_handle handle;
+        bool should_resume;
+    };
+    std::vector<RecoveredAction> actions;
+    {
+        std::lock_guard<std::mutex> tlk(torrents_mutex_);
+        for (const auto& id : recovered_ids) {
+            const auto it = torrents_.find(id);
+            if (it == torrents_.end() || !it->second.save_path_missing) {
+                continue;
+            }
+            it->second.save_path_missing = false;
+            const bool should_resume = !it->second.user_paused &&
+                                       !it->second.disk_paused &&
+                                       !global_paused &&
+                                       !disk_paused_global;
+            actions.push_back(RecoveredAction{it->second.id,
+                                              it->second.save_dir,
+                                              it->second.handle,
+                                              should_resume});
+        }
+    }
+
+    for (const auto& a : actions) {
+        if (a.handle.is_valid()) {
+            if (a.should_resume) {
+                resume_handle_and_announce(a.handle, /*force_announce=*/true);
+            } else {
+                try {
+                    a.handle.clear_error();
+                } catch (const lt::system_error&) {
+                }
+            }
+        }
+        if (deps_.verifier != nullptr) {
+            deps_.verifier->set_torrent_paused(a.id, !a.should_resume);
+        }
+        const std::string msg =
+            "Save directory '" + a.save_dir + "' is now available for " +
+            a.id +
+            (a.should_resume ? "; resuming torrent."
+                             : "; remaining paused per user/policy state.");
+        if (deps_.logger != nullptr) {
+            deps_.logger->info("engine", msg);
+        }
+        if (deps_.alerts != nullptr) {
+            deps_.alerts->push_alert(
+                diag::AlertSeverity::Info,
+                "engine",
+                "save_dir_recovered",
+                msg);
         }
     }
 }
@@ -4422,7 +4591,8 @@ void TorrentEngine::pause_downloading_torrents_for_disk_full() {
         candidates.reserve(torrents_.size());
         for (const auto& [id, rec] : torrents_) {
             (void)id;
-            if (!rec.user_paused && !rec.disk_paused && rec.handle.is_valid()) {
+            if (!rec.user_paused && !rec.disk_paused &&
+                !rec.save_path_missing && rec.handle.is_valid()) {
                 candidates.push_back(Candidate{rec.id, rec.handle});
             }
         }
@@ -4513,14 +4683,18 @@ void TorrentEngine::run_disk_check_internal(
         prev_enospc_path = enospc_path_;
     }
 
-    if (prev_enospc && !prev_enospc_path.empty() &&
-        prev_enospc_path != primary_path) {
-        const DiskStatusSnapshot enospc_snap =
-            probe_fn(prev_enospc_path, warn_bytes);
-        if (enospc_snap.state != DiskSpaceState::Unknown &&
+    const std::filesystem::path alt_probe_path =
+        (force_enospc && !enospc_dir.empty())
+            ? enospc_dir
+            : (prev_enospc ? prev_enospc_path : std::filesystem::path{});
+    if (!alt_probe_path.empty() && alt_probe_path != primary_path) {
+        const DiskStatusSnapshot alt_snap =
+            probe_fn(alt_probe_path, warn_bytes);
+        if (alt_snap.state != DiskSpaceState::Unknown &&
             (snap.state == DiskSpaceState::Unknown ||
-             enospc_snap.available_bytes < snap.available_bytes)) {
-            snap = enospc_snap;
+             (force_enospc && !enospc_dir.empty()) ||
+             alt_snap.available_bytes < snap.available_bytes)) {
+            snap = alt_snap;
         }
     }
 
@@ -4747,28 +4921,25 @@ void TorrentEngine::pump_loop() {
                 }
             }
 
-            const bool torrent_tracked = !tid.empty() && has_torrent(tid);
-
-            if (deps_.piece_sched != nullptr && torrent_tracked) {
-                (void)piece_sched::process_piece_alert(
-                    *deps_.piece_sched, al, tid, wan_resolver);
-            }
-
-            if (const auto* pia = lt::alert_cast<lt::piece_info_alert>(al)) {
-                if (deps_.piece_sched != nullptr && torrent_tracked &&
-                    pia->handle.is_valid()) {
-                    try {
-                        bool still_tracked = false;
-                        int32_t num_pieces = 0;
-                        {
-                            std::lock_guard<std::mutex> tlk(torrents_mutex_);
-                            if (const auto it = torrents_.find(tid);
-                                it != torrents_.end()) {
-                                still_tracked = true;
-                                num_pieces = it->second.num_pieces;
+            bool torrent_tracked = false;
+            if (deps_.piece_sched != nullptr && !tid.empty()) {
+                std::lock_guard<std::mutex> op_lock(torrent_op_mutex_);
+                torrent_tracked = has_torrent(tid);
+                if (torrent_tracked) {
+                    (void)piece_sched::process_piece_alert(
+                        *deps_.piece_sched, al, tid, wan_resolver);
+                    if (const auto* pia =
+                            lt::alert_cast<lt::piece_info_alert>(al);
+                        pia != nullptr && pia->handle.is_valid()) {
+                        try {
+                            int32_t num_pieces = 0;
+                            {
+                                std::lock_guard<std::mutex> tlk(torrents_mutex_);
+                                if (const auto it = torrents_.find(tid);
+                                    it != torrents_.end()) {
+                                    num_pieces = it->second.num_pieces;
+                                }
                             }
-                        }
-                        if (still_tracked) {
                             const lt::torrent_status st = pia->handle.status(
                                 lt::torrent_handle::query_torrent_file);
                             if (num_pieces <= 0) {
@@ -4783,7 +4954,7 @@ void TorrentEngine::pump_loop() {
                                     }
                                 }
                             }
-                            if (num_pieces > 0 && has_torrent(tid)) {
+                            if (num_pieces > 0) {
                                 (void)piece_sched::evaluate_endgame_from_alert(
                                     *deps_.piece_sched,
                                     tid,
@@ -4792,11 +4963,15 @@ void TorrentEngine::pump_loop() {
                                     st.num_pieces,
                                     wan_resolver);
                             }
+                        } catch (const lt::system_error&) {
                         }
-                    } catch (const lt::system_error&) {
                     }
                 }
-            } else if (const auto* mra =
+            } else {
+                torrent_tracked = !tid.empty() && has_torrent(tid);
+            }
+
+            if (const auto* mra =
                            lt::alert_cast<lt::metadata_received_alert>(al)) {
                 if (torrent_tracked && mra->handle.is_valid()) {
                     populate_tracker_endpoints_from_handle(mra->handle);
@@ -4994,6 +5169,7 @@ void TorrentEngine::pump_loop() {
                     bool still_tracked = false;
                     bool user_paused = false;
                     bool disk_paused = false;
+                    bool save_path_missing = false;
                     {
                         std::lock_guard<std::mutex> tlk(torrents_mutex_);
                         if (const auto it = torrents_.find(sra_tid);
@@ -5001,9 +5177,10 @@ void TorrentEngine::pump_loop() {
                             still_tracked = true;
                             user_paused = it->second.user_paused;
                             disk_paused = it->second.disk_paused;
+                            save_path_missing = it->second.save_path_missing;
                         }
                     }
-                    if (still_tracked) {
+                    if (still_tracked && !save_path_missing) {
                         lt::add_torrent_params params = std::move(sra->params);
                         params.flags &= ~lt::torrent_flags::auto_managed;
                         if (user_paused || disk_paused) {
@@ -5171,6 +5348,7 @@ void TorrentEngine::pump_loop() {
         if (options_.disk_check_interval.count() > 0 &&
             (now - last_disk_check) >= options_.disk_check_interval) {
             last_disk_check = now;
+            reconcile_missing_save_dirs();
             run_disk_check_internal();
         }
 
@@ -5199,7 +5377,7 @@ void TorrentEngine::pump_loop() {
                     handles.reserve(torrents_.size());
                     for (const auto& [id, rec] : torrents_) {
                         (void)id;
-                        if (rec.handle.is_valid()) {
+                        if (!rec.save_path_missing && rec.handle.is_valid()) {
                             handles.push_back(rec.handle);
                         }
                     }

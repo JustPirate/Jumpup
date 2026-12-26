@@ -23,6 +23,8 @@
 #if defined(_WIN32)
 #include <io.h>
 #else
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1077,6 +1079,25 @@ common::Result<void> validate_mptcp_config(const MptcpConfig& mptcp) {
 
 }  // namespace
 
+bool is_valid_ui_bind(std::string_view bind_addr) noexcept {
+    if (bind_addr.empty() || bind_addr.size() > 64u ||
+        has_whitespace_or_control(bind_addr)) {
+        return false;
+    }
+    if (equals_ascii_ci(bind_addr, "localhost")) {
+        return true;
+    }
+    if (bind_addr.front() == '[' || bind_addr.back() == ']') {
+        if (bind_addr.size() < 4u || bind_addr.front() != '[' ||
+            bind_addr.back() != ']') {
+            return false;
+        }
+        return is_valid_ipv6_literal(
+            bind_addr.substr(1u, bind_addr.size() - 2u));
+    }
+    return is_valid_ipv4_literal(bind_addr) || is_valid_ipv6_literal(bind_addr);
+}
+
 bool is_loopback_bind(std::string_view bind_addr) noexcept {
     std::size_t start = 0;
     while (start < bind_addr.size() &&
@@ -1568,6 +1589,13 @@ common::Result<void> validate_interface_policy(
             "interface '" + std::string(ifname) +
                 "' table_id collides with reserved Linux routing table");
     }
+    if (policy.metered_limit_bytes >
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return common::Result<void>::err(
+            ERANGE,
+            "interface '" + std::string(ifname) +
+                "' metered_limit_bytes exceeds TOML signed 64-bit integer max");
+    }
     return common::Result<void>::ok();
 }
 
@@ -1607,9 +1635,17 @@ common::Result<void> validate_config(const JumpUpConfig& cfg) {
         return common::Result<void>::err(
             EINVAL, "general.max_connections_per_torrent must be >= 0");
     }
-    if (cfg.ui.bind.empty() || is_whitespace_only(cfg.ui.bind)) {
-        return common::Result<void>::err(EINVAL,
-                                         "ui.bind must not be empty");
+    if (cfg.general.disk_warn_free_bytes >
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return common::Result<void>::err(
+            ERANGE,
+            "general.disk_warn_free_bytes exceeds TOML signed 64-bit integer max");
+    }
+    if (!is_valid_ui_bind(cfg.ui.bind)) {
+        return common::Result<void>::err(
+            EINVAL,
+            "ui.bind must be a numeric IPv4/IPv6 literal or 'localhost': '" +
+                cfg.ui.bind + "'");
     }
     if (cfg.ui.port == 0u) {
         return common::Result<void>::err(
@@ -1993,6 +2029,7 @@ common::Result<void> save_config(const std::filesystem::path& path,
     std::error_code ec;
     const auto parent = path.parent_path();
     if (!parent.empty()) {
+        const bool parent_existed = std::filesystem::exists(parent, ec);
         std::filesystem::create_directories(parent, ec);
         if (ec) {
             return common::Result<void>::err(
@@ -2000,6 +2037,11 @@ common::Result<void> save_config(const std::filesystem::path& path,
                 "failed to create config directory '" + parent.string() +
                     "': " + ec.message());
         }
+#if !defined(_WIN32)
+        if (!parent_existed) {
+            (void)::chmod(parent.c_str(), 0700);
+        }
+#endif
     }
 
     const uint64_t stamp = static_cast<uint64_t>(
@@ -2010,6 +2052,45 @@ common::Result<void> save_config(const std::filesystem::path& path,
         std::to_string(seq));
 
     {
+#if !defined(_WIN32)
+        const int fd = ::open(tmp_path.c_str(),
+                              O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                              0600);
+        if (fd < 0) {
+            const int err = errno != 0 ? errno : EIO;
+            return common::Result<void>::err(
+                common::Error::from_errno(err, "open temp config '" + tmp_path.string() + "'"));
+        }
+        if (::fchmod(fd, 0600) != 0) {
+            const int err = errno != 0 ? errno : EIO;
+            ::close(fd);
+            std::filesystem::remove(tmp_path, ec);
+            return common::Result<void>::err(
+                common::Error::from_errno(err, "chmod temp config '" + tmp_path.string() + "'"));
+        }
+        const std::string& payload = toml_res.value();
+        std::size_t off = 0;
+        while (off < payload.size()) {
+            const ssize_t n = ::write(fd, payload.data() + off, payload.size() - off);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                const int err = errno != 0 ? errno : EIO;
+                ::close(fd);
+                std::filesystem::remove(tmp_path, ec);
+                return common::Result<void>::err(
+                    common::Error::from_errno(err, "write temp config '" + tmp_path.string() + "'"));
+            }
+            off += static_cast<std::size_t>(n);
+        }
+        if (::close(fd) != 0) {
+            const int err = errno != 0 ? errno : EIO;
+            std::filesystem::remove(tmp_path, ec);
+            return common::Result<void>::err(
+                common::Error::from_errno(err, "close temp config '" + tmp_path.string() + "'"));
+        }
+#else
         std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
             const int err = errno != 0 ? errno : EIO;
@@ -2026,6 +2107,7 @@ common::Result<void> save_config(const std::filesystem::path& path,
             return common::Result<void>::err(
                 common::Error::from_errno(err, "write temp config '" + tmp_path.string() + "'"));
         }
+#endif
     }
 
     std::filesystem::rename(tmp_path, path, ec);

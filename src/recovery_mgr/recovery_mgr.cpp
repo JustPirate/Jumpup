@@ -257,18 +257,30 @@ void RecoveryManager::handle_loss_of_wan_locked(
 }
 
 void RecoveryManager::execute_actions(const PendingActions& actions) {
-    if (engine_ctrl_ != nullptr) {
-        if (actions.sync_policy) {
-            engine_ctrl_->sync_wan_network_policy();
-        }
-        for (const auto& dc : actions.disconnects) {
-            engine_ctrl_->disconnect_peers_on_wan(dc.ifname, dc.local_ips);
-        }
-        if (actions.set_paused.has_value()) {
-            engine_ctrl_->set_all_wans_down_pause(*actions.set_paused);
-        }
-        if (actions.reannounce) {
-            engine_ctrl_->reannounce_healthy_wans();
+    {
+        std::lock_guard<std::mutex> act_lock(actions_mutex_);
+        if (engine_ctrl_ != nullptr) {
+            if (actions.sync_policy) {
+                engine_ctrl_->sync_wan_network_policy();
+            }
+            for (const auto& dc : actions.disconnects) {
+                engine_ctrl_->disconnect_peers_on_wan(dc.ifname, dc.local_ips);
+            }
+            if (actions.set_paused.has_value()) {
+                bool current_paused = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    current_paused = all_wans_down_paused_;
+                }
+                if (!last_executed_pause_.has_value() ||
+                    *last_executed_pause_ != current_paused) {
+                    last_executed_pause_ = current_paused;
+                    engine_ctrl_->set_all_wans_down_pause(current_paused);
+                }
+            }
+            if (actions.reannounce) {
+                engine_ctrl_->reannounce_healthy_wans();
+            }
         }
     }
 
@@ -364,6 +376,10 @@ void RecoveryManager::on_health_transition(
             case common::WanState::DEGRADED: {
                 entry.in_warmup = false;
                 // Do NOT disconnect existing sockets or pause if only WAN!
+                if (all_wans_down_paused_ && is_wan_active(entry)) {
+                    all_wans_down_paused_ = false;
+                    actions.set_paused = false;
+                }
                 actions.sync_policy = true;
                 break;
             }

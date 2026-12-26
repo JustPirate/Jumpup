@@ -110,8 +110,11 @@ create_nethelper_antileak_controller(std::shared_ptr<NethelperClient> client);
 
 // Locate jumpup-nethelper preferring JUMPUP_NETHELPER_INSTALL_PATH (for Polkit
 // policy path matching), then sibling of daemon_executable_path, then PATH.
+// When prefer_sibling is true (for elevated direct --stdio execution), checks
+// sibling and relative prefix paths before system install paths.
 [[nodiscard]] std::optional<std::filesystem::path> find_nethelper_binary(
-    const std::filesystem::path& daemon_executable_path = {});
+    const std::filesystem::path& daemon_executable_path = {},
+    bool prefer_sibling = false);
 
 [[nodiscard]] std::optional<std::filesystem::path> find_pkexec_binary();
 

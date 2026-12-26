@@ -534,6 +534,7 @@ public:
         route::SyncAntileakRequest req{};
         req.uid = policy.uid;
         req.strict_unmarked = policy.strict_unmarked;
+        req.block_dns_leaks = policy.block_dns_leaks;
         req.allow_ifaces.reserve(policy.allowed_wans.size());
         for (const auto& w : policy.allowed_wans) {
             req.allow_ifaces.push_back(w.native_id);

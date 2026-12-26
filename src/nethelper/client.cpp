@@ -159,6 +159,7 @@ platform::AntileakPolicy map_antileak_policy(const route::AntileakPolicy& src) {
     platform::AntileakPolicy out{};
     out.uid = src.uid;
     out.strict_unmarked = src.strict_unmarked;
+    out.block_dns_leaks = src.block_dns_leaks;
     out.allowed_wans.reserve(src.allowed_bindings.size());
     for (const auto& b : src.allowed_bindings) {
         platform::AllowedWanBinding wb{};
@@ -851,7 +852,60 @@ create_nethelper_antileak_controller(std::shared_ptr<NethelperClient> client) {
 }
 
 std::optional<std::filesystem::path> find_nethelper_binary(
-    const std::filesystem::path& daemon_executable_path) {
+    const std::filesystem::path& daemon_executable_path,
+    bool prefer_sibling) {
+    auto resolve_daemon_base = [&]() -> std::filesystem::path {
+        std::filesystem::path exe_path = daemon_executable_path;
+        if (exe_path.empty() || !exe_path.has_parent_path()) {
+            std::error_code ec;
+            const auto self_exe =
+                std::filesystem::read_symlink("/proc/self/exe", ec);
+            if (!ec && !self_exe.empty()) {
+                exe_path = self_exe;
+            }
+        }
+        if (!exe_path.empty()) {
+            std::error_code ec;
+            const auto abs = std::filesystem::weakly_canonical(exe_path, ec);
+            return (!ec && abs.has_parent_path()) ? abs.parent_path()
+                                                  : exe_path.parent_path();
+        }
+        return {};
+    };
+
+    auto check_relative_paths =
+        [](const std::filesystem::path& base)
+            -> std::optional<std::filesystem::path> {
+        if (base.empty()) {
+            return std::nullopt;
+        }
+        const auto sibling = base / "jumpup-nethelper";
+        if (is_executable_file(sibling)) {
+            return sibling;
+        }
+        if (base.has_parent_path() && base != base.root_path()) {
+            const std::filesystem::path prefix = base.parent_path();
+            const auto rel_libexec =
+                prefix / "libexec" / "jumpup" / "jumpup-nethelper";
+            if (is_executable_file(rel_libexec)) {
+                return rel_libexec;
+            }
+            const auto rel_lib =
+                prefix / "lib" / "jumpup" / "jumpup-nethelper";
+            if (is_executable_file(rel_lib)) {
+                return rel_lib;
+            }
+        }
+        return std::nullopt;
+    };
+
+    const std::filesystem::path base = resolve_daemon_base();
+    if (prefer_sibling) {
+        if (auto rel = check_relative_paths(base); rel.has_value()) {
+            return rel;
+        }
+    }
+
 #ifdef JUMPUP_NETHELPER_INSTALL_PATH
     {
         const std::filesystem::path install_path(JUMPUP_NETHELPER_INSTALL_PATH);
@@ -872,40 +926,9 @@ std::optional<std::filesystem::path> find_nethelper_binary(
         }
     }
 
-    std::filesystem::path exe_path = daemon_executable_path;
-    if (exe_path.empty() || !exe_path.has_parent_path()) {
-        std::error_code ec;
-        const auto self_exe =
-            std::filesystem::read_symlink("/proc/self/exe", ec);
-        if (!ec && !self_exe.empty()) {
-            exe_path = self_exe;
-        }
-    }
-
-    if (!exe_path.empty()) {
-        std::error_code ec;
-        const auto abs = std::filesystem::weakly_canonical(exe_path, ec);
-        const std::filesystem::path base =
-            (!ec && abs.has_parent_path()) ? abs.parent_path()
-                                           : exe_path.parent_path();
-        if (!base.empty()) {
-            const auto sibling = base / "jumpup-nethelper";
-            if (is_executable_file(sibling)) {
-                return sibling;
-            }
-            if (base.has_parent_path() && base != base.root_path()) {
-                const std::filesystem::path prefix = base.parent_path();
-                const auto rel_libexec =
-                    prefix / "libexec" / "jumpup" / "jumpup-nethelper";
-                if (is_executable_file(rel_libexec)) {
-                    return rel_libexec;
-                }
-                const auto rel_lib =
-                    prefix / "lib" / "jumpup" / "jumpup-nethelper";
-                if (is_executable_file(rel_lib)) {
-                    return rel_lib;
-                }
-            }
+    if (!prefer_sibling) {
+        if (auto rel = check_relative_paths(base); rel.has_value()) {
+            return rel;
         }
     }
     return find_in_path("jumpup-nethelper");
