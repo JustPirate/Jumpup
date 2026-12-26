@@ -19,7 +19,7 @@
 
 ---
 
-**[Architecture](#-architecture)** · **[Quick Start](#-quick-start)** · **[Packages & Releases](#-packages--releases)** · **[Features](#-features)** · **[Documentation](#-documentation)** · **[Contributing](#-contributing)**
+**[Screenshots](#-screenshots)** · **[Architecture](#-architecture)** · **[Quick Start](#-quick-start)** · **[Packages & Releases](#-packages--releases)** · **[Features](#-features)** · **[Documentation](#-documentation)** · **[Contributing](#-contributing)**
 
 </div>
 
@@ -42,6 +42,56 @@ JumpUp binds each BitTorrent peer connection to a different network interface us
 ```
 
 > **How?** Each outgoing peer connection gets a socket mark (`SO_MARK`) that routes it through a specific interface via Linux Policy-Based Routing. Different peers download different pieces across different links concurrently.
+
+---
+
+## 🖼️ Screenshots
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="website/assets/media/ui-dashboard-dark-desktop.png" />
+    <img src="website/assets/media/ui-dashboard-light-desktop.png" alt="JumpUp embedded local Web UI desktop dashboard showing multi-WAN throughput, interface status, and torrent queue" width="100%" />
+  </picture>
+</p>
+
+<table>
+<tr>
+<td width="50%" align="center">
+  <img src="website/assets/media/ui-inspector-peers-dark.png" alt="JumpUp Torrent Inspector Peers tab showing per-WAN TCP and uTP socket pinning" width="100%" />
+  <br />
+  <sub><b>Torrent Inspector — Peers</b> · Per-WAN TCP/uTP socket pinning</sub>
+</td>
+<td width="50%" align="center">
+  <img src="website/assets/media/ui-wan-drawer-dark.png" alt="JumpUp Connections and Metered WAN policy drawer" width="100%" />
+  <br />
+  <sub><b>Connections &amp; Metered WAN Drawer</b> · Data caps, weights &amp; peer limits</sub>
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>📱 Mobile view &amp; Product Tour preview</b></summary>
+<br />
+<table>
+<tr>
+<td width="30%" align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="website/assets/media/ui-dashboard-dark-mobile.png" />
+    <img src="website/assets/media/ui-dashboard-light-mobile.png" alt="JumpUp embedded Web UI mobile dashboard view" width="240" />
+  </picture>
+  <br />
+  <sub><b>Mobile Web UI</b> (adapts to light/dark theme)</sub>
+</td>
+<td width="70%" align="center">
+  <img src="website/assets/media/jumpup-tour-poster.png" alt="JumpUp Guided Product Tour preview poster" width="100%" />
+  <br />
+  <sub><b>Guided Product Tour</b> · Interactive video &amp; storyboard on the <a href="website/index.html">project website</a></sub>
+</td>
+</tr>
+</table>
+</details>
+
+> **Note:** UI screenshots are illustrative captures from `jumpup_ui_browser_harness` showing the authentic `src/ui/` layout and controls — distinct from recorded real-world multi-WAN hardware benchmarks in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) (see [`RULES.md`](RULES.md) §1).
 
 ---
 
