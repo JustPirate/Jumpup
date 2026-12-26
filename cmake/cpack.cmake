@@ -65,7 +65,7 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/JustPirate/Jumpup")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_GENERATE_SHLIBS OFF)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "polkitd | policykit-1, pkexec | policykit-1, iproute2, nftables, curl, xdg-utils, systemd"
+    "polkitd | policykit-1, pkexec | policykit-1, iproute2, nftables, curl, xdg-utils, hicolor-icon-theme, systemd"
 )
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "zenity, mptcpd, libnotify-bin")
 

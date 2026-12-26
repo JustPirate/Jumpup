@@ -154,6 +154,9 @@ DESTDIR="$APPDIR" cmake --install "$BUILD_DIR" --strip
 if [ ! -f "${APPDIR}/usr/share/licenses/jumpup/LICENSE" ] && [ -f "${SOURCE_DIR}/LICENSE" ]; then
     install -Dm0644 "${SOURCE_DIR}/LICENSE" "${APPDIR}/usr/share/licenses/jumpup/LICENSE"
 fi
+if [ ! -f "${APPDIR}/usr/share/licenses/jumpup/THIRD_PARTY_NOTICES.md" ] && [ -f "${SOURCE_DIR}/THIRD_PARTY_NOTICES.md" ]; then
+    install -Dm0644 "${SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "${APPDIR}/usr/share/licenses/jumpup/THIRD_PARTY_NOTICES.md"
+fi
 
 for _req in \
     "usr/bin/jumpup" \

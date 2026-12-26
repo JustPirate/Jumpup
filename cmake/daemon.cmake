@@ -1,4 +1,4 @@
-foreach(_req IN ITEMS jumpup_common jumpup_platform jumpup_platform_desktop
+foreach(_req IN ITEMS jumpup_common jumpup_platform_core jumpup_platform_desktop
                        jumpup_config jumpup_diag
                        jumpup_net_discover jumpup_health_mon jumpup_bw_meter
                        jumpup_peer_sched jumpup_piece_sched jumpup_recovery_mgr
@@ -17,7 +17,7 @@ add_executable(jumpup
 target_link_libraries(jumpup
     PRIVATE
         jumpup_common
-        jumpup_platform
+        jumpup_platform_core
         jumpup_platform_desktop
         jumpup_config
         jumpup_diag
@@ -60,6 +60,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         BUILD_RPATH "${CMAKE_BINARY_DIR}"
         INSTALL_RPATH "$ORIGIN/${_rel_libdir}"
     )
+    if(TARGET jumpup-nethelper)
+        add_dependencies(jumpup jumpup-nethelper)
+    endif()
 endif()
 
 if(WIN32)

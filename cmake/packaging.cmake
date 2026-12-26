@@ -117,7 +117,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
     )
 
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/${PROJECT_NAME}"
     )
 
@@ -203,7 +205,9 @@ elseif(WIN32)
     install(FILES "${_jumpup_pkg_src}/windows/install-portable.ps1"
         DESTINATION "."
     )
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/${PROJECT_NAME}"
     )
 
@@ -258,6 +262,7 @@ elseif(APPLE)
     install(FILES
         "${_jumpup_pkg_bin}/macos/org.jumpup.daemon.plist"
         "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
         DESTINATION "${_jumpup_app_rel}/Contents/Resources"
     )
 

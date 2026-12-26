@@ -32,6 +32,7 @@ Depends:
  nftables,
  curl,
  xdg-utils,
+ hicolor-icon-theme,
  systemd
 Recommends:
  zenity,

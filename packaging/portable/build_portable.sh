@@ -180,6 +180,9 @@ done
 if [ ! -f "${PKG_DIR}/share/licenses/jumpup/LICENSE" ] && [ -f "${SOURCE_DIR}/LICENSE" ]; then
     install -Dm0644 "${SOURCE_DIR}/LICENSE" "${PKG_DIR}/share/licenses/jumpup/LICENSE"
 fi
+if [ ! -f "${PKG_DIR}/share/licenses/jumpup/THIRD_PARTY_NOTICES.md" ] && [ -f "${SOURCE_DIR}/THIRD_PARTY_NOTICES.md" ]; then
+    install -Dm0644 "${SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "${PKG_DIR}/share/licenses/jumpup/THIRD_PARTY_NOTICES.md"
+fi
 
 if [ ! -f "${PKG_DIR}/share/licenses/jumpup/LICENSE" ]; then
     err "Missing GPL-2.0-only LICENSE file at share/licenses/jumpup/LICENSE."

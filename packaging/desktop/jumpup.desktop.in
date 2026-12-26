@@ -14,4 +14,4 @@ Actions=OpenWebUI;
 
 [Desktop Action OpenWebUI]
 Name=Open Web UI
-Exec=xdg-open http://127.0.0.1:8080
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/jumpup-launch

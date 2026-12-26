@@ -162,9 +162,9 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             BASE_VER="${VERSION%%-*}"
             PRE=$(printf '%s' "${VERSION#*-}" | tr '-' '.')
-            DEB_VERSION="${BASE_VER}~${PRE}-1"
+            DEB_VERSION="${BASE_VER}~${PRE}~ubuntu24.04-1"
           else
-            DEB_VERSION="${VERSION}-1"
+            DEB_VERSION="${VERSION}~ubuntu24.04-1"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "deb_version=$DEB_VERSION" >> "$GITHUB_OUTPUT"
@@ -280,7 +280,7 @@ jobs:
   build-portable-appimage:
     runs-on: ubuntu-latest
     container:
-      image: ubuntu:24.04
+      image: debian:bookworm
     steps:
       - name: Install build and AppImage dependencies
         run: |
@@ -344,13 +344,14 @@ jobs:
             --out-dir dist-portable
           ls -lh dist-portable/
 
-      - name: Download appimagetool and build AppImage
+      - name: Download pinned appimagetool and build AppImage
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           curl -fSL -o /tmp/appimagetool \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool" | sha256sum --check --strict
           chmod 0755 /tmp/appimagetool
           APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
             packaging/appimage/build_appimage.sh \
@@ -359,6 +360,10 @@ jobs:
               --out-dir dist-appimage \
               --bundle-libs \
               --appimagetool /tmp/appimagetool
+          if ldd build-appimage/jumpup | grep -qi "libnftables"; then
+            echo "Error: jumpup binary must not link libnftables." >&2
+            exit 1
+          fi
           ls -lh dist-appimage/*.AppImage
 
       - name: Upload Portable Tarball artifact
@@ -377,8 +382,6 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
-    env:
-      VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-archives,readwrite"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -419,6 +422,7 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-archives,readwrite"
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
@@ -553,11 +557,31 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository for corresponding source archive
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Bundle corresponding source archive and notices (GPL-2.0-only §3)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${REF_NAME}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          fi
+          VERSION="${TAG#v}"
+          git archive --format=tar.gz --prefix="Jumpup-${VERSION}/" \
+            -o "release-assets/Jumpup-${VERSION}-source.tar.gz" HEAD
+          cp LICENSE release-assets/LICENSE
+          cp THIRD_PARTY_NOTICES.md release-assets/THIRD_PARTY_NOTICES.md
 
       - name: Generate and verify SHA256SUMS
         run: |

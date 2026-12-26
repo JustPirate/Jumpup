@@ -38,7 +38,11 @@ jobs:
             procps-ng \
             python \
             tcpdump \
-            util-linux
+            util-linux \
+            desktop-file-utils \
+            libxml2 \
+            systemd \
+            zstd
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,6 +58,13 @@ jobs:
             -DJUMPUP_BUILD_TESTS=ON
           cmake --build build-gcc
           ctest --test-dir build-gcc --output-on-failure
+          if ldd ./build-gcc/jumpup | grep -qi "libnftables"; then
+            echo "Error: jumpup binary must not link libnftables." >&2
+            exit 1
+          fi
+
+      - name: Verify Linux packaging and manifest suite
+        run: ./tests/packaging/verify_packaging.sh
 
       - name: Configure, build, and test with Clang (CMake + Ninja)
         run: |
@@ -146,9 +157,24 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git \
+            base-devel \
+            cmake \
+            ninja \
+            pkgconf \
             gcc \
+            boost \
+            boost-libs \
+            libtorrent-rasterbar \
             iproute2 \
             nftables \
+            libmnl \
+            libnftnl \
+            libnetfilter_conntrack \
+            libnl \
+            openssl \
+            zlib \
+            tomlplusplus \
+            systemd \
             util-linux \
             procps-ng \
             python \
@@ -156,6 +182,14 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Build binaries for netns integration tests
+        run: |
+          cmake -B build-netns -G Ninja \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DJUMPUP_ENABLE_ENGINE=ON \
+            -DJUMPUP_BUILD_TESTS=OFF
+          cmake --build build-netns
 
       - name: Check netns E2E harness prerequisites and run isolated unshare self-test
         run: |
@@ -166,7 +200,7 @@ jobs:
         run: |
           if compgen -G "tests/integration/test_*.sh" >/dev/null; then
             for script in tests/integration/test_*.sh; do
-              bash "$script"
+              JUMPUP_BUILD_DIR="$PWD/build-netns" bash "$script"
             done
           else
             echo "No tests/integration/test_*.sh scripts present yet."
@@ -231,17 +265,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up MSYS2 MinGW64 dependencies
+      - name: Set up MSYS2 UCRT64 dependencies
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-gtest
-            mingw-w64-x86_64-tomlplusplus
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gtest
+            mingw-w64-ucrt-x86_64-tomlplusplus
 
       - name: Configure and build portable targets with MinGW-w64 (Ninja, Engine=OFF)
         run: |
@@ -297,8 +331,6 @@ jobs:
 
   build-windows-msvc-engine:
     runs-on: windows-latest
-    env:
-      VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-archives,readwrite"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -316,6 +348,8 @@ jobs:
 
       - name: Configure and build with MSVC + vcpkg (Ninja, Engine=ON)
         shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-archives,readwrite"
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null

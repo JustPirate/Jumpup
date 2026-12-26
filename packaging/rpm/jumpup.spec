@@ -57,6 +57,7 @@ and a privilege-separated network helper.
 %install
 %cmake_install
 rm -f %{buildroot}%{_datadir}/licenses/%{name}/LICENSE
+rm -f %{buildroot}%{_datadir}/licenses/%{name}/THIRD_PARTY_NOTICES.md
 rmdir %{buildroot}%{_datadir}/licenses/%{name} 2>/dev/null || true
 
 %post
@@ -77,7 +78,7 @@ rmdir %{buildroot}%{_datadir}/licenses/%{name} 2>/dev/null || true
 %systemd_postun_with_restart jumpup-nethelper.socket jumpup-nethelper.service
 
 %files
-%license LICENSE
+%license LICENSE THIRD_PARTY_NOTICES.md
 %doc README.md
 %{_bindir}/jumpup
 %{_bindir}/jumpup-launch
