@@ -982,7 +982,7 @@
 
   // Privilege Inspector
   const PRIV = {
-    core: { title: "Stage: Unprivileged Engine (jumpup)", body: "Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered on main by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch." },
+    core: { title: "Stage: Unprivileged Engine (jumpup)", body: "Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered in v1.0.0 (main) by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch." },
     ipc: { title: "Stage: Privilege Boundary (AF_UNIX NDJSON / pkexec --stdio)", body: "Validates strict JSON-line commands over /run/jumpup/nethelper.sock or Polkit pkexec stdin/stdout without exposing shell commands." },
     helper: { title: "Stage: Privileged Network Helper (jumpup-nethelper · CAP_NET_ADMIN)", body: "Runs isolated in /usr/lib/jumpup/jumpup-nethelper (Arch) or /usr/libexec/jumpup/jumpup-nethelper (Debian/Ubuntu/Fedora/Portable) with CAP_NET_ADMIN, programming ip rule tables 200+, nftables table inet jumpup_antileak, and ip mptcp endpoints — tearing down all rules on client exit." },
   };

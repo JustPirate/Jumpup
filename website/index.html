@@ -699,7 +699,7 @@
               </div>
               <div class="module-desc-col">
                 <p>Programs per-WAN <code>ip rule</code> tables (<code>200+</code>) and <code>nftables</code> <code>table inet jumpup_antileak</code> egress drops, paired with in-process <code>libjumpup_steer.so</code> linked via <code>INSTALL_RPATH</code> (zero manual <code>LD_PRELOAD</code>).</p>
-                <p>On <code>main</code>, <code>libjumpup_steer.so</code> expands to 9 exported symbols adding <code>sendto</code>/<code>sendmsg</code>/<code>getaddrinfo</code> DNS-leak hooks and <code>CrossIfaceSourceGuard</code> against orphaned cross-WAN TCP <code>RST</code> packets.</p>
+                <p>In <code>v1.0.0</code> (<code>main</code>), <code>libjumpup_steer.so</code> expands to 9 exported symbols adding <code>sendto</code>/<code>sendmsg</code>/<code>getaddrinfo</code> DNS-leak hooks and <code>CrossIfaceSourceGuard</code> against orphaned cross-WAN TCP <code>RST</code> packets.</p>
                 <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="mod-spec-route">Inspect internals</button>
                 <div class="inline-drawer" id="mod-spec-route" hidden>
                   <code>src/route/</code>, <code>src/nethelper/</code>, <code>src/steer/</code> · Uses <code>libmnl</code> for Netlink routing tables and isolates <code>libnftables</code> (<code>GPL-2.0-only</code>) strictly inside <code>jumpup-nethelper</code>.
@@ -785,7 +785,7 @@
           </div>
           <div class="priv-inspector" id="priv-inspector" aria-live="polite">
             <strong id="priv-inspector-title">Stage: Unprivileged Engine (jumpup)</strong>
-            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered on main by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch.</p>
+            <p id="priv-inspector-body">Executes libtorrent::session, libjumpup_steer.so (via INSTALL_RPATH), peer_sched, health_mon, and the local Web UI (http://jumpup.localhost:8080 / 127.0.0.1:8080) under your regular user UID. Never links libnftables or holds CAP_NET_ADMIN; covered in v1.0.0 (main) by the GPL-2.0-only OpenSSL linking exception while OpenWebUI desktop actions invoke jumpup-launch.</p>
           </div>
         </div>
 
@@ -861,7 +861,7 @@ sudo ./squashfs-root/install-helper.sh
         <div class="section-head reveal">
           <h2>Download JumpUp v0.1.0.</h2>
           <p class="section-lead">
-            <strong>Linux (x86_64)</strong> is the v1.0 GA target platform. <strong>Windows (AMD64)</strong> and <strong>macOS (arm64)</strong> are published as Beta / Preview builds (<code>NOT TESTED</code> on native hardware). Every link below points to GitHub Releases alongside its <code>SHA256SUMS</code> digest.
+            <strong><code>v1.0.0</code> source is prepared on <code>main</code> for Linux (<code>x86_64</code>) GA</strong> (<strong>Windows</strong> and <strong>macOS</strong> remain in <strong>Beta / Preview</strong>, <code>NOT TESTED</code> on native hardware). Until <code>v1.0.0</code> CI artifacts are published, the live published release artifacts below remain <strong><code>v0.1.0</code></strong> alongside their 9 verified <code>SHA256SUMS</code> digests.
           </p>
         </div>
 
@@ -1005,7 +1005,7 @@ sudo dnf install ./jumpup-0.1.0-1.fc45.x86_64.rpm</pre>
                     <h3>Linux Universal AppImage</h3>
                     <span class="badge badge-sky">v0.1.0: ubuntu:24.04 · glibc 2.39+</span>
                   </div>
-                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>main</code> (<code>[Unreleased]</code>) CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) with pinned <code>appimagetool</code> <code>1.9.1</code> SHA-256 verification for upcoming releases.</p>
+                  <p class="pkg-desc">Self-contained AppImage bundling non-core shared dependencies. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>v1.0.0</code> / <code>main</code> CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) with pinned <code>appimagetool</code> <code>1.9.1</code> SHA-256 verification for upcoming releases.</p>
                   <ul class="pkg-meta-list">
                     <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">JumpUp-0.1.0-x86_64.AppImage</span></li>
                     <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">8.21 MiB (8,608,248 B)</span></li>
@@ -1038,7 +1038,7 @@ sudo ./squashfs-root/install-helper.sh
                     <h3>Linux Portable Tarball</h3>
                     <span class="badge badge-sky">v0.1.0: ubuntu:24.04 · glibc 2.39+</span>
                   </div>
-                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>main</code> (<code>[Unreleased]</code>) CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) for upcoming releases and decouples <code>jumpup</code> from <code>libnftables</code> under the OpenSSL linking exception.</p>
+                  <p class="pkg-desc">Relocatable archive using <code>RUNPATH=$ORIGIN/../lib</code> for <code>libjumpup_steer.so</code>. Published <code>v0.1.0</code> binaries were built on <code>ubuntu:24.04</code> (<code>glibc 2.39+</code>); <code>v1.0.0</code> / <code>main</code> CI targets <code>debian:bookworm</code> (<code>glibc 2.36+</code>) for upcoming releases and decouples <code>jumpup</code> from <code>libnftables</code> under the OpenSSL linking exception.</p>
                   <ul class="pkg-meta-list">
                     <li><span class="pkg-meta-key">Filename</span><span class="pkg-meta-val">jumpup-0.1.0-linux-x86_64.tar.xz</span></li>
                     <li><span class="pkg-meta-key">Size</span><span class="pkg-meta-val">1.18 MiB (1,235,488 B)</span></li>
@@ -1472,10 +1472,10 @@ jumpup-launch</pre>
                     <td class="mono-cell">0 console / page errors</td>
                     <td>Headless Brave CDP</td>
                   </tr>
-                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="packaging arch pkg.tar.zst tar.xz appdir">
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="packaging arch 1.0.0 pkg.tar.zst tar.xz appdir">
                     <td>
                       <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-pkg"><strong>Arch Packaging Verification</strong></button>
-                      <div class="row-detail" id="ev-det-pkg" hidden><code>tests/packaging/verify_packaging.sh</code> verified <code>.tar.xz</code>, <code>AppDir</code>, and <code>jumpup-0.1.0-1-x86_64.pkg.tar.zst</code> (<code>makepkg</code>) cleanly on Arch Linux.</div>
+                      <div class="row-detail" id="ev-det-pkg" hidden><code>tests/packaging/verify_packaging.sh</code> verified <code>jumpup-1.0.0-linux-x86_64.tar.xz</code>, <code>AppDir</code>, and <code>jumpup-1.0.0-1-x86_64.pkg.tar.zst</code> (<code>makepkg</code>) cleanly on Arch Linux.</div>
                     </td>
                     <td class="mono-cell">PASS on Arch artifacts</td>
                     <td>Host packaging tools</td>
@@ -1683,11 +1683,11 @@ jumpup-launch</pre>
             <div class="inline-drawer" id="doc-prev-deps" hidden>Vets <code>libtorrent-rasterbar</code>, <code>Boost</code>, <code>libmnl</code>, <code>libnftables</code>, <code>tomlplusplus</code>, and the IPC isolation boundary.</div>
           </div>
 
-          <div class="doc-card" data-doc-cat="packaging" data-doc-text="changelog v0.1.0 baseline unreleased main bugfixes bookworm openssl exception jumpup-launch">
+          <div class="doc-card" data-doc-cat="packaging" data-doc-text="changelog v1.0.0 release notes v0.1.0 baseline linux x86_64 ga bug-01 bug-50 bookworm openssl exception libnftables jumpup-launch">
             <a class="doc-link-row" href="https://github.com/JustPirate/Jumpup/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
               <div>
                 <div class="doc-link-title">Changelog</div>
-                <div class="doc-link-sub">v0.1.0 baseline and [Unreleased] main branch updates</div>
+                <div class="doc-link-sub">v1.0.0 release notes &amp; v0.1.0 baseline</div>
               </div>
               <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg>
             </a>
@@ -1695,7 +1695,7 @@ jumpup-launch</pre>
               <span class="badge">Release Notes</span>
               <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-chg">Quick preview</button>
             </div>
-            <div class="inline-drawer" id="doc-prev-chg" hidden>Contrasts published <code>v0.1.0</code> binaries with <code>main</code> updates: <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
+            <div class="inline-drawer" id="doc-prev-chg" hidden>Summarizes <code>v1.0.0</code> Linux <code>x86_64</code> GA readiness (Windows/macOS Beta) and the <code>v0.1.0</code> baseline: <code>BUG-01</code>–<code>BUG-50</code> fixes, <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
           </div>
 
           <div class="doc-card" data-doc-cat="packaging" data-doc-text="project integrity rules rules.md truthfulness evidence integrity">
