@@ -29,52 +29,52 @@ const EXPECTED_ARTIFACTS = [
   {
     platform: "linux",
     distro: "arch",
-    filename: "jumpup-0.1.0-1-x86_64.pkg.tar.zst",
-    sha256: "feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a",
+    filename: "jumpup-1.0.0-1-x86_64.pkg.tar.zst",
+    sha256: "28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f",
   },
   {
     platform: "linux",
     distro: "debian",
-    filename: "jumpup_0.1.0-1_amd64.deb",
-    sha256: "8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14",
+    filename: "jumpup_1.0.0.ubuntu24.04-1_amd64.deb",
+    sha256: "5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252",
   },
   {
     platform: "linux",
     distro: "fedora",
-    filename: "jumpup-0.1.0-1.fc45.x86_64.rpm",
-    sha256: "4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4",
+    filename: "jumpup-1.0.0-1.fc45.x86_64.rpm",
+    sha256: "fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb",
   },
   {
     platform: "linux",
     distro: "appimage",
-    filename: "JumpUp-0.1.0-x86_64.AppImage",
-    sha256: "1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060",
+    filename: "JumpUp-1.0.0-x86_64.AppImage",
+    sha256: "ab66d6be4e6304f04ca7d4c26fe24b3b2f854891c959e73bc354b241ede007d5",
   },
   {
     platform: "linux",
     distro: "portable",
-    filename: "jumpup-0.1.0-linux-x86_64.tar.xz",
-    sha256: "88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090",
+    filename: "jumpup-1.0.0-linux-x86_64.tar.xz",
+    sha256: "e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735",
   },
   {
     platform: "windows",
-    filename: "jumpup-0.1.0-windows-AMD64.exe",
-    sha256: "4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe",
+    filename: "jumpup-1.0.0-windows-AMD64.exe",
+    sha256: "7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6",
   },
   {
     platform: "windows",
-    filename: "jumpup-0.1.0-windows-AMD64.zip",
-    sha256: "fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa",
+    filename: "jumpup-1.0.0-windows-AMD64.zip",
+    sha256: "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893",
   },
   {
     platform: "macos",
-    filename: "jumpup-0.1.0-macos-arm64.dmg",
-    sha256: "994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272",
+    filename: "jumpup-1.0.0-macos-arm64.dmg",
+    sha256: "9bc830ff9a2e238b72c17a9f4d969fca9764adcbf51ec2a18251f5b82aeefe5e",
   },
   {
     platform: "macos",
-    filename: "jumpup-0.1.0-macos-arm64.tar.gz",
-    sha256: "0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7",
+    filename: "jumpup-1.0.0-macos-arm64.tar.gz",
+    sha256: "02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad",
   },
 ];
 
@@ -1560,9 +1560,9 @@ async function verifySetupCustomizer(cdp, log) {
       mustContain: [
         "--appimage-extract",
         "JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock",
-        "./JumpUp-0.1.0-x86_64.AppImage",
+        "./JumpUp-1.0.0-x86_64.AppImage",
       ],
-      mustNotMatch: [/\.\/JumpUp-0\.1\.0-x86_64\.AppImage\s+--nethelper-sock\b/],
+      mustNotMatch: [/\.\/JumpUp-1\.0\.0-x86_64\.AppImage\s+--nethelper-sock\b/],
     },
     {
       distroPattern: "^arch\\b",
@@ -1595,7 +1595,7 @@ async function verifySetupCustomizer(cdp, log) {
       distroPattern: "appimage",
       priv: "manual",
       launch: "systemd-user",
-      mustContain: ["JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock", "JumpUp-0.1.0-x86_64.AppImage"],
+      mustContain: ["JUMPUP_NETHELPER_SOCK=/tmp/jumpup-nethelper.sock", "JumpUp-1.0.0-x86_64.AppImage"],
       mustNotContain: ["systemctl --user enable --now jumpup.service"],
     },
     {
@@ -2695,8 +2695,8 @@ async function main() {
         /\\bLinux\\b/i.test(dlHeadText) &&
         /\\bx86_64\\b/i.test(dlHeadText) &&
         /\\bGA\\b/i.test(dlHeadText) &&
-        /\\bv0\\.1\\.0\\b/.test(dlHeadText) &&
-        /\\bv0\\.1\\.0\\b/.test(dlFullText);
+        /\\bSHA256SUMS\\b/.test(dlHeadText) &&
+        /\\bv1\\.0\\.0\\b/.test(dlFullText);
 
       const verEl = document.getElementById("verification");
       const verVisible = Boolean(
@@ -2775,7 +2775,7 @@ async function main() {
     assert(assetReport.hasDownloadSection, "Missing #download section");
     assert(
       assetReport.dlV1ReadinessOk,
-      `#download must explicitly reflect v1.0.0 Linux x86_64 GA readiness alongside live v0.1.0 artifacts (got: ${JSON.stringify(assetReport.dlHeadText)})`
+      `#download must explicitly reflect live v1.0.0 Linux x86_64 GA release and SHA256SUMS (got: ${JSON.stringify(assetReport.dlHeadText)})`
     );
     assert(
       assetReport.hasVerificationSection && assetReport.verVisible,
@@ -2820,16 +2820,16 @@ async function main() {
       {
         name: "Linux",
         pattern: "^linux\\b",
-        mustContain: ["jumpup-0.1.0-1-x86_64.pkg.tar.zst"],
+        mustContain: ["jumpup-1.0.0-1-x86_64.pkg.tar.zst"],
       },
       {
         name: "Windows",
         pattern: "^windows\\b",
         mustContain: [
-          "jumpup-0.1.0-windows-AMD64.exe",
-          "jumpup-0.1.0-windows-AMD64.zip",
-          "4337fd3682d28258e15918548fd0d5ff6212f2aa0c5776f200870914f1de54fe",
-          "fc3ce3c0ee0e8abce97f31049d90a9e19e2302594a425ead6e10a9112ab5f5aa",
+          "jumpup-1.0.0-windows-AMD64.exe",
+          "jumpup-1.0.0-windows-AMD64.zip",
+          "7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6",
+          "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893",
         ],
         mustMatch: [/beta|preview/i, /not tested/i],
       },
@@ -2837,17 +2837,17 @@ async function main() {
         name: "macOS",
         pattern: "^macos\\b",
         mustContain: [
-          "jumpup-0.1.0-macos-arm64.dmg",
-          "jumpup-0.1.0-macos-arm64.tar.gz",
-          "994ec342414b17fa9aec05a76f2ed880060bfe3a7f10759ae60e5a1bb1f2c272",
-          "0b4b2fd09ecfebe920db57e1b0493ab72087ef863bfe2233ebe86f55de5ed1e7",
+          "jumpup-1.0.0-macos-arm64.dmg",
+          "jumpup-1.0.0-macos-arm64.tar.gz",
+          "9bc830ff9a2e238b72c17a9f4d969fca9764adcbf51ec2a18251f5b82aeefe5e",
+          "02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad",
         ],
         mustMatch: [/beta|preview/i, /not tested/i],
       },
       {
         name: "Source & Verify",
         pattern: "source",
-        mustContain: ["v0.1.0.tar.gz", "SHA256SUMS"],
+        mustContain: ["Jumpup-1.0.0-source.tar.gz", "v1.0.0.tar.gz", "SHA256SUMS"],
       },
     ];
 
@@ -2933,8 +2933,8 @@ async function main() {
         name: "Arch",
         pattern: "arch",
         mustContain: [
-          "jumpup-0.1.0-1-x86_64.pkg.tar.zst",
-          "feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a",
+          "jumpup-1.0.0-1-x86_64.pkg.tar.zst",
+          "28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f",
           "pacman",
         ],
       },
@@ -2942,17 +2942,18 @@ async function main() {
         name: "Debian / Ubuntu",
         pattern: "debian|ubuntu",
         mustContain: [
-          "jumpup_0.1.0-1_amd64.deb",
-          "8f4e61d5ce3c99db1aab80b4fd0c000aeb16bd114b52c1b8e08f15737e778b14",
+          "jumpup_1.0.0.ubuntu24.04-1_amd64.deb",
+          "5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252",
           "apt",
         ],
+        mustMatch: [/ubuntu:24\.04/i],
       },
       {
         name: "Fedora",
         pattern: "fedora",
         mustContain: [
-          "jumpup-0.1.0-1.fc45.x86_64.rpm",
-          "4c763d7498765fd820ebb5ded714eec17a366b2e76f59785ce38c4ab8f3251d4",
+          "jumpup-1.0.0-1.fc45.x86_64.rpm",
+          "fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb",
           "dnf",
         ],
       },
@@ -2960,30 +2961,34 @@ async function main() {
         name: "AppImage",
         pattern: "appimage",
         mustContain: [
-          "JumpUp-0.1.0-x86_64.AppImage",
-          "1224eb5bf9caf9c6c97bed42f6b3b1ecec53d843de0413358c07a9f80bb6d060",
+          "JumpUp-1.0.0-x86_64.AppImage",
+          "ab66d6be4e6304f04ca7d4c26fe24b3b2f854891c959e73bc354b241ede007d5",
           "install-helper.sh",
         ],
         mustMatch: [
-          /ubuntu:24\.04/i,
-          /glibc\s*2\.39\+/i,
           /debian:bookworm/i,
           /glibc\s*2\.36\+/i,
+        ],
+        mustNotMatch: [
+          /ubuntu:24\.04/i,
+          /glibc\s*2\.39\+/i,
         ],
       },
       {
         name: "Portable",
         pattern: "portable",
         mustContain: [
-          "jumpup-0.1.0-linux-x86_64.tar.xz",
-          "88c22d453db0bc3e11a5c08803109d91c67207db654d077187be7b00fcbc6090",
+          "jumpup-1.0.0-linux-x86_64.tar.xz",
+          "e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735",
           "install-helper.sh",
         ],
         mustMatch: [
-          /ubuntu:24\.04/i,
-          /glibc\s*2\.39\+/i,
           /debian:bookworm/i,
           /glibc\s*2\.36\+/i,
+        ],
+        mustNotMatch: [
+          /ubuntu:24\.04/i,
+          /glibc\s*2\.39\+/i,
         ],
       },
     ];
@@ -3023,6 +3028,9 @@ async function main() {
       for (const rx of d.mustMatch || []) {
         assert(rx.test(dres.txt), `Linux sub-tab '${d.name}' missing expected pattern ${rx}`);
       }
+      for (const rx of d.mustNotMatch || []) {
+        assert(!rx.test(dres.txt), `Linux sub-tab '${d.name}' matched forbidden pattern ${rx}`);
+      }
       await checkResponsiveGeometry(cdp, `desktop-linux-${d.name}`);
       await recordVisibleHashes();
     }
@@ -3047,7 +3055,7 @@ async function main() {
         `Missing verified SHA-256 digest for ${art.filename}: ${art.sha256}`
       );
     }
-    log("All 9 v0.1.0 SHA-256 digests verified");
+    log("All 9 v1.0.0 SHA-256 digests verified");
 
     // 6d. Exercise Copy button and verify accessible status feedback
     const copyCheck = await cdp.eval(`(async () => {
@@ -3167,7 +3175,7 @@ async function main() {
       const hexInput = document.getElementById("sha-hex-input");
       const hexRes = document.getElementById("sha-verify-result");
       if (!hexInput || !hexRes) return { ok: false, reason: "missing SHA verifier elements" };
-      hexInput.value = "feb62f24609a8c505126ea520f0b1a13d51bba0d3353ae634f24f0f76847f89a";
+      hexInput.value = "28cc2d0dcba372cd48167b06c078f8bb77c56bab7936a1eed6e738bd5cea337f";
       hexInput.dispatchEvent(new Event("input", { bubbles: true }));
       if (hexRes.getAttribute("data-status") !== "match" || !hexRes.textContent.includes("pkg.tar.zst")) {
         return { ok: false, reason: "SHA verifier match failed: " + hexRes.textContent };
