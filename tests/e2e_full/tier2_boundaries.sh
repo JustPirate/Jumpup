@@ -490,9 +490,9 @@ test_T2_F11_01() {
         chmod 0777 "$work" "$work/dl"
         chmod 0644 "$work/cfg.toml"
         setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=-all \
-            timeout 5 "$JUMPUP_DAEMON" --config "$work/cfg.toml" --ui-bind 127.0.0.1 --ui-port "$port" >"$work/out.log" 2>&1 || rc=$?
+            timeout 5 "$JUMPUP_DAEMON" --no-pkexec --config "$work/cfg.toml" --ui-bind 127.0.0.1 --ui-port "$port" >"$work/out.log" 2>&1 || rc=$?
     else
-        timeout 5 "$JUMPUP_DAEMON" --config "$work/cfg.toml" --ui-bind 127.0.0.1 --ui-port "$port" >"$work/out.log" 2>&1 || rc=$?
+        timeout 5 "$JUMPUP_DAEMON" --no-pkexec --config "$work/cfg.toml" --ui-bind 127.0.0.1 --ui-port "$port" >"$work/out.log" 2>&1 || rc=$?
     fi
     if (( rc == 0 || rc == 124 )); then
         e2e_err "Expected immediate non-zero error without CAP_NET_ADMIN (got rc=$rc)"

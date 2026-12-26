@@ -2881,6 +2881,138 @@ TEST(EnginePersistenceTest, PersistsTorrentAndFastresumeAcrossRestart) {
     engine2.stop();
 }
 
+TEST(EnginePersistenceTest,
+     RestoresPausedAndAutoResumesWhenMissingSaveDirBecomesAvailable) {
+    const ScopedDir root(
+        std::filesystem::path(JUMPUP_TEST_SCRATCH_DIR) /
+        "persist_missing_save_dir");
+    const auto seed_dir = root.path() / "seed";
+    const auto dl_mount = root.path() / "ext_drive";
+    const auto dl_mount_backing = root.path() / "ext_drive_unmounted";
+    const auto dl_dir = dl_mount / "downloads";
+    const auto state_dir = root.path() / "state";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    const auto gt = build_test_torrent_payload(
+        seed_dir, "persist_missing", "payload.bin", 65536u, 16384);
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(
+        make_test_config(dl_dir, 0));
+
+    {
+        auto seeder = start_loopback_seeder(gt, seed_dir);
+        ASSERT_GT(seeder.port, 0u);
+
+        verifier::Verifier verifier1;
+        EngineDependencies deps1;
+        deps1.config_mgr = cfg_mgr;
+        deps1.verifier = &verifier1;
+
+        EngineOptions opts1;
+        opts1.alert_poll_interval = std::chrono::milliseconds(15);
+        opts1.listen_interfaces_override = "127.0.0.1:0";
+        opts1.outgoing_interfaces_override = "127.0.0.1";
+        opts1.state_dir = state_dir;
+
+        TorrentEngine engine1(deps1, opts1);
+        ASSERT_TRUE(engine1.start().has_value());
+
+        ASSERT_TRUE(engine1.add_torrent_base64(gt.base64).has_value());
+        ASSERT_TRUE(
+            engine1.connect_peer(gt.canonical_id, "127.0.0.1", seeder.port)
+                .has_value());
+
+        ASSERT_TRUE(wait_until([&]() {
+            const auto vst = verifier1.torrent_status(gt.canonical_id);
+            const auto snaps = engine1.torrents_snapshot();
+            return vst.has_value() &&
+                   vst->verified_bytes == gt.expected_bytes &&
+                   snaps.size() == 1u && snaps[0].progress >= 1.0;
+        }));
+
+        engine1.stop();
+    }
+
+    const auto fastresume_path = state_dir / (gt.canonical_id + ".fastresume");
+    ASSERT_TRUE(std::filesystem::exists(fastresume_path));
+    const auto original_fastresume_size =
+        std::filesystem::file_size(fastresume_path);
+
+    // Simulate unmounted external drive by replacing the mount point with a
+    // regular file so creating dl_dir fails even under elevated privileges.
+    std::filesystem::rename(dl_mount, dl_mount_backing);
+    {
+        std::ofstream blocker(dl_mount, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(blocker.is_open());
+        blocker << "unmounted";
+    }
+
+    diag::AlertRingBuffer alerts2;
+    verifier::Verifier verifier2;
+    EngineDependencies deps2;
+    deps2.config_mgr = cfg_mgr;
+    deps2.verifier = &verifier2;
+    deps2.alerts = &alerts2;
+
+    EngineOptions opts2;
+    opts2.alert_poll_interval = std::chrono::milliseconds(15);
+    opts2.disk_check_interval = std::chrono::milliseconds(30);
+    opts2.listen_interfaces_override = "127.0.0.1:0";
+    opts2.outgoing_interfaces_override = "127.0.0.1";
+    opts2.state_dir = state_dir;
+
+    TorrentEngine engine2(deps2, opts2);
+    ASSERT_TRUE(engine2.start().has_value());
+
+    EXPECT_TRUE(engine2.has_torrent(gt.canonical_id));
+    EXPECT_EQ(engine2.torrent_count(), 1u);
+
+    const auto snaps_missing = engine2.torrents_snapshot();
+    ASSERT_EQ(snaps_missing.size(), 1u);
+    EXPECT_EQ(snaps_missing[0].id, gt.canonical_id);
+    EXPECT_TRUE(snaps_missing[0].paused);
+    EXPECT_EQ(snaps_missing[0].verified_bytes, gt.expected_bytes);
+    EXPECT_DOUBLE_EQ(snaps_missing[0].progress, 1.0);
+
+    const auto manual_resume_while_missing =
+        engine2.resume_torrent(gt.canonical_id);
+    EXPECT_FALSE(manual_resume_while_missing.has_value());
+
+    engine2.set_all_wans_down_pause(false);
+    const auto snaps_after_wan_up = engine2.torrents_snapshot();
+    ASSERT_EQ(snaps_after_wan_up.size(), 1u);
+    EXPECT_TRUE(snaps_after_wan_up[0].paused);
+
+    EXPECT_EQ(std::filesystem::file_size(fastresume_path),
+              original_fastresume_size);
+
+    // Remount the drive while the engine is running and verify auto-recovery.
+    std::filesystem::remove(dl_mount);
+    std::filesystem::rename(dl_mount_backing, dl_mount);
+
+    ASSERT_TRUE(wait_until([&]() {
+        const auto snaps = engine2.torrents_snapshot();
+        return snaps.size() == 1u && !snaps[0].paused &&
+               snaps[0].progress >= 1.0 &&
+               snaps[0].verified_bytes == gt.expected_bytes;
+    }));
+
+    const auto recent_alerts = alerts2.recent_alerts(20);
+    bool saw_unavailable = false;
+    bool saw_recovered = false;
+    for (const auto& a : recent_alerts) {
+        if (a.code == "save_dir_unavailable") {
+            saw_unavailable = true;
+        } else if (a.code == "save_dir_recovered") {
+            saw_recovered = true;
+        }
+    }
+    EXPECT_TRUE(saw_unavailable);
+    EXPECT_TRUE(saw_recovered);
+
+    engine2.stop();
+}
+
 // -----------------------------------------------------------------------------
 // 19. PersistsMagnetMetadataAndFastresumeAcrossRestart
 // -----------------------------------------------------------------------------

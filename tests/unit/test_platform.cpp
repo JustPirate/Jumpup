@@ -35,7 +35,9 @@
 #include <vector>
 
 #ifdef __linux__
+#include <charconv>
 #include <filesystem>
+#include <fstream>
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
 #include <sys/wait.h>
@@ -58,6 +60,42 @@ struct FdCloser {
     FdCloser(const FdCloser&) = delete;
     FdCloser& operator=(const FdCloser&) = delete;
 };
+
+#ifdef __linux__
+bool linux_can_set_so_mark() noexcept {
+    // On Linux >= 5.17, either CAP_NET_ADMIN (12) or CAP_NET_RAW (13) permits
+    // setsockopt(SO_MARK) (for example, inside default root Docker containers).
+    std::ifstream status("/proc/self/status");
+    if (status.is_open()) {
+        std::string line;
+        while (std::getline(status, line)) {
+            if (line.rfind("CapEff:", 0) == 0) {
+                std::string_view sv(line);
+                sv.remove_prefix(7);
+                while (!sv.empty() &&
+                       (sv.front() == ' ' || sv.front() == '\t')) {
+                    sv.remove_prefix(1);
+                }
+                while (!sv.empty() &&
+                       (sv.back() == ' ' || sv.back() == '\t' ||
+                        sv.back() == '\r')) {
+                    sv.remove_suffix(1);
+                }
+                uint64_t cap_eff = 0;
+                const auto [ptr, ec] = std::from_chars(
+                    sv.data(), sv.data() + sv.size(), cap_eff, 16);
+                if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
+                    constexpr uint64_t kCapNetAdminBit = (uint64_t{1} << 12);
+                    constexpr uint64_t kCapNetRawBit = (uint64_t{1} << 13);
+                    return (cap_eff & (kCapNetAdminBit | kCapNetRawBit)) != 0;
+                }
+                break;
+            }
+        }
+    }
+    return ::geteuid() == 0;
+}
+#endif
 
 inline int create_cloexec_socket(int domain, int type, int protocol) noexcept {
 #if defined(SOCK_CLOEXEC)
@@ -629,8 +667,9 @@ TEST(PlatformSocketBinderTest, ValidatesArgumentsAndBindsLoopbackSafely) {
             << bind_lo.error().message;
     }
 
+#ifdef __linux__
     if (binder.capabilities().fwmark_supported &&
-        !binder.capabilities().has_elevation) {
+        !binder.capabilities().has_elevation && !linux_can_set_so_mark()) {
         FdCloser sock_mark(create_cloexec_socket(AF_INET, SOCK_DGRAM, 0));
         ASSERT_GE(sock_mark.fd, 0);
         const auto mark_res = binder.bind_socket_to_interface(
@@ -639,6 +678,7 @@ TEST(PlatformSocketBinderTest, ValidatesArgumentsAndBindsLoopbackSafely) {
         ASSERT_FALSE(mark_res.has_value());
         EXPECT_EQ(mark_res.error().err_no, EPERM);
     }
+#endif
 }
 
 // -----------------------------------------------------------------------------
@@ -1072,7 +1112,7 @@ TEST(PlatformProbeTransportTest,
     auto& transport = *probe_res.value();
 
     // Confirm LinuxSocketBinder remains strict when unprivileged and fwmark != 0.
-    if (!binder.capabilities().has_elevation) {
+    if (!binder.capabilities().has_elevation && !linux_can_set_so_mark()) {
         FdCloser raw_sock(create_cloexec_socket(AF_INET, SOCK_STREAM, 0));
         ASSERT_GE(raw_sock.fd, 0);
         const auto bind_res = binder.bind_socket_to_interface(
@@ -1136,5 +1176,20 @@ TEST(PlatformProbeTransportTest,
 }
 
 #endif  // __linux__
+
+TEST(PlatformTypesTest, RejectsNonUsableWanIpv4Addresses) {
+    std::string norm;
+    EXPECT_FALSE(is_usable_wan_ipv4("0.0.0.0", &norm));
+    EXPECT_FALSE(is_usable_wan_ipv4("0.1.2.3", &norm));
+    EXPECT_FALSE(is_usable_wan_ipv4("169.254.1.10", &norm));
+    EXPECT_FALSE(is_usable_wan_ipv4("224.0.0.1", &norm));
+    EXPECT_FALSE(is_usable_wan_ipv4("239.255.255.250", &norm));
+    EXPECT_FALSE(is_usable_wan_ipv4("255.255.255.255", &norm));
+    EXPECT_TRUE(is_usable_wan_ipv4("127.0.0.1", &norm));
+    EXPECT_TRUE(is_usable_wan_ipv4("192.168.1.10", &norm));
+    EXPECT_EQ(norm, "192.168.1.10");
+    EXPECT_TRUE(is_usable_wan_ipv4("100.64.0.1", &norm));
+    EXPECT_TRUE(is_usable_wan_ipv4("198.51.100.10", &norm));
+}
 
 }  // namespace

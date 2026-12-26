@@ -249,4 +249,40 @@ TEST(BwMeterLinuxLiveTest, ReadsKernelCountersWithoutError) {
 }
 #endif
 
+TEST(BwMeterTest, SkipsExcludedLoopbackAndUntrackedCountersWhenKnownInterfacesSet) {
+    auto cfg = std::make_shared<config::ConfigManager>();
+    auto counters = std::make_shared<FakeBwCounters>();
+    BwMeterOptions opts{};
+    opts.include_loopback = false;
+    BwMeter meter(counters, cfg, nullptr, nullptr, opts);
+
+    platform::PlatformInterfaceInfo wan0{};
+    wan0.native_id = "{WIN-WAN-GUID}";
+    wan0.name = "Ethernet";
+    wan0.ifindex = 3;
+    wan0.type = platform::PlatformInterfaceType::Ethernet;
+
+    platform::PlatformInterfaceInfo win_lo{};
+    win_lo.native_id = "{WIN-LOOPBACK-GUID}";
+    win_lo.name = "Loopback Pseudo-Interface 1";
+    win_lo.ifindex = 1;
+    win_lo.type = platform::PlatformInterfaceType::Loopback;
+
+    meter.on_interfaces_updated({wan0, win_lo});
+
+    const auto t0 = std::chrono::steady_clock::now();
+    counters->set_counters({
+        make_cnt("{WIN-WAN-GUID}", 3, 1000, 500, t0),
+        make_cnt("{WIN-LOOPBACK-GUID}", 1, 9000, 9000, t0),
+        make_cnt("{EXCLUDED-GUID}", 9, 4000, 4000, t0),
+    });
+    const auto snap = meter.sample_once();
+    ASSERT_TRUE(snap.has_value()) << snap.error().message;
+    ASSERT_EQ(snap.value().size(), 1u);
+    EXPECT_EQ(snap.value()[0].native_id, "{WIN-WAN-GUID}");
+    EXPECT_EQ(snap.value()[0].ifname, "Ethernet");
+    EXPECT_FALSE(meter.interface_snapshot("{WIN-LOOPBACK-GUID}").has_value());
+    EXPECT_FALSE(meter.interface_snapshot("{EXCLUDED-GUID}").has_value());
+}
+
 }  // namespace

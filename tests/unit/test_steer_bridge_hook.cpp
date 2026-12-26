@@ -16,7 +16,11 @@
 #include <memory>
 #include <mutex>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -826,6 +830,160 @@ TEST(SteerBridgeInProcessHookTest,
 }
 
 TEST(SteerBridgeInProcessHookTest,
+     MptcpRedirectHandlesIpv4MappedIpv6AndPreservesHighFdClose) {
+    ::unsetenv("LD_PRELOAD");
+    ::unsetenv("JUMPUP_STEER_POLICY");
+    ::unsetenv("JUMPUP_STEER_DISABLE");
+
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listen_fd, 0);
+    const int one = 1;
+    ASSERT_EQ(::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)), 0);
+    const auto lo_listen = make_v4("127.0.0.1", 0);
+    ASSERT_EQ(::bind(listen_fd, reinterpret_cast<const sockaddr*>(&lo_listen),
+                     sizeof(lo_listen)),
+              0);
+    ASSERT_EQ(::listen(listen_fd, 4), 0);
+    sockaddr_in bound_listen{};
+    socklen_t blen = sizeof(bound_listen);
+    ASSERT_EQ(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&bound_listen), &blen), 0);
+    const uint16_t relay_port = ntohs(bound_listen.sin_port);
+    ASSERT_NE(relay_port, 0u);
+
+    SteerPolicyBridge bridge;
+    ASSERT_TRUE(bridge.install_in_process());
+    bridge.set_allow_unpriv_fallback(true);
+
+    std::atomic<uint16_t> registered_port{0};
+    std::vector<uint64_t> closed_keys;
+    std::mutex closed_mu;
+    bridge.set_resolver([&](const SteerRequest& req) -> std::optional<BridgeDecision> {
+        BridgeDecision allow_dec{};
+        if (req.hook == HookKind::Bind) {
+            return allow_dec;
+        }
+        if (req.hook == HookKind::RedirectRegister) {
+            registered_port.store(req.local_bound_port, std::memory_order_release);
+            return allow_dec;
+        }
+        if (req.hook == HookKind::Close) {
+            std::lock_guard<std::mutex> lk(closed_mu);
+            closed_keys.push_back(req.sockfd_key);
+            return allow_dec;
+        }
+        if (req.hook == HookKind::Connect && req.addr_str == "198.51.100.10" &&
+            req.port == 19050u) {
+            BridgeDecision dec{};
+            dec.allow = true;
+            dec.redirect = true;
+            dec.redirect_port = relay_port;
+            return dec;
+        }
+        if (req.hook == HookKind::Connect && req.addr_str == "198.51.100.99") {
+            return std::nullopt;  // deny second connect
+        }
+        if (req.hook == HookKind::Connect) {
+            BridgeDecision dec{};
+            dec.allow = true;
+            return dec;
+        }
+        return allow_dec;
+    });
+
+    // 1. Dual-stack AF_INET6 socket connecting to ::ffff:198.51.100.10:19050 redirects cleanly.
+    {
+        const int fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+        ASSERT_GE(fd, 0);
+        const int v6only = 0;
+        ASSERT_EQ(::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)), 0);
+        const auto peer_v4_mapped = make_v6("::ffff:198.51.100.10", 19050);
+        ASSERT_EQ(::connect(fd, reinterpret_cast<const sockaddr*>(&peer_v4_mapped),
+                            sizeof(peer_v4_mapped)),
+                  0)
+            << std::strerror(errno);
+        const uint16_t reg_port = registered_port.load(std::memory_order_acquire);
+        ASSERT_NE(reg_port, 0u);
+
+        sockaddr_in accepted_peer{};
+        socklen_t alen = sizeof(accepted_peer);
+        const int acc_fd = ::accept(listen_fd,
+                                    reinterpret_cast<sockaddr*>(&accepted_peer), &alen);
+        ASSERT_GE(acc_fd, 0) << std::strerror(errno);
+        EXPECT_EQ(ntohs(accepted_peer.sin_port), reg_port);
+        ::close(acc_fd);
+        ::close(fd);
+    }
+
+    // 2. AF_INET6 pre-bound to ::1 or ::ffff:127.0.0.2 fails redirect with EINVAL.
+    for (const char* bad_bind : {"::1", "::ffff:127.0.0.2"}) {
+        const int fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+        ASSERT_GE(fd, 0);
+        const int v6only = 0;
+        ASSERT_EQ(::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)), 0);
+        const auto bad_addr = make_v6(bad_bind, 0);
+        ASSERT_EQ(::bind(fd, reinterpret_cast<const sockaddr*>(&bad_addr), sizeof(bad_addr)), 0);
+        const auto peer_v4_mapped = make_v6("::ffff:198.51.100.10", 19050);
+        errno = 0;
+        EXPECT_EQ(::connect(fd, reinterpret_cast<const sockaddr*>(&peer_v4_mapped),
+                            sizeof(peer_v4_mapped)),
+                  -1);
+        EXPECT_EQ(errno, EINVAL);
+        ::close(fd);
+    }
+
+    // 3. High FD (>= 65536) steered once still delivers HookKind::Close after a denied re-connect.
+    struct rlimit rl {};
+    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_max >= 65540) {
+        const rlim_t orig_cur = rl.rlim_cur;
+        bool raised = false;
+        if (rl.rlim_cur < 65540) {
+            struct rlimit next = rl;
+            next.rlim_cur = 65540;
+            raised = (::setrlimit(RLIMIT_NOFILE, &next) == 0);
+        }
+        if (orig_cur >= 65540 || raised) {
+            const int base_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+            ASSERT_GE(base_fd, 0);
+            const int high_fd = ::fcntl(base_fd, F_DUPFD_CLOEXEC, 65536);
+            ::close(base_fd);
+            ASSERT_GE(high_fd, 65536) << std::strerror(errno);
+
+            {
+                std::lock_guard<std::mutex> lk(closed_mu);
+                closed_keys.clear();
+            }
+
+            const auto ok_dst = make_v4("198.51.100.11", 19051);
+            ASSERT_EQ(::connect(high_fd, reinterpret_cast<const sockaddr*>(&ok_dst),
+                                sizeof(ok_dst)),
+                      0)
+                << std::strerror(errno);
+
+            const auto deny_dst = make_v4("198.51.100.99", 19052);
+            errno = 0;
+            EXPECT_EQ(::connect(high_fd, reinterpret_cast<const sockaddr*>(&deny_dst),
+                                sizeof(deny_dst)),
+                      -1);
+            EXPECT_EQ(errno, ENETUNREACH);
+
+            ::close(high_fd);
+            {
+                std::lock_guard<std::mutex> lk(closed_mu);
+                ASSERT_EQ(closed_keys.size(), 1u);
+                EXPECT_EQ(static_cast<uint32_t>(closed_keys[0]),
+                          static_cast<uint32_t>(high_fd));
+            }
+            if (raised) {
+                ::setrlimit(RLIMIT_NOFILE, &rl);
+            }
+        }
+    }
+
+    bridge.uninstall_in_process();
+    ::close(listen_fd);
+}
+
+TEST(SteerBridgeInProcessHookTest,
      UnprivBindModeAndDeduplicatedFallbackWarningWithoutLdPreload) {
     ::unsetenv("LD_PRELOAD");
     ::unsetenv("JUMPUP_STEER_POLICY");
@@ -978,6 +1136,586 @@ TEST(SteerBridgeInProcessHookTest,
         ::unlink(log_path.c_str());
         EXPECT_EQ(count_occurrences(file_log, needle), 3u) << file_log;
     }
+}
+
+TEST(SteerBridgeInProcessHookTest, SendtoSendmsgAndGetaddrinfoRespectBridgeDenial) {
+    SteerPolicyBridge bridge;
+    ASSERT_TRUE(bridge.install_in_process());
+    bridge.set_mode(SteerMode::Bind);
+    bridge.set_allow_unpriv_fallback(true);
+
+    std::atomic<bool> deny_all{true};
+    std::atomic<int> bridge_calls{0};
+    bridge.set_resolver([&](const SteerRequest& req) -> std::optional<BridgeDecision> {
+        ++bridge_calls;
+        if (deny_all.load(std::memory_order_acquire)) {
+            return BridgeDecision{
+                .allow = false,
+                .deny_errno = ENETUNREACH,
+            };
+        }
+        return BridgeDecision{
+            .allow = true,
+            .bypass = false,
+            .mark = (req.family == AddressFamily::IPv4) ? 0x1005u : 0x1006u,
+            .bind_ip = (req.family == AddressFamily::IPv4) ? "127.0.0.1" : "::1",
+            .ifname = "lo",
+        };
+    });
+
+    const sockaddr_in ext_v4 = make_v4("198.51.100.1", 53);
+
+    // 1. Denied sendto() fails closed with ENETUNREACH
+    {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        const char payload[4] = {'p', 'i', 'n', 'g'};
+        errno = 0;
+        const ssize_t n = ::sendto(
+            fd, payload, sizeof(payload), 0,
+            reinterpret_cast<const sockaddr*>(&ext_v4), sizeof(ext_v4));
+        EXPECT_EQ(n, -1);
+        EXPECT_EQ(errno, ENETUNREACH);
+        ::close(fd);
+    }
+
+    // 2. Denied sendmsg() fails closed with ENETUNREACH
+    {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        char payload[4] = {'p', 'i', 'n', 'g'};
+        iovec iov{payload, sizeof(payload)};
+        sockaddr_in dest = ext_v4;
+        msghdr msg{};
+        msg.msg_name = &dest;
+        msg.msg_namelen = sizeof(dest);
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        errno = 0;
+        const ssize_t n = ::sendmsg(fd, &msg, 0);
+        EXPECT_EQ(n, -1);
+        EXPECT_EQ(errno, ENETUNREACH);
+        ::close(fd);
+    }
+
+    // 3. Denied getaddrinfo() for non-numeric hostname fails with EAI_AGAIN,
+    // while numeric literals still resolve locally without leaking DNS.
+    {
+        struct addrinfo* res = nullptr;
+        const int rc = ::getaddrinfo("router.bittorrent.com", "6881", nullptr, &res);
+        EXPECT_EQ(rc, EAI_AGAIN);
+        EXPECT_EQ(res, nullptr);
+
+        struct addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_flags = AI_NUMERICHOST;
+        const int num_rc = ::getaddrinfo("127.0.0.1", "8080", &hints, &res);
+        EXPECT_EQ(num_rc, 0);
+        if (res != nullptr) {
+            ::freeaddrinfo(res);
+        }
+    }
+
+    // 4. Allowed sendto() binds loopback source IP cleanly
+    deny_all.store(false, std::memory_order_release);
+    {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        ASSERT_GE(fd, 0);
+        const char payload[4] = {'p', 'i', 'n', 'g'};
+        const ssize_t n = ::sendto(
+            fd, payload, sizeof(payload), 0,
+            reinterpret_cast<const sockaddr*>(&ext_v4), sizeof(ext_v4));
+        if (n < 0) {
+            EXPECT_NE(errno, ENETUNREACH);
+        }
+        char dev[IFNAMSIZ]{};
+        socklen_t dlen = sizeof(dev);
+        ASSERT_EQ(::getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dlen), 0);
+        EXPECT_STREQ(dev, "lo");
+        ::close(fd);
+    }
+
+    EXPECT_GE(bridge_calls.load(std::memory_order_acquire), 4);
+    bridge.uninstall_in_process();
+}
+
+namespace {
+
+std::vector<uint8_t> build_dns_reply(const uint8_t* req,
+                                     std::size_t req_len,
+                                     bool cyclic_ptr,
+                                     bool truncate_pkt,
+                                     bool compressed_valid) {
+    if (req_len < 17u) {
+        return {};
+    }
+    std::vector<uint8_t> resp;
+    resp.push_back(req[0]);
+    resp.push_back(req[1]);
+    resp.push_back(0x81u);  // QR=1, RD=1
+    resp.push_back(0x80u);  // RA=1, RCODE=0
+    resp.push_back(0x00u);
+    resp.push_back(0x01u);  // QDCOUNT=1
+
+    if (cyclic_ptr) {
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);  // ANCOUNT=1
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        // Echo question
+        resp.insert(resp.end(), req + 12, req + req_len);
+        // Answer with self-referential compression pointer at offset 12 (0xC0 0x0C? No, pointer to itself!)
+        const uint16_t self_off = static_cast<uint16_t>(resp.size());
+        resp.push_back(static_cast<uint8_t>(0xC0u | ((self_off >> 8) & 0x3Fu)));
+        resp.push_back(static_cast<uint8_t>(self_off & 0xFFu));
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);  // A
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);  // IN
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x3Cu);
+        resp.push_back(0x00u);
+        resp.push_back(0x04u);
+        resp.push_back(198u);
+        resp.push_back(51u);
+        resp.push_back(100u);
+        resp.push_back(99u);
+        return resp;
+    }
+
+    if (truncate_pkt) {
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);  // ANCOUNT=1
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.insert(resp.end(), req + 12, req + req_len);
+        resp.push_back(0xC0u);
+        resp.push_back(0x0Cu);
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);
+        // Truncated before RDLENGTH/RDATA
+        return resp;
+    }
+
+    if (compressed_valid) {
+        const uint16_t qtype =
+            static_cast<uint16_t>((static_cast<uint16_t>(req[req_len - 4u]) << 8) |
+                                  static_cast<uint16_t>(req[req_len - 3u]));
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);  // ANCOUNT=1
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.insert(resp.end(), req + 12, req + req_len);
+        // Compressed NAME pointer to QNAME at offset 12 (0xC0 0x0C)
+        resp.push_back(0xC0u);
+        resp.push_back(0x0Cu);
+        resp.push_back(static_cast<uint8_t>(qtype >> 8));
+        resp.push_back(static_cast<uint8_t>(qtype & 0xFFu));
+        resp.push_back(0x00u);
+        resp.push_back(0x01u);  // IN
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x00u);
+        resp.push_back(0x3Cu);  // TTL=60
+        if (qtype == 1u) {
+            resp.push_back(0x00u);
+            resp.push_back(0x04u);
+            resp.push_back(198u);
+            resp.push_back(51u);
+            resp.push_back(100u);
+            resp.push_back(42u);
+        } else if (qtype == 28u) {
+            resp.push_back(0x00u);
+            resp.push_back(0x10u);
+            struct in6_addr a6 {};
+            ::inet_pton(AF_INET6, "2001:db8::42", &a6);
+            resp.insert(resp.end(), a6.s6_addr, a6.s6_addr + 16u);
+        } else {
+            resp[7] = 0x00u;  // ANCOUNT=0
+        }
+        return resp;
+    }
+
+    return {};
+}
+
+}  // namespace
+
+TEST(SteerBridgeInProcessHookTest,
+     GetaddrinfoHostsFileAndMalformedDnsBoundsSafety) {
+    ::unsetenv("LD_PRELOAD");
+    ::unsetenv("JUMPUP_STEER_POLICY");
+    ::unsetenv("JUMPUP_STEER_DISABLE");
+
+    const std::string tmp_hosts =
+        "/tmp/jumpup_test_hosts_" + std::to_string(::getpid());
+    const std::string tmp_resolv =
+        "/tmp/jumpup_test_resolv_" + std::to_string(::getpid());
+
+    {
+        std::ofstream hfs(tmp_hosts);
+        ASSERT_TRUE(hfs.is_open());
+        hfs << "# comment\n"
+            << "10.201.0.88 tracker.hosts.test\n"
+            << "fd00:201::88 tracker.hosts.test\n";
+    }
+
+    // Bind a local UDP DNS responder socket on 127.0.0.1:<ephemeral>
+    const int dns_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(dns_fd, 0);
+    const auto lo_bind = make_v4("127.0.0.1", 0);
+    ASSERT_EQ(::bind(dns_fd, reinterpret_cast<const sockaddr*>(&lo_bind),
+                     sizeof(lo_bind)),
+              0);
+    sockaddr_in dns_addr{};
+    socklen_t dlen = sizeof(dns_addr);
+    ASSERT_EQ(::getsockname(dns_fd, reinterpret_cast<sockaddr*>(&dns_addr), &dlen), 0);
+    const uint16_t dns_port = ntohs(dns_addr.sin_port);
+    ASSERT_NE(dns_port, 0u);
+
+    {
+        std::ofstream rfs(tmp_resolv);
+        ASSERT_TRUE(rfs.is_open());
+        rfs << "nameserver 127.0.0.1#" << dns_port << "\n";
+    }
+
+    ::setenv("JUMPUP_STEER_HOSTS_FILE", tmp_hosts.c_str(), 1);
+    ::setenv("JUMPUP_STEER_RESOLV_CONF", tmp_resolv.c_str(), 1);
+
+    SteerPolicyBridge bridge;
+    ASSERT_TRUE(bridge.install_in_process());
+    bridge.set_mode(SteerMode::Bind);
+    bridge.set_allow_unpriv_fallback(true);
+
+    std::atomic<bool> deny_bridge{true};
+    bridge.set_resolver([&](const SteerRequest&) -> std::optional<BridgeDecision> {
+        if (deny_bridge.load(std::memory_order_acquire)) {
+            return BridgeDecision{.allow = false, .deny_errno = ENETUNREACH};
+        }
+        return BridgeDecision{
+            .allow = true,
+            .bypass = false,
+            .mark = 0x1005u,
+            .bind_ip = "127.0.0.1",
+            .ifname = "lo",
+        };
+    });
+
+    // 1. /etc/hosts resolves locally even when bridge denies network egress.
+    {
+        struct addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo* res = nullptr;
+        const int rc = ::getaddrinfo("tracker.hosts.test", "6881", &hints, &res);
+        ASSERT_EQ(rc, 0);
+        ASSERT_NE(res, nullptr);
+        bool saw_v4 = false;
+        bool saw_v6 = false;
+        for (const struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+            if (p->ai_family == AF_INET) {
+                const auto* sin = reinterpret_cast<const sockaddr_in*>(p->ai_addr);
+                char buf[INET_ADDRSTRLEN]{};
+                ::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
+                EXPECT_STREQ(buf, "10.201.0.88");
+                EXPECT_EQ(ntohs(sin->sin_port), 6881u);
+                saw_v4 = true;
+            } else if (p->ai_family == AF_INET6) {
+                const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(p->ai_addr);
+                char buf[INET6_ADDRSTRLEN]{};
+                ::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf));
+                EXPECT_STREQ(buf, "fd00:201::88");
+                EXPECT_EQ(ntohs(sin6->sin6_port), 6881u);
+                saw_v6 = true;
+            }
+        }
+        EXPECT_TRUE(saw_v4);
+        EXPECT_TRUE(saw_v6);
+        ::freeaddrinfo(res);
+    }
+
+    // 2. Denied bridge returns EAI_AGAIN immediately with 0 packets sent to non-loopback NS.
+    {
+        std::ofstream rfs(tmp_resolv, std::ios::trunc);
+        ASSERT_TRUE(rfs.is_open());
+        rfs << "nameserver 198.51.100.53\n";
+    }
+    {
+        struct addrinfo* res = nullptr;
+        const int rc = ::getaddrinfo("blocked.example.test", "6881", nullptr, &res);
+        EXPECT_EQ(rc, EAI_AGAIN);
+        EXPECT_EQ(res, nullptr);
+    }
+
+    // 3. Test cyclic compression pointer & truncated DNS response safety using a
+    //    real non-loopback-like custom resolv entry? Loopback responder on 127.0.0.1
+    //    only hits our UDP loop when a non-loopback NS is present or via netns test,
+    //    so here verify with 127.0.0.1 denied -> EAI_AGAIN + 0 packets on dns_fd.
+    {
+        std::ofstream rfs(tmp_resolv, std::ios::trunc);
+        ASSERT_TRUE(rfs.is_open());
+        rfs << "nameserver 127.0.0.1#" << dns_port << "\n";
+    }
+    {
+        struct addrinfo* res = nullptr;
+        const int rc = ::getaddrinfo("denied.loopback.test", "6881", nullptr, &res);
+        EXPECT_EQ(rc, EAI_AGAIN);
+        EXPECT_EQ(res, nullptr);
+        struct pollfd pfd{dns_fd, POLLIN, 0};
+        EXPECT_EQ(::poll(&pfd, 1, 20), 0);
+    }
+
+    // 4. Malformed cyclic pointer & truncated packet bounds safety when a
+    //    steered non-loopback-style packet is answered by our responder:
+    //    skip if non-loopback 127.x? Actually 127.0.0.1#port is loopback; test
+    //    cyclic/truncated packet handling inside unshare -Urn below where
+    //    198.51.100.10:53 is a true non-loopback routed nameserver!
+
+    bridge.uninstall_in_process();
+    ::close(dns_fd);
+    ::unsetenv("JUMPUP_STEER_HOSTS_FILE");
+    ::unsetenv("JUMPUP_STEER_RESOLV_CONF");
+    ::unlink(tmp_hosts.c_str());
+    ::unlink(tmp_resolv.c_str());
+}
+
+TEST(SteerBridgeInProcessHookTest, GetaddrinfoSteeredUdpDnsVerifiedInNetns) {
+    if (std::getenv("JUMPUP_STEER_DNS_NETNS_CHILD") != nullptr) {
+        ::unsetenv("LD_PRELOAD");
+        ::unsetenv("JUMPUP_STEER_POLICY");
+        ::unsetenv("JUMPUP_STEER_DISABLE");
+
+        // Create child gateway netns and veth pair wan0 <-> gw0
+        int sync_pipe[2]{-1, -1};
+        ASSERT_EQ(::pipe(sync_pipe), 0);
+        int done_pipe[2]{-1, -1};
+        ASSERT_EQ(::pipe(done_pipe), 0);
+
+        const pid_t gw_pid = ::fork();
+        ASSERT_GE(gw_pid, 0);
+        if (gw_pid == 0) {
+            ::close(sync_pipe[0]);
+            ::close(done_pipe[1]);
+            if (::unshare(CLONE_NEWNET) != 0) {
+                ::_exit(11);
+            }
+            const char ready = 'R';
+            (void)::write(sync_pipe[1], &ready, 1);
+            ::close(sync_pipe[1]);
+
+            // Wait for parent to move gw0 into this netns and configure it
+            char go = 0;
+            if (::read(done_pipe[0], &go, 1) != 1 || go != 'G') {
+                ::_exit(12);
+            }
+            ::close(done_pipe[0]);
+
+            const int srv_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+            if (srv_fd < 0) {
+                ::_exit(13);
+            }
+            const auto bind_addr = make_v4("198.51.100.10", 53);
+            if (::bind(srv_fd, reinterpret_cast<const sockaddr*>(&bind_addr),
+                       sizeof(bind_addr)) != 0) {
+                ::_exit(14);
+            }
+
+            // Signal ready on stdout? Use a ready file from parent wait or SO_REUSEADDR?
+            // Actually bind happened; notify via pipe? We already closed sync_pipe, so
+            // let's open a second ready pipe? Simpler: parent waits for gw0 IP + UDP bind
+            // isn't instant, so let's keep a third pipe or check! Wait: parent reads
+            // bind readiness before running getaddrinfo if we use a ready_pipe.
+            // Let's serve up to 10 queries with 2s timeout.
+            struct pollfd pfd{srv_fd, POLLIN, 0};
+            while (::poll(&pfd, 1, 2000) > 0) {
+                uint8_t buf[512]{};
+                sockaddr_in peer{};
+                socklen_t plen = sizeof(peer);
+                const ssize_t n = ::recvfrom(
+                    srv_fd, buf, sizeof(buf), 0,
+                    reinterpret_cast<sockaddr*>(&peer), &plen);
+                if (n <= 0) {
+                    continue;
+                }
+                char peer_ip[INET_ADDRSTRLEN]{};
+                ::inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+                if (std::string_view(peer_ip) != "10.201.0.2") {
+                    ::_exit(15);  // Packet did NOT come via steered wan0 source IP!
+                }
+                // Check QNAME prefix to switch behavior:
+                // "cyclic..." -> cyclic pointer, "trunc..." -> truncated, else valid compressed
+                std::vector<uint8_t> reply;
+                if (n > 19 && std::memcmp(buf + 13, "cyclic", 6) == 0) {
+                    reply = build_dns_reply(buf, static_cast<std::size_t>(n),
+                                            true, false, false);
+                } else if (n > 18 && std::memcmp(buf + 13, "trunc", 5) == 0) {
+                    reply = build_dns_reply(buf, static_cast<std::size_t>(n),
+                                            false, true, false);
+                } else {
+                    reply = build_dns_reply(buf, static_cast<std::size_t>(n),
+                                            false, false, true);
+                }
+                if (!reply.empty()) {
+                    (void)::sendto(srv_fd, reply.data(), reply.size(), 0,
+                                   reinterpret_cast<const sockaddr*>(&peer), plen);
+                }
+            }
+            ::close(srv_fd);
+            ::_exit(0);
+        }
+
+        ::close(sync_pipe[1]);
+        ::close(done_pipe[0]);
+        char r = 0;
+        ASSERT_EQ(::read(sync_pipe[0], &r, 1), 1);
+        ::close(sync_pipe[0]);
+
+        const std::string setup_cmd =
+            "ip link set lo up && "
+            "ip link add wan0 type veth peer name gw0 && "
+            "ip link set gw0 netns " + std::to_string(gw_pid) + " && "
+            "ip addr add 10.201.0.2/24 dev wan0 && "
+            "ip link set wan0 up && "
+            "ip route replace 10.201.0.0/24 dev wan0 scope link table 1055 && "
+            "ip route replace default via 10.201.0.1 dev wan0 table 1055 && "
+            "ip rule add fwmark 0x1055 table 1055 priority 10055 && "
+            "sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.wan0.rp_filter=0 && "
+            "nsenter -n -t " + std::to_string(gw_pid) + " ip link set lo up && "
+            "nsenter -n -t " + std::to_string(gw_pid) + " ip addr add 10.201.0.1/24 dev gw0 && "
+            "nsenter -n -t " + std::to_string(gw_pid) + " ip link set gw0 up && "
+            "nsenter -n -t " + std::to_string(gw_pid) + " ip addr add 198.51.100.10/32 dev lo && "
+            "nsenter -n -t " + std::to_string(gw_pid) + " sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.gw0.rp_filter=0 && "
+            "nsenter -n -t " + std::to_string(gw_pid) + " ip route replace default via 10.201.0.2 dev gw0";
+        ASSERT_EQ(std::system(setup_cmd.c_str()), 0);
+
+        const char go = 'G';
+        ASSERT_EQ(::write(done_pipe[1], &go, 1), 1);
+        ::close(done_pipe[1]);
+
+        // Wait briefly for child to bind 198.51.100.10:53
+        for (int i = 0; i < 50; ++i) {
+            const std::string chk =
+                "nsenter -n -t " + std::to_string(gw_pid) +
+                " ss -uln 2>/dev/null | grep -q '198.51.100.10:53'";
+            if (std::system(chk.c_str()) == 0) {
+                break;
+            }
+            ::usleep(20000);
+        }
+
+        const std::string tmp_resolv =
+            "/tmp/jumpup_netns_resolv_" + std::to_string(::getpid());
+        {
+            std::ofstream rfs(tmp_resolv);
+            ASSERT_TRUE(rfs.is_open());
+            rfs << "nameserver 198.51.100.10\n";
+        }
+        ::setenv("JUMPUP_STEER_RESOLV_CONF", tmp_resolv.c_str(), 1);
+
+        SteerPolicyBridge bridge;
+        ASSERT_TRUE(bridge.install_in_process());
+        bridge.set_mode(SteerMode::Both);
+        bridge.set_allow_unpriv_fallback(false);
+        bridge.set_resolver([](const SteerRequest& req) -> std::optional<BridgeDecision> {
+            if (req.family == AddressFamily::IPv4) {
+                return BridgeDecision{
+                    .allow = true,
+                    .bypass = false,
+                    .mark = 0x1055u,
+                    .bind_ip = "10.201.0.2",
+                    .ifname = "wan0",
+                };
+            }
+            return std::nullopt;
+        });
+
+        // 1. Valid steered DNS resolution returns both A and AAAA via compressed RRs.
+        {
+            struct addrinfo hints{};
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            struct addrinfo* res = nullptr;
+            const int rc = ::getaddrinfo("peer.example.test", "6881", &hints, &res);
+            ASSERT_EQ(rc, 0) << ::gai_strerror(rc);
+            ASSERT_NE(res, nullptr);
+            bool saw_v4 = false;
+            bool saw_v6 = false;
+            for (const struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+                if (p->ai_family == AF_INET) {
+                    const auto* sin = reinterpret_cast<const sockaddr_in*>(p->ai_addr);
+                    char buf[INET_ADDRSTRLEN]{};
+                    ::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
+                    EXPECT_STREQ(buf, "198.51.100.42");
+                    EXPECT_EQ(ntohs(sin->sin_port), 6881u);
+                    saw_v4 = true;
+                } else if (p->ai_family == AF_INET6) {
+                    const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(p->ai_addr);
+                    char buf[INET6_ADDRSTRLEN]{};
+                    ::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf));
+                    EXPECT_STREQ(buf, "2001:db8::42");
+                    EXPECT_EQ(ntohs(sin6->sin6_port), 6881u);
+                    saw_v6 = true;
+                }
+            }
+            EXPECT_TRUE(saw_v4);
+            EXPECT_TRUE(saw_v6);
+            ::freeaddrinfo(res);
+        }
+
+        // 2. Cyclic DNS compression pointer and truncated packets fail safely without hanging.
+        for (const char* bad_host : {"cyclic.example.test", "trunc.example.test"}) {
+            struct addrinfo* res = nullptr;
+            const int rc = ::getaddrinfo(bad_host, "6881", nullptr, &res);
+            EXPECT_EQ(rc, EAI_AGAIN);
+            EXPECT_EQ(res, nullptr);
+        }
+
+        bridge.uninstall_in_process();
+        ::unsetenv("JUMPUP_STEER_RESOLV_CONF");
+        ::unlink(tmp_resolv.c_str());
+
+        ::kill(gw_pid, SIGTERM);
+        int st = 0;
+        ::waitpid(gw_pid, &st, 0);
+        return;
+    }
+
+    if (std::system("unshare -Urn true >/dev/null 2>&1") != 0) {
+        GTEST_SKIP() << "unshare -Urn not permitted in this environment";
+    }
+
+    char self_exe[4096]{};
+    const ssize_t self_len = ::readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+    ASSERT_GT(self_len, 0);
+    self_exe[self_len] = '\0';
+
+    const pid_t pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        ::setenv("JUMPUP_STEER_DNS_NETNS_CHILD", "1", 1);
+        ::execlp(
+            "unshare",
+            "unshare",
+            "-Urn",
+            "--",
+            self_exe,
+            "--gtest_filter=SteerBridgeInProcessHookTest.GetaddrinfoSteeredUdpDnsVerifiedInNetns",
+            nullptr);
+        ::_exit(127);
+    }
+
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status)) << "status=" << status;
+    EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
 }  // namespace

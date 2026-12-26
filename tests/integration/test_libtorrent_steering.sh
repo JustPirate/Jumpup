@@ -333,8 +333,11 @@ expected = {
     "bind",
     "close",
     "connect",
+    "getaddrinfo",
     "jumpup_steer_bridge_clear_callback",
     "jumpup_steer_bridge_set_callback",
+    "sendmsg",
+    "sendto",
     "setsockopt",
 }
 assert t_syms == expected, f"Expected exported T symbols {expected}, got {t_syms}"

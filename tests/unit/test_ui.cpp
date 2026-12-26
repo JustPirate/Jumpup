@@ -1146,14 +1146,32 @@ TEST(UiTest, StaticSpaRoutesAndOfflineContract) {
         ASSERT_NE(icons->as_array(), nullptr);
         ASSERT_FALSE(icons->as_array()->empty());
         bool has_svg_icon = false;
+        bool has_192_icon = false;
+        bool has_512_icon = false;
         for (const auto& icon : *icons->as_array()) {
             const auto* src = icon.find("src");
-            if (src != nullptr && src->as_string() != nullptr &&
-                *src->as_string() == "/favicon.svg") {
-                has_svg_icon = true;
+            if (src != nullptr && src->as_string() != nullptr) {
+                if (*src->as_string() == "/favicon.svg") {
+                    has_svg_icon = true;
+                } else if (*src->as_string() == "/icon-192.png") {
+                    has_192_icon = true;
+                } else if (*src->as_string() == "/icon-512.png") {
+                    has_512_icon = true;
+                }
             }
         }
         EXPECT_TRUE(has_svg_icon);
+        EXPECT_TRUE(has_192_icon);
+        EXPECT_TRUE(has_512_icon);
+
+        for (const char* png_path : {"/icon-192.png", "/icon-512.png"}) {
+            const auto png_res = http_call(port, "GET", png_path);
+            ASSERT_TRUE(png_res.ok);
+            EXPECT_EQ(png_res.status_code, 200);
+            EXPECT_EQ(png_res.header("content-type"), "image/png");
+            ASSERT_GE(png_res.body.size(), 8u);
+            EXPECT_EQ(png_res.body.substr(0, 4), "\x89PNG");
+        }
 
         const auto post_mf =
             http_call(port, "POST", "/manifest.webmanifest", "{}");
@@ -2726,6 +2744,20 @@ TEST(UiTest, AuthFailClosedTokensCookiesAndLogout) {
                 ws.get(), leftover, dec, std::chrono::milliseconds(1500));
             ASSERT_TRUE(f0.has_value());
             EXPECT_EQ(f0->opcode, WsOpcode::Text);
+        }
+
+        // Unauthenticated POST /api/v1/auth/logout must fail with 401 and MUST NOT
+        // bump session_epoch to invalidate active authenticated sessions.
+        {
+            const auto unauth_out = http_call_ex(
+                port, "POST", "/api/v1/auth/logout", "", {});
+            ASSERT_TRUE(unauth_out.ok);
+            EXPECT_EQ(unauth_out.status_code, 401);
+
+            EXPECT_EQ(http_call_ex(port, "GET", "/api/v1/status", "",
+                                   {{"Cookie", cookie_pair}})
+                          .status_code,
+                      200);
         }
 
         // Logout invalidates issued cookie via epoch bump

@@ -138,7 +138,8 @@ TEST(PeerSchedTest, ImmediatelyDropsScoreToZeroOnGatesAndCapReached) {
     sched.on_health_updated({make_health("wan0", 3, common::WanState::UP_HEALTHY, 10.0, 0.0, 1.0)});
     EXPECT_GT(sched.score_interface("wan0"), 0.0);
 
-    // DEGRADED drops score to 0.0 immediately (T1-F13-03)
+    // DEGRADED drops score to 0.0 immediately (T1-F13-03), while single-WAN
+    // fallback still allows selection when no UP_HEALTHY/WARMUP WAN exists.
     health_mon::HealthTransitionEvent deg{};
     deg.ifname = "wan0";
     deg.native_id = "wan0";
@@ -147,7 +148,10 @@ TEST(PeerSchedTest, ImmediatelyDropsScoreToZeroOnGatesAndCapReached) {
     deg.health = make_health("wan0", 3, common::WanState::DEGRADED, 250.0, 0.3, 0.8);
     sched.on_health_transition(deg);
     EXPECT_DOUBLE_EQ(sched.score_interface("wan0"), 0.0);
-    EXPECT_FALSE(sched.select_interface_for_new_peer().has_value());
+    const auto deg_fallback = sched.select_interface_for_new_peer();
+    ASSERT_TRUE(deg_fallback.has_value());
+    EXPECT_EQ(deg_fallback->ifname, "wan0");
+    EXPECT_EQ(deg_fallback->state, common::WanState::DEGRADED);
 
     // Recover to UP_HEALTHY
     deg.old_state = common::WanState::DEGRADED;
@@ -305,6 +309,7 @@ TEST(PeerSchedTest, BridgesToSteerPolicyBridgeAndAvoidsDoubleWarmupMultiply) {
     // Base score = 10.0 * 1 * 1 * 1 * 1 * 1 / 1 = 10.0 -> with 0.25 warmup = 2.5 (NOT 0.625!)
     EXPECT_NEAR(sched.score_interface("wan0"), 2.5, 1e-6);
 
+#if defined(__linux__)
     steer::SteerPolicyBridge bridge;
     bridge.set_resolver(sched.make_steer_resolver());
 
@@ -333,6 +338,7 @@ TEST(PeerSchedTest, BridgesToSteerPolicyBridgeAndAvoidsDoubleWarmupMultiply) {
     const auto dec2 = bridge.evaluate(req2);
     EXPECT_FALSE(dec2.allow);
     EXPECT_EQ(dec2.deny_errno, ENETUNREACH);
+#endif
 }
 
 TEST(PeerSchedTest, SubtractsBackgroundTrafficAndAppliesClampingFloors) {
@@ -490,15 +496,130 @@ TEST(PeerSchedTest, TrackerAndDhtFallbackTiersAndEmptyReturnsNullopt) {
     ASSERT_TRUE(sel.has_value());
     EXPECT_EQ(sel->ifname, "wan1");
 
-    // 0 eligible -> nullopt
+    // Tier 5: when only DEGRADED non-metered wan0 exists (wan1 is DOWN),
+    // fallback selects DEGRADED wan0 instead of returning nullopt.
     sched.on_health_updated({
         make_health("wan0", 3, common::WanState::DEGRADED),
+        make_health("wan1", 4, common::WanState::DOWN),
+    });
+    sel = sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4);
+    ASSERT_TRUE(sel.has_value());
+    EXPECT_EQ(sel->ifname, "wan0");
+    EXPECT_EQ(sel->state, common::WanState::DEGRADED);
+    const auto peer_deg = sched.select_interface_for_new_peer();
+    ASSERT_TRUE(peer_deg.has_value());
+    EXPECT_EQ(peer_deg->ifname, "wan0");
+
+    // Tier 6: DEGRADED metered wan1 when wan0 is DOWN.
+    sched.on_health_updated({
+        make_health("wan0", 3, common::WanState::DOWN),
+        make_health("wan1", 4, common::WanState::DEGRADED),
+    });
+    sel = sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4);
+    ASSERT_TRUE(sel.has_value());
+    EXPECT_EQ(sel->ifname, "wan1");
+    EXPECT_EQ(sel->state, common::WanState::DEGRADED);
+
+    // 0 eligible (all DOWN) -> nullopt
+    sched.on_health_updated({
+        make_health("wan0", 3, common::WanState::DOWN),
         make_health("wan1", 4, common::WanState::DOWN),
     });
     EXPECT_FALSE(sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4).has_value());
     EXPECT_FALSE(sched.select_interface_for_new_peer().has_value());
 }
 
+TEST(PeerSchedTest, DegradedFallbackAvoidedWhenHealthyOrWarmupExists) {
+    auto cfg = std::make_shared<config::ConfigManager>();
+    PeerSchedulerOptions opts{};
+    opts.rng_seed = 42;
+    PeerScheduler sched(cfg, nullptr, opts);
+
+    config::InterfacePolicyPatch wwan_patch{};
+    wwan_patch.is_metered = true;
+    wwan_patch.metered_limit_bytes = 1000u;
+    wwan_patch.max_peers = 4u;
+    ASSERT_TRUE(cfg->update_interface_policy("wwan0", wwan_patch));
+
+    config::InterfacePolicyConfig unmetered{};
+    unmetered.is_metered = false;
+    unmetered.max_peers = 4;
+    config::InterfacePolicyConfig metered{};
+    metered.is_metered = true;
+    metered.metered_limit_bytes = 1000u;
+    metered.max_peers = 4;
+
+    sched.on_interfaces_updated({
+        make_disc("wlan0", 3, "10.201.0.2", "", true, unmetered),
+        make_disc("wwan0", 4, "10.202.0.2", "", true, metered),
+    });
+
+    // 1. wlan0 DEGRADED + wwan0 UP_HEALTHY -> DEGRADED wlan0 gets 0 selections.
+    sched.on_health_updated({
+        make_health("wlan0", 3, common::WanState::DEGRADED, 180.0, 0.0, 0.9),
+        make_health("wwan0", 4, common::WanState::UP_HEALTHY, 40.0, 0.0, 1.0),
+    });
+    EXPECT_DOUBLE_EQ(sched.score_interface("wlan0"), 0.0);
+    EXPECT_GT(sched.score_interface("wwan0"), 0.0);
+    for (int i = 0; i < 100; ++i) {
+        const auto p = sched.select_interface_for_new_peer(
+            PeerTarget{"198.51.100.10", 6881, platform::AddressFamily::IPv4, false});
+        ASSERT_TRUE(p.has_value());
+        EXPECT_EQ(p->ifname, "wwan0");
+    }
+    const auto trk_healthy =
+        sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4);
+    ASSERT_TRUE(trk_healthy.has_value());
+    EXPECT_EQ(trk_healthy->ifname, "wwan0");
+
+    // 2. wlan0 DEGRADED + wwan0 WARMUP -> DEGRADED wlan0 still gets 0 selections.
+    sched.on_health_updated({
+        make_health("wlan0", 3, common::WanState::DEGRADED, 180.0, 0.0, 0.9),
+        make_health("wwan0", 4, common::WanState::WARMUP, 40.0, 0.0, 1.0),
+    });
+    for (int i = 0; i < 100; ++i) {
+        const auto p = sched.select_interface_for_new_peer(
+            PeerTarget{"198.51.100.10", 6881, platform::AddressFamily::IPv4, false});
+        ASSERT_TRUE(p.has_value());
+        EXPECT_EQ(p->ifname, "wwan0");
+    }
+    const auto trk_warmup =
+        sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4);
+    ASSERT_TRUE(trk_warmup.has_value());
+    EXPECT_EQ(trk_warmup->ifname, "wwan0");
+
+    // 3. Both DEGRADED -> fallback succeeds for peers, tracker/DHT prefers non-metered Tier 5.
+    sched.on_health_updated({
+        make_health("wlan0", 3, common::WanState::DEGRADED, 160.0, 0.0, 0.9),
+        make_health("wwan0", 4, common::WanState::DEGRADED, 190.0, 0.0, 0.9),
+    });
+    EXPECT_DOUBLE_EQ(sched.score_interface("wlan0"), 0.0);
+    EXPECT_DOUBLE_EQ(sched.score_interface("wwan0"), 0.0);
+    const auto peer_both_deg = sched.select_interface_for_new_peer(
+        PeerTarget{"198.51.100.10", 6881, platform::AddressFamily::IPv4, false});
+    ASSERT_TRUE(peer_both_deg.has_value());
+    EXPECT_EQ(peer_both_deg->state, common::WanState::DEGRADED);
+    const auto trk_both_deg =
+        sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4);
+    ASSERT_TRUE(trk_both_deg.has_value());
+    EXPECT_EQ(trk_both_deg->ifname, "wlan0");
+
+    // 4. metered_cap_reached on DEGRADED wwan0 + DISABLED_BY_USER on wlan0 -> nullopt.
+    auto bw_cap = make_bw("wwan0", 4, 10.0, 0.0, true);
+    bw_cap.is_metered = true;
+    bw_cap.metered_bytes_used = 1500u;
+    bw_cap.metered_limit_bytes = 1000u;
+    sched.on_bandwidth_updated({bw_cap});
+    config::InterfacePolicyPatch dis{};
+    dis.enabled = false;
+    ASSERT_TRUE(cfg->update_interface_policy("wlan0", dis));
+    EXPECT_FALSE(sched.select_interface_for_new_peer().has_value());
+    EXPECT_FALSE(
+        sched.select_interface_for_tracker_or_dht(platform::AddressFamily::IPv4)
+            .has_value());
+}
+
+#if defined(__linux__)
 TEST(PeerSchedTest, RePinsStaleConnectionWhenOldWanBecomesDegraded) {
     auto cfg = std::make_shared<config::ConfigManager>();
     PeerSchedulerOptions opts{};
@@ -552,7 +673,8 @@ TEST(PeerSchedTest, RePinsStaleConnectionWhenOldWanBecomesDegraded) {
     EXPECT_EQ(sched.interface_snapshot("eth0")->connecting_peers, 0u);
     EXPECT_EQ(sched.interface_snapshot("wwan0")->connecting_peers, 1u);
 
-    // If wwan0 also drops DOWN, stale pin is evicted and resolver returns nullopt.
+    // If wwan0 drops DOWN, stale pin is evicted and resolver falls back to
+    // remaining DEGRADED eth0 (since 0 UP_HEALTHY/WARMUP WANs exist).
     deg.ifname = "wwan0";
     deg.native_id = "wwan0";
     deg.new_state = common::WanState::DOWN;
@@ -560,9 +682,23 @@ TEST(PeerSchedTest, RePinsStaleConnectionWhenOldWanBecomesDegraded) {
     sched.on_health_transition(deg);
 
     const auto d3 = resolver(req);
-    EXPECT_FALSE(d3.has_value());
-    EXPECT_EQ(sched.pinned_interface(kConnKey), std::nullopt);
+    ASSERT_TRUE(d3.has_value());
+    EXPECT_EQ(d3->ifname, "eth0");
+    EXPECT_EQ(sched.pinned_interface(kConnKey), "eth0");
     EXPECT_EQ(sched.interface_snapshot("wwan0")->connecting_peers, 0u);
+    EXPECT_EQ(sched.interface_snapshot("eth0")->connecting_peers, 1u);
+
+    // Once eth0 also drops DOWN, stale pin is evicted and resolver returns nullopt.
+    deg.ifname = "eth0";
+    deg.native_id = "eth0";
+    deg.new_state = common::WanState::DOWN;
+    deg.health = make_health("eth0", 2, common::WanState::DOWN);
+    sched.on_health_transition(deg);
+
+    const auto d4 = resolver(req);
+    EXPECT_FALSE(d4.has_value());
+    EXPECT_EQ(sched.pinned_interface(kConnKey), std::nullopt);
+    EXPECT_EQ(sched.interface_snapshot("eth0")->connecting_peers, 0u);
 }
 
 TEST(PeerSchedTest, EnforcesMaxPeersAtomicallyUnderConcurrentMakeSteerResolver) {
@@ -766,6 +902,7 @@ TEST(PeerSchedTest, RePinsEstablishedConnectionOnDegradedDisabledAndMeteredCap) 
     EXPECT_EQ(sched.interface_snapshot("eth0")->established_peers, 0u);
     EXPECT_EQ(sched.interface_snapshot("wwan0")->connecting_peers, 1u);
 }
+#endif  // defined(__linux__)
 
 TEST(PeerSchedTest, ColdStartSpreadsFirstPeersAcrossComparableEqualWans) {
     for (uint64_t seed = 1; seed <= 20; ++seed) {
@@ -1096,6 +1233,50 @@ TEST(PeerSchedTest, TierBFallbackSpreadsPeerToUnestablishedWanWithTransientConne
         EXPECT_GT(c0, 160);
         EXPECT_GT(c0, c1 * 5);
     }
+}
+
+TEST(PeerSchedTest, ConfigLimitUpdateRecomputesMeteredCapReached) {
+    config::JumpUpConfig cfg_data{};
+    cfg_data.interfaces["wwan0"].is_metered = true;
+    cfg_data.interfaces["wwan0"].metered_limit_bytes = 1000u;
+    auto cfg = std::make_shared<config::ConfigManager>(cfg_data);
+    PeerScheduler sched(cfg);
+
+    sched.on_interfaces_updated({
+        make_disc("wwan0", 5, "10.205.0.2", "", true, cfg_data.interfaces["wwan0"]),
+    });
+    sched.on_health_updated({
+        make_health("wwan0", 5, common::WanState::UP_HEALTHY),
+    });
+
+    auto bw = make_bw("wwan0", 5, 20.0, 0.0, true);
+    bw.is_metered = true;
+    bw.metered_bytes_used = 1200u;
+    bw.metered_limit_bytes = 1000u;
+    sched.on_bandwidth_updated({bw});
+    EXPECT_TRUE(sched.interface_snapshot("wwan0")->metered_cap_reached);
+    EXPECT_DOUBLE_EQ(sched.score_interface("wwan0"), 0.0);
+
+    // Raising metered_limit_bytes above metered_bytes_used clears cap immediately
+    config::InterfacePolicyPatch raise_cap{};
+    raise_cap.metered_limit_bytes = 5000u;
+    ASSERT_TRUE(cfg->update_interface_policy("wwan0", raise_cap));
+    EXPECT_FALSE(sched.interface_snapshot("wwan0")->metered_cap_reached);
+    EXPECT_GT(sched.score_interface("wwan0"), 0.0);
+
+    // Lowering metered_limit_bytes below metered_bytes_used sets cap immediately
+    config::InterfacePolicyPatch lower_cap{};
+    lower_cap.metered_limit_bytes = 900u;
+    ASSERT_TRUE(cfg->update_interface_policy("wwan0", lower_cap));
+    EXPECT_TRUE(sched.interface_snapshot("wwan0")->metered_cap_reached);
+    EXPECT_DOUBLE_EQ(sched.score_interface("wwan0"), 0.0);
+
+    // Setting metered_limit_bytes = 0 (unlimited) clears cap while keeping is_metered=true
+    config::InterfacePolicyPatch unlimit{};
+    unlimit.metered_limit_bytes = 0u;
+    ASSERT_TRUE(cfg->update_interface_policy("wwan0", unlimit));
+    EXPECT_FALSE(sched.interface_snapshot("wwan0")->metered_cap_reached);
+    EXPECT_GT(sched.score_interface("wwan0"), 0.0);
 }
 
 }  // namespace

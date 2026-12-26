@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -220,6 +221,30 @@ TEST(RecoveryMgrTest, IdempotentDisableAllWansDownPauseAndRecovery) {
     ASSERT_EQ(ctrl.pause_calls.size(), 1u);
     EXPECT_FALSE(ctrl.pause_calls[0]);
     EXPECT_EQ(ctrl.reannounce_calls, 1);
+
+    // Transitioning DOWN -> DEGRADED while all_wans_down_paused_ must also
+    // clear all_wans_down_paused_ so DEGRADED fallback/manual resume works.
+    ctrl.reset();
+    health_mon::HealthTransitionEvent down2{};
+    down2.ifname = "wan1";
+    down2.native_id = "wan1";
+    down2.old_state = common::WanState::WARMUP;
+    down2.new_state = common::WanState::DOWN;
+    down2.health = make_health("wan1", 4, common::WanState::DOWN);
+    mgr.on_health_transition(down2, t0 + std::chrono::seconds(1));
+    ASSERT_TRUE(mgr.all_wans_down_paused());
+
+    ctrl.reset();
+    health_mon::HealthTransitionEvent deg_rec{};
+    deg_rec.ifname = "wan1";
+    deg_rec.native_id = "wan1";
+    deg_rec.old_state = common::WanState::DOWN;
+    deg_rec.new_state = common::WanState::DEGRADED;
+    deg_rec.health = make_health("wan1", 4, common::WanState::DEGRADED);
+    mgr.on_health_transition(deg_rec, t0 + std::chrono::seconds(2));
+    EXPECT_FALSE(mgr.all_wans_down_paused());
+    ASSERT_EQ(ctrl.pause_calls.size(), 1u);
+    EXPECT_FALSE(ctrl.pause_calls[0]);
 }
 
 TEST(RecoveryMgrTest, InterfaceRemovedAndMeteredCapAndWarmupRamp) {
@@ -553,6 +578,74 @@ TEST(RecoveryMgrTest, DownToUpHealthyFallbackWarmupAndExpirySnapshot) {
     const auto active_t0 = std::chrono::steady_clock::now();
     mgr.on_health_transition(up_direct, active_t0);
     EXPECT_TRUE(mgr.interface_snapshot("wan0")->in_warmup);
+}
+
+TEST(RecoveryMgrTest, ConcurrentPauseAndResumeNeverLeavesStalePauseState) {
+    struct SyncAwareEngineControl final : public EngineControl {
+        void disconnect_peers_on_wan(
+            std::string_view,
+            const std::vector<std::string>&) override {}
+        void sync_wan_network_policy() override {
+            if (on_sync) {
+                on_sync();
+            }
+        }
+        void reannounce_healthy_wans() override {}
+        void set_all_wans_down_pause(bool paused) override {
+            std::lock_guard<std::mutex> lk(mu);
+            engine_paused = paused;
+            pause_history.push_back(paused);
+        }
+
+        std::mutex mu{};
+        bool engine_paused = false;
+        std::vector<bool> pause_history{};
+        std::function<void()> on_sync{};
+    };
+
+    auto cfg = std::make_shared<config::ConfigManager>();
+    SyncAwareEngineControl ctrl;
+    RecoveryManager mgr(&ctrl, cfg);
+    mgr.seed_interfaces({make_disc("wan0", 3, "10.201.0.2")});
+    mgr.seed_health({make_health("wan0", 3, common::WanState::UP_HEALTHY)});
+
+    std::thread resume_thread;
+    std::mutex start_mu;
+    bool launched_resume = false;
+
+    health_mon::HealthTransitionEvent down{};
+    down.ifname = "wan0";
+    down.native_id = "wan0";
+    down.old_state = common::WanState::UP_HEALTHY;
+    down.new_state = common::WanState::DOWN;
+    down.health = make_health("wan0", 3, common::WanState::DOWN);
+
+    health_mon::HealthTransitionEvent up{};
+    up.ifname = "wan0";
+    up.native_id = "wan0";
+    up.old_state = common::WanState::DOWN;
+    up.new_state = common::WanState::UP_HEALTHY;
+    up.health = make_health("wan0", 3, common::WanState::UP_HEALTHY);
+
+    ctrl.on_sync = [&]() {
+        std::lock_guard<std::mutex> lk(start_mu);
+        if (!launched_resume) {
+            launched_resume = true;
+            resume_thread = std::thread([&]() { mgr.on_health_transition(up); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    };
+
+    mgr.on_health_transition(down);
+    if (resume_thread.joinable()) {
+        resume_thread.join();
+    }
+
+    EXPECT_FALSE(mgr.all_wans_down_paused());
+    std::lock_guard<std::mutex> lk(ctrl.mu);
+    EXPECT_FALSE(ctrl.engine_paused);
+    ASSERT_FALSE(ctrl.pause_history.empty());
+    EXPECT_FALSE(ctrl.pause_history.back());
 }
 
 }  // namespace

@@ -39,7 +39,8 @@ EOF
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --preset)
-            PRESET="${2:-}"
+            [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; usage; exit 1; }
+            PRESET="$2"
             shift 2
             ;;
         --skip-build)
@@ -63,15 +64,18 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --torrent)
-            TORRENT_PATH="${2:-}"
+            [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; usage; exit 1; }
+            TORRENT_PATH="$2"
             shift 2
             ;;
         --magnet)
-            MAGNET_URI="${2:-}"
+            [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; usage; exit 1; }
+            MAGNET_URI="$2"
             shift 2
             ;;
         --duration)
-            MULTIWAN_DURATION="${2:-45}"
+            [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; usage; exit 1; }
+            MULTIWAN_DURATION="$2"
             shift 2
             ;;
         --keep-temp)

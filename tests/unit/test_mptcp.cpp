@@ -221,15 +221,22 @@ public:
                                           bool ipv4,
                                           bool ipv6) override {
         std::function<void()> cb;
+        bool fail = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             rule_sync_calls.push_back(
                 RuleCall{fwmark, table_id, priority, ipv4, ipv6});
-            active_rule = RuleCall{fwmark, table_id, priority, ipv4, ipv6};
+            fail = (fail_fwmark != 0u && fwmark == fail_fwmark);
+            if (!fail) {
+                active_rule = RuleCall{fwmark, table_id, priority, ipv4, ipv6};
+            }
             cb = on_sync_fwmark_rule;
         }
         if (cb) {
             cb();
+        }
+        if (fail) {
+            return common::Result<void>::err(EPERM, "simulated sync_fwmark_rule failure");
         }
         return common::Result<void>::ok();
     }
@@ -309,6 +316,7 @@ public:
     mutable std::mutex mutex_{};
     std::string path_manager = "kernel";
     MptcpProbeResult probe_result{};
+    uint32_t fail_fwmark = 0;
     std::function<void()> on_sync_fwmark_rule{};
     std::function<void()> on_remove_fwmark_rule{};
     std::function<void()> on_probe{};
@@ -1510,5 +1518,100 @@ TEST(MptcpTest, UnprivilegedRelayRejectsUpstreamWhenPrimaryIpMissingForFamily) {
 }
 
 #endif
+
+TEST(MptcpTest, ConcurrentConfigChangeMidProbeDoesNotPoisonSocks5Probe) {
+    config::JumpUpConfig cfg{};
+    cfg.mptcp.enabled = true;
+    cfg.mptcp.vps_host = "127.0.0.1";
+    cfg.mptcp.vps_port = 1080;
+    cfg.mptcp.fwmark = 0x2000u;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+    FakeNetDiscovery disc;
+    FakeHealthMonitor health;
+    disc.set_interfaces({make_wan("wan0", 2, "10.201.0.2", 200)});
+    health.set_state("wan0", 2, common::WanState::UP_HEALTHY);
+
+    auto ops = std::make_unique<FakeMptcpNetlinkOps>();
+    auto* ops_ptr = ops.get();
+    ops->probe_result = {.reachable = true,
+                         .mptcp_capable = true,
+                         .socks5_supported = false};
+
+    MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, nullptr, std::move(ops),
+                     MptcpOptions{.start_local_relay = false});
+
+    std::thread updater;
+    ops_ptr->on_probe = [&]() {
+        if (ops_ptr->probe_calls.size() == 1u) {
+            config::MptcpConfig next = cfg.mptcp;
+            next.vps_port = 1081;
+            {
+                std::lock_guard<std::mutex> lk(ops_ptr->mutex_);
+                ops_ptr->probe_result = {.reachable = true,
+                                         .mptcp_capable = true,
+                                         .socks5_supported = true};
+            }
+            updater = std::thread([&mgr, next]() { mgr.on_config_changed(next); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+    };
+
+    mgr.sync_now();
+    if (updater.joinable()) {
+        updater.join();
+    }
+
+    ASSERT_GE(ops_ptr->probe_calls.size(), 2u);
+    EXPECT_EQ(ops_ptr->probe_calls[1].port, 1081u);
+    EXPECT_TRUE(ops_ptr->probe_calls[1].check_socks5);
+    EXPECT_TRUE(mgr.tunnel_active());
+
+    // Subsequent sync on 1081 reuses the 1081 SOCKS5 probe result (no re-probe).
+    mgr.sync_now();
+    ASSERT_GE(ops_ptr->probe_calls.size(), 3u);
+    EXPECT_EQ(ops_ptr->probe_calls.back().port, 1081u);
+    EXPECT_FALSE(ops_ptr->probe_calls.back().check_socks5);
+    mgr.stop();
+}
+
+TEST(MptcpTest, FailedRuleSyncOnFwmarkChangeClearsRulesInstalledAndActiveFwmark) {
+    config::JumpUpConfig cfg{};
+    cfg.mptcp.enabled = true;
+    cfg.mptcp.vps_host = "127.0.0.1";
+    cfg.mptcp.vps_port = 1080;
+    cfg.mptcp.fwmark = 0x2000u;
+    auto cfg_mgr = std::make_shared<config::ConfigManager>(cfg);
+    FakeNetDiscovery disc;
+    FakeHealthMonitor health;
+    disc.set_interfaces({make_wan("wan0", 2, "10.201.0.2", 200)});
+    health.set_state("wan0", 2, common::WanState::UP_HEALTHY);
+
+    auto ops = std::make_unique<FakeMptcpNetlinkOps>();
+    auto* ops_ptr = ops.get();
+    ops->probe_result = {.reachable = true,
+                         .mptcp_capable = true,
+                         .socks5_supported = false};
+
+    MptcpManager mgr(cfg_mgr, &disc, &health, nullptr, nullptr, std::move(ops),
+                     MptcpOptions{.start_local_relay = false});
+    mgr.sync_now();
+    EXPECT_EQ(mgr.active_fwmark(), std::optional<uint32_t>(0x2000u));
+
+    ops_ptr->fail_fwmark = 0x2005u;
+    config::MptcpConfig next = cfg.mptcp;
+    next.fwmark = 0x2005u;
+    mgr.on_config_changed(next);
+
+    EXPECT_FALSE(mgr.active_fwmark().has_value());
+    EXPECT_FALSE(ops_ptr->active_rule.has_value());
+
+    // Recovering fwmark sync must retry sync_fwmark_rule because rules_installed_ was cleared.
+    ops_ptr->fail_fwmark = 0u;
+    const std::size_t calls_before = ops_ptr->rule_sync_calls.size();
+    mgr.sync_now();
+    EXPECT_GT(ops_ptr->rule_sync_calls.size(), calls_before);
+    EXPECT_EQ(mgr.active_fwmark(), std::optional<uint32_t>(0x2005u));
+    mgr.stop();
+}
 
 }  // namespace

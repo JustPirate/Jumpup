@@ -231,7 +231,7 @@ TEST(PackagingTest, GeneratedFilesExistAndHaveExpectedContents) {
     EXPECT_NE(desktop.find("MimeType=x-scheme-handler/magnet;application/x-bittorrent;\n"),
               std::string::npos);
     EXPECT_NE(desktop.find("Categories=Network;FileTransfer;P2P;\n"), std::string::npos);
-    EXPECT_NE(desktop.find("xdg-open http://127.0.0.1:8080"), std::string::npos);
+    EXPECT_NE(desktop.find("Exec=" + bindir + "/jumpup-launch\n"), std::string::npos);
 
     // jumpup.service assertions
     const std::string user_svc = read_text_file(pkg_dir / "systemd" / "jumpup.service");
@@ -707,6 +707,7 @@ TEST(PackagingTest, LauncherMockCurlForwardingAndDaemonStartup) {
         "fi\n"
         "printf '{\"id\":\"1\"}\\n'\n"
         "exit 0\n");
+    write_text_file(stub_bin / "systemctl", "#!/bin/sh\nexit 1\n");
     write_text_file(stub_bin / "xdg-open",
                     "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"" +
                         xdg_open_log.string() + "\"\n");
@@ -714,6 +715,7 @@ TEST(PackagingTest, LauncherMockCurlForwardingAndDaemonStartup) {
                     "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" +
                         zenity_log.string() + "\"\n");
     ASSERT_EQ(::chmod((stub_bin / "curl").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "systemctl").c_str(), 0755), 0);
     ASSERT_EQ(::chmod((stub_bin / "xdg-open").c_str(), 0755), 0);
     ASSERT_EQ(::chmod((stub_bin / "zenity").c_str(), 0755), 0);
 
@@ -1449,8 +1451,10 @@ TEST(PackagingTest, ExitCode77PreservedInLauncherAndAppRun) {
         ASSERT_EQ(::chmod((stub_bin / "jumpup-launch").c_str(), 0755), 0);
 
         write_text_file(stub_bin / "curl", "#!/bin/sh\nexit 7\n");
+        write_text_file(stub_bin / "systemctl", "#!/bin/sh\nexit 1\n");
         write_text_file(stub_bin / "jumpup", "#!/bin/sh\nexit 77\n");
         ASSERT_EQ(::chmod((stub_bin / "curl").c_str(), 0755), 0);
+        ASSERT_EQ(::chmod((stub_bin / "systemctl").c_str(), 0755), 0);
         ASSERT_EQ(::chmod((stub_bin / "jumpup").c_str(), 0755), 0);
 
         const char* orig_path = std::getenv("PATH");

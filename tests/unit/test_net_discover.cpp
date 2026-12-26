@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -100,6 +102,7 @@ class FakeCommandRunner final : public diag::ICommandRunner {
 public:
     diag::CommandOutput nm_output{1, "inactive\n", ""};
     diag::CommandOutput networkd_output{1, "inactive\n", ""};
+    diag::CommandOutput networkctl_output{0, "", ""};
 
     common::Result<diag::CommandOutput> run(
         const std::vector<std::string>& args,
@@ -113,6 +116,10 @@ public:
                 return common::Result<diag::CommandOutput>::ok(
                     networkd_output);
             }
+        }
+        if (args.size() >= 2u && args[0] == "networkctl" &&
+            args[1] == "status") {
+            return common::Result<diag::CommandOutput>::ok(networkctl_output);
         }
         return common::Result<diag::CommandOutput>::ok(
             diag::CommandOutput{1, "", ""});
@@ -484,6 +491,19 @@ TEST(NetDiscoverTest, GatewayCacheRestoresSameSubnetAcrossDownUpRefreshAndWatch)
     EXPECT_EQ(d1_up->platform_info.gateway_v4, "10.202.0.1");
     EXPECT_EQ(d1_up->platform_info.gateway_v6, "fe80::1");
 
+    // Removing wan1 clears cached_gateways_; when wan1 returns with empty OS
+    // gateways on the same subnet, no stale gateway may be injected.
+    raw_plat->set_interfaces({wan0});
+    ASSERT_TRUE(disc.refresh().has_value());
+    EXPECT_FALSE(disc.find_interface("wan1").has_value());
+
+    raw_plat->set_interfaces({wan0, wan1_up});
+    ASSERT_TRUE(disc.refresh().has_value());
+    const auto d1_readded = disc.find_interface("wan1");
+    ASSERT_TRUE(d1_readded.has_value());
+    EXPECT_FALSE(d1_readded->platform_info.gateway_v4.has_value());
+    EXPECT_FALSE(d1_readded->platform_info.gateway_v6.has_value());
+
     disc.stop();
 }
 
@@ -662,9 +682,10 @@ TEST(NetDiscoverTest, UnusableAddressesIneligibleUntilUsableWanAddressAdded) {
     config::InterfacePolicyConfig enabled_policy{};
     enabled_policy.enabled = true;
 
-    // Bare UP virtual interface with no addresses is ineligible.
+    // Bare UP virtual interface with no addresses (even with a gateway) is ineligible.
     auto veth0 = make_iface("veth0", 7, platform::PlatformInterfaceType::Virtual,
-                            true, true, "", "");
+                            true, true, "", "10.201.0.1");
+    veth0.gateway_v6 = "fd00:201::1";
     EXPECT_FALSE(is_interface_eligible_wan(veth0, enabled_policy));
 
     // Each unusable IPv6 address alone keeps the interface ineligible.
@@ -773,6 +794,177 @@ TEST(NetDiscoverLinuxLiveTest, EnumeratesRealKernelInterfaces) {
               platform::PlatformInterfaceType::Loopback);
     EXPECT_FALSE(lo->is_eligible_wan);
     disc.stop();
+}
+#endif
+
+TEST(NetDiscoverTest, VirtualInterfaceRequiresGatewayOrExplicitPbrPolicy) {
+    config::InterfacePolicyConfig enabled_policy{};
+    enabled_policy.enabled = true;
+
+    // Docker bridge / unmanaged veth with usable IPv4/IPv6 but no gateway is ineligible.
+    auto docker_br = make_iface("br-0fe737d7d7f0", 12,
+                                platform::PlatformInterfaceType::Virtual, true,
+                                true, "172.18.0.1", "");
+    EXPECT_FALSE(is_interface_eligible_wan(docker_br, enabled_policy));
+
+    auto docker0 = make_iface("docker0", 13,
+                              platform::PlatformInterfaceType::Virtual, true,
+                              true, "172.17.0.1", "");
+    docker0.ipv6_addrs.push_back({"fd00:17::1", 64});
+    EXPECT_FALSE(is_interface_eligible_wan(docker0, enabled_policy));
+
+    // Virtual interface with IPv4 gateway is eligible.
+    auto veth_v4gw = docker_br;
+    veth_v4gw.gateway_v4 = "172.18.0.254";
+    EXPECT_TRUE(is_interface_eligible_wan(veth_v4gw, enabled_policy));
+
+    // Virtual interface with IPv6 gateway is eligible.
+    auto veth_v6gw = docker0;
+    veth_v6gw.gateway_v6 = "fd00:17::254";
+    EXPECT_TRUE(is_interface_eligible_wan(veth_v6gw, enabled_policy));
+
+    // Virtual interface without gateway but with explicit table_id or fwmark is eligible.
+    config::InterfacePolicyConfig with_table = enabled_policy;
+    with_table.table_id = 1012u;
+    EXPECT_TRUE(is_interface_eligible_wan(docker_br, with_table));
+
+    config::InterfacePolicyConfig with_mark = enabled_policy;
+    with_mark.fwmark = 0x100cu;
+    EXPECT_TRUE(is_interface_eligible_wan(docker_br, with_mark));
+
+    // Non-virtual interfaces (e.g. Ethernet) remain eligible even without a gateway.
+    auto eth_nogw = make_iface("eth0", 2,
+                               platform::PlatformInterfaceType::Ethernet, true,
+                               true, "192.168.1.10", "");
+    EXPECT_TRUE(is_interface_eligible_wan(eth_nogw, enabled_policy));
+}
+
+#if defined(__linux__)
+struct ScopedTempNetifDir {
+    std::filesystem::path root;
+    ScopedTempNetifDir() {
+        const auto unique =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        root = std::filesystem::temp_directory_path() /
+               ("jumpup_nd_test_" + std::to_string(unique));
+        std::filesystem::create_directories(root / "netif_links");
+        std::filesystem::create_directories(root / "nm_devices");
+    }
+    ~ScopedTempNetifDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+};
+
+void write_text_file(const std::filesystem::path& path,
+                     const std::string& content) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open()) << path;
+    out << content;
+}
+
+TEST(NetDiscoverTest,
+     SystemdNetworkdInspectsAdminAndOperStateWithoutIfnameAndRespectsNetns) {
+    ScopedTempNetifDir tmp;
+    // Real systemd-networkd /run/systemd/netif/links/<ifindex> files do not
+    // include IFNAME; managed links report ADMIN_STATE=configured/configuring,
+    // while unmanaged links report ADMIN_STATE=unmanaged.
+    write_text_file(
+        tmp.root / "netif_links" / "367",
+        "# This is private data. Do not parse.\n"
+        "ADMIN_STATE=configured\n"
+        "OPER_STATE=routable\n"
+        "CARRIER_STATE=carrier\n");
+    write_text_file(
+        tmp.root / "netif_links" / "3",
+        "# This is private data. Do not parse.\n"
+        "ADMIN_STATE=unmanaged\n"
+        "OPER_STATE=routable\n");
+    write_text_file(
+        tmp.root / "nm_devices" / "3",
+        "managed=true\n"
+        "dhcp4.ip_address=192.168.1.5\n");
+
+    // 1. Both NetworkManager + systemd-networkd active in same netns:
+    //    ju-sd0 (367) is managed by networkd; wlan0 (3) is managed by NM only.
+    {
+        auto fake_plat = std::make_unique<FakeNetDiscovery>();
+        auto sd_iface = make_iface("ju-sd0", 367,
+                                   platform::PlatformInterfaceType::Ethernet,
+                                   true, true, "10.222.0.1", "");
+        auto nm_iface = make_iface("wlan0", 3,
+                                   platform::PlatformInterfaceType::Wifi, true,
+                                   true, "192.168.1.5", "192.168.1.1");
+        fake_plat->set_interfaces({sd_iface, nm_iface});
+
+        auto cmd = std::make_shared<FakeCommandRunner>();
+        cmd->nm_output = {0, "active\n", ""};
+        cmd->networkd_output = {0, "active\n", ""};
+        cmd->networkctl_output = {0, "", ""};
+
+        auto cfg = std::make_shared<config::ConfigManager>();
+        NetDiscoveryOptions opts{};
+        opts.poll_interval_ms = 0;
+        opts.detect_host_manager = true;
+        opts.run_initial_refresh_on_start = false;
+        opts.systemd_netif_links_dir = (tmp.root / "netif_links").string();
+        opts.nm_devices_dir = (tmp.root / "nm_devices").string();
+
+        NetDiscover disc(std::move(fake_plat), cfg, nullptr, nullptr, cmd,
+                         opts);
+        auto snap_res = disc.refresh();
+        ASSERT_TRUE(snap_res.has_value());
+        EXPECT_EQ(disc.host_manager(), NetworkBackendManager::Both);
+
+        const auto sd = disc.find_interface("ju-sd0");
+        ASSERT_TRUE(sd.has_value());
+        EXPECT_TRUE(sd->manager_info.managed_by_networkd);
+        EXPECT_FALSE(sd->manager_info.managed_by_nm);
+        EXPECT_EQ(sd->manager_info.state_detail, "routable");
+
+        const auto nm = disc.find_interface("wlan0");
+        ASSERT_TRUE(nm.has_value());
+        EXPECT_FALSE(nm->manager_info.managed_by_networkd);
+        EXPECT_TRUE(nm->manager_info.managed_by_nm);
+        EXPECT_EQ(nm->manager_info.state_detail, "managed");
+    }
+
+    // 2. Different network namespace: networkctl status fails -> host netif
+    //    files must not mislabel netns interfaces with identical ifindex.
+    {
+        auto fake_plat = std::make_unique<FakeNetDiscovery>();
+        fake_plat->set_interfaces({make_iface(
+            "wan0", 367, platform::PlatformInterfaceType::Ethernet, true, true,
+            "10.201.0.2", "10.201.0.1")});
+
+        auto cmd = std::make_shared<FakeCommandRunner>();
+        cmd->nm_output = {1, "inactive\n", ""};
+        cmd->networkd_output = {0, "active\n", ""};
+        cmd->networkctl_output = {
+            1,
+            "",
+            "networkctl must be invoked in same network namespace as "
+            "systemd-networkd.service.\n"};
+
+        auto cfg = std::make_shared<config::ConfigManager>();
+        NetDiscoveryOptions opts{};
+        opts.poll_interval_ms = 0;
+        opts.detect_host_manager = true;
+        opts.run_initial_refresh_on_start = false;
+        opts.systemd_netif_links_dir = (tmp.root / "netif_links").string();
+        opts.nm_devices_dir = (tmp.root / "nm_devices").string();
+
+        NetDiscover disc(std::move(fake_plat), cfg, nullptr, nullptr, cmd,
+                         opts);
+        auto snap_res = disc.refresh();
+        ASSERT_TRUE(snap_res.has_value());
+        EXPECT_EQ(disc.host_manager(), NetworkBackendManager::SystemdNetworkd);
+
+        const auto wan = disc.find_interface("wan0");
+        ASSERT_TRUE(wan.has_value());
+        EXPECT_FALSE(wan->manager_info.managed_by_networkd);
+        EXPECT_EQ(wan->manager_info.state_detail, "unmanaged");
+    }
 }
 #endif
 

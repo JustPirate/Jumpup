@@ -345,7 +345,12 @@ if command -v makepkg >/dev/null 2>&1; then
 
     (
         cd "$ARCH_PKG_DIR"
-        makepkg --noconfirm
+        if [ "$(id -u)" -eq 0 ]; then
+            chown -R nobody "$ARCH_PKG_DIR"
+            su -s /bin/bash nobody -c "HOME='$ARCH_PKG_DIR' makepkg --noconfirm"
+        else
+            makepkg --noconfirm
+        fi
     )
 
     ARCH_PKG_FILE="$(find "$ARCH_PKG_DIR" -maxdepth 1 -type f -name 'jumpup-*.pkg.tar.zst' ! -name '*-debug-*' | head -n 1)"

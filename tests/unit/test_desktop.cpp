@@ -17,7 +17,9 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <csignal>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -640,5 +642,134 @@ TEST(TrayIndicatorTest, IdempotentStartStopAndStatusUpdatesAreSafe) {
     tray->stop();
     EXPECT_FALSE(tray->is_running());
 }
+
+#if defined(__linux__)
+TEST(TrayIndicatorTest, RestartAfterWorkerExitAndSelfStopFromCallbackAreSafe) {
+    if (::access("/usr/bin/dbus-daemon", X_OK) != 0 ||
+        ::access("/usr/bin/gdbus", X_OK) != 0) {
+        GTEST_SKIP() << "dbus-daemon and gdbus required for live SNI tray test";
+    }
+
+    ScopedEnvVar dbus_guard("DBUS_SESSION_BUS_ADDRESS");
+    ScopedTempDir tmp("sni_lifecycle");
+
+    auto spawn_bus = [&](const fs::path& sock_path, pid_t& out_pid) -> std::string {
+        ::unlink(sock_path.c_str());
+        const std::string addr = "unix:path=" + sock_path.string();
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            const std::string arg_addr = "--address=" + addr;
+            ::execl("/usr/bin/dbus-daemon", "/usr/bin/dbus-daemon", "--session",
+                    "--nofork", "--nopidfile", arg_addr.c_str(), nullptr);
+            ::_exit(127);
+        }
+        EXPECT_GT(pid, 0);
+        out_pid = pid;
+        if (!wait_for_file(sock_path, std::chrono::milliseconds(3000))) {
+            return {};
+        }
+        return addr;
+    };
+
+    pid_t bus1_pid = -1;
+    const std::string bus1_addr = spawn_bus(tmp.path / "bus1.sock", bus1_pid);
+    ASSERT_FALSE(bus1_addr.empty());
+    dbus_guard.set(bus1_addr);
+
+    std::atomic<int> open_calls{0};
+    std::unique_ptr<ITrayIndicator> tray;
+    TrayCallbacks cbs{};
+    cbs.on_open_ui = [&]() {
+        open_calls.fetch_add(1, std::memory_order_relaxed);
+        tray->stop();
+    };
+    tray = create_tray_indicator(std::move(cbs));
+    ASSERT_NE(tray, nullptr);
+    ASSERT_TRUE(tray->start().has_value());
+    if (!tray->is_running()) {
+        ::kill(bus1_pid, SIGKILL);
+        int st1 = 0;
+        (void)::waitpid(bus1_pid, &st1, 0);
+        GTEST_SKIP() << "SNI tray backend not compiled with libsystemd";
+    }
+
+    // Find our registered SNI bus name and invoke Activate(0, 0) to trigger on_open_ui -> stop().
+    const std::string prefix =
+        "org.kde.StatusNotifierItem-" + std::to_string(::getpid()) + "-";
+    std::string dest_name;
+    const std::string list_cmd =
+        "/usr/bin/gdbus call --session --dest org.freedesktop.DBus "
+        "--object-path /org/freedesktop/DBus "
+        "--method org.freedesktop.DBus.ListNames 2>/dev/null";
+    if (FILE* fp = ::popen(list_cmd.c_str(), "r")) {
+        std::string out;
+        char buf[512]{};
+        while (const std::size_t n = ::fread(buf, 1, sizeof(buf), fp)) {
+            out.append(buf, n);
+        }
+        ::pclose(fp);
+        const std::size_t pos = out.find(prefix);
+        if (pos != std::string::npos) {
+            const std::size_t end = out.find('\'', pos);
+            if (end != std::string::npos) {
+                dest_name = out.substr(pos, end - pos);
+            }
+        }
+    }
+    ASSERT_FALSE(dest_name.empty());
+
+    const std::string act_cmd =
+        "/usr/bin/gdbus call --session --dest '" + dest_name +
+        "' --object-path /StatusNotifierItem "
+        "--method org.kde.StatusNotifierItem.Activate 0 0 >/dev/null 2>&1";
+    ASSERT_EQ(::system(act_cmd.c_str()), 0);
+
+    const auto stop_deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+    while (tray->is_running() &&
+           std::chrono::steady_clock::now() < stop_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(open_calls.load(), 1);
+    EXPECT_FALSE(tray->is_running());
+
+    // Restart after self-stop from callback, then kill dbus-daemon to force worker exit.
+    ASSERT_TRUE(tray->start().has_value());
+    if (!tray->is_running()) {
+        ::kill(bus1_pid, SIGKILL);
+        int st1 = 0;
+        (void)::waitpid(bus1_pid, &st1, 0);
+        GTEST_SKIP() << "SNI tray backend not compiled with libsystemd";
+    }
+
+    ::kill(bus1_pid, SIGKILL);
+    int st1 = 0;
+    (void)::waitpid(bus1_pid, &st1, 0);
+
+    const auto exit_deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+    while (tray->is_running() &&
+           std::chrono::steady_clock::now() < exit_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_FALSE(tray->is_running());
+
+    // Restart on a new session bus after worker exited on D-Bus error (BUG-08).
+    pid_t bus2_pid = -1;
+    const std::string bus2_addr = spawn_bus(tmp.path / "bus2.sock", bus2_pid);
+    ASSERT_FALSE(bus2_addr.empty());
+    dbus_guard.set(bus2_addr);
+
+    ASSERT_TRUE(tray->start().has_value());
+    EXPECT_TRUE(tray->is_running());
+    tray->stop();
+    EXPECT_FALSE(tray->is_running());
+    tray.reset();
+
+    ::kill(bus2_pid, SIGKILL);
+    int st2 = 0;
+    (void)::waitpid(bus2_pid, &st2, 0);
+}
+#endif
 
 }  // namespace

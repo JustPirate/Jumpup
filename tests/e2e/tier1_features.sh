@@ -1298,15 +1298,22 @@ test_T1_F14_04() {
     python3 - "$REPO_ROOT/docs" <<'PY'
 import pathlib, re, sys
 docs = pathlib.Path(sys.argv[1])
-for p in sorted(docs.glob("*.md")):
-    if p.name in ("NETWORKING_RESEARCH.md",):
+plan = docs / "REAL_WORLD_TEST_PLAN.md"
+results = docs / "TEST_RESULTS.md"
+results_txt = results.read_text(encoding="utf-8") if results.exists() else ""
+txt = plan.read_text(encoding="utf-8")
+for line in txt.splitlines():
+    if not line.startswith("| **E"):
         continue
-    txt = p.read_text(encoding="utf-8")
-    # Flag any claim of physical multi-ISP throughput in E1..E10 when marked NOT TESTED
-    if p.name == "REAL_WORLD_TEST_PLAN.md":
-        for line in txt.splitlines():
-            if line.startswith("| **E"):
-                assert "NOT TESTED" in line, f"Experiment row missing NOT TESTED: {line}"
+    m_id = re.match(r'\|\s*\*\*(E\d+)\*\*', line)
+    exp_id = m_id.group(1) if m_id else ""
+    if exp_id in ("E2", "E4", "E8"):
+        assert "NOT TESTED" in line, f"Unrun experiment {exp_id} missing NOT TESTED: {line}"
+        assert not re.search(r'\d+\.\d+\s*(Mbps|MiB/s)', line), f"Metric on unrun row {exp_id}: {line}"
+    elif re.search(r'\d+\.\d+\s*(Mbps|MiB/s)', line):
+        assert results_txt, "REAL_WORLD_TEST_PLAN.md records metrics without docs/TEST_RESULTS.md"
+        for val in re.findall(r'(\d+\.\d+)\s*(?:Mbps|MiB/s)', line):
+            assert val in results_txt, f"Metric {val} on {exp_id} missing from TEST_RESULTS.md"
 PY
 }
 

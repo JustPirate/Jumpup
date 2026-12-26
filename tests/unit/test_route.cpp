@@ -450,6 +450,81 @@ TEST(NftablesBuilderTest, DeniedIfacesAreMarkScopedUnlessStrictUnmarked) {
         }
     }
     EXPECT_TRUE(found_uid_denied_line);
+
+    // 4. In consumer mode (strict_unmarked = false), block_dns_leaks = true
+    // MUST mark-scope DNS drops to JumpUp fwmarks so unmarked host/browser DNS
+    // is never dropped.
+    AntileakPolicy dns_pol{};
+    dns_pol.denied_ifaces = {"wan2"};
+    dns_pol.uid = 1000u;
+    dns_pol.strict_unmarked = false;
+    dns_pol.block_dns_leaks = true;
+    const auto dns_script = build_antileak_apply_script(dns_pol);
+    ASSERT_TRUE(dns_script.has_value()) << dns_script.error().message;
+    EXPECT_EQ(dns_script.value().find("oifname \"wan2\" udp dport"),
+              std::string::npos);
+    EXPECT_EQ(dns_script.value().find("oifname \"wan2\" tcp dport"),
+              std::string::npos);
+    EXPECT_EQ(dns_script.value().find("meta skuid 1000 oifname != \"lo\" udp dport"),
+              std::string::npos);
+    EXPECT_EQ(dns_script.value().find("meta skuid 1000 oifname != \"lo\" tcp dport"),
+              std::string::npos);
+    EXPECT_NE(dns_script.value().find(
+                  "oifname \"wan2\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff udp dport { 53, 853 } counter drop"),
+              std::string::npos);
+    EXPECT_NE(dns_script.value().find(
+                  "oifname \"wan2\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff tcp dport { 53, 853 } counter drop"),
+              std::string::npos);
+    EXPECT_NE(dns_script.value().find(
+                  "oifname != \"lo\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff udp dport { 53, 853 } counter drop"),
+              std::string::npos);
+    EXPECT_NE(dns_script.value().find(
+                  "oifname != \"lo\" meta mark & 0xffff0000 == 0x0 meta mark >= 0x1000 meta mark <= 0xffff tcp dport { 53, 853 } counter drop"),
+              std::string::npos);
+
+    const std::string_view consumer_dns_json = R"json(
+{"nftables": [
+  {"metainfo": {"version": "1.1.7", "json_schema_version": 1}},
+  {"table": {"family": "inet", "name": "jumpup_antileak", "handle": 2}},
+  {"chain": {"family": "inet", "table": "jumpup_antileak", "name": "output", "handle": 1, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+  {"rule": {"family": "inet", "table": "jumpup_antileak", "chain": "output", "handle": 3, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "wan2"}}, {"match": {"op": "==", "left": {"&": [{"meta": {"key": "mark"}}, 4294901760]}, "right": 0}}, {"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": {"range": [4096, 65535]}}}, {"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": {"set": [53, 853]}}}, {"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]}},
+  {"rule": {"family": "inet", "table": "jumpup_antileak", "chain": "output", "handle": 4, "expr": [{"match": {"op": "!=", "left": {"meta": {"key": "oifname"}}, "right": "lo"}}, {"match": {"op": "==", "left": {"&": [{"meta": {"key": "mark"}}, 4294901760]}, "right": 0}}, {"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": {"range": [4096, 65535]}}}, {"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": {"set": [53, 853]}}}, {"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]}}
+]}
+)json";
+    const auto parsed_consumer_dns = parse_antileak_json(consumer_dns_json);
+    ASSERT_TRUE(parsed_consumer_dns.has_value())
+        << parsed_consumer_dns.error().message;
+    EXPECT_FALSE(parsed_consumer_dns.value().policy.strict_unmarked);
+    EXPECT_TRUE(parsed_consumer_dns.value().policy.block_dns_leaks);
+    EXPECT_EQ(parsed_consumer_dns.value().policy.denied_ifaces,
+              (std::vector<std::string>{"wan2"}));
+
+    // 5. strict_unmarked = true + block_dns_leaks = true keeps unmarked
+    // skuid-scoped DNS drops for isolated netns / dedicated user mode.
+    AntileakPolicy strict_dns_pol = dns_pol;
+    strict_dns_pol.strict_unmarked = true;
+    const auto strict_dns_script = build_antileak_apply_script(strict_dns_pol);
+    ASSERT_TRUE(strict_dns_script.has_value())
+        << strict_dns_script.error().message;
+    EXPECT_NE(strict_dns_script.value().find(
+                  "meta skuid 1000 oifname \"wan2\" udp dport { 53, 853 } counter drop"),
+              std::string::npos);
+    EXPECT_NE(strict_dns_script.value().find(
+                  "meta skuid 1000 oifname != \"lo\" udp dport { 53, 853 } counter drop"),
+              std::string::npos);
+
+    const std::string_view dns_json = R"json(
+{"nftables": [
+  {"metainfo": {"version": "1.1.7", "json_schema_version": 1}},
+  {"table": {"family": "inet", "name": "jumpup_antileak", "handle": 2}},
+  {"chain": {"family": "inet", "table": "jumpup_antileak", "name": "output", "handle": 1, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+  {"rule": {"family": "inet", "table": "jumpup_antileak", "chain": "output", "handle": 3, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "skuid"}}, "right": 1000}}, {"match": {"op": "!=", "left": {"meta": {"key": "oifname"}}, "right": "lo"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": {"set": [53, 853]}}}, {"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]}}
+]}
+)json";
+    const auto parsed_dns = parse_antileak_json(dns_json);
+    ASSERT_TRUE(parsed_dns.has_value()) << parsed_dns.error().message;
+    EXPECT_TRUE(parsed_dns.value().policy.block_dns_leaks);
+    EXPECT_EQ(parsed_dns.value().policy.uid, 1000u);
 }
 
 // -----------------------------------------------------------------------------
@@ -463,6 +538,7 @@ public:
     std::vector<RouteSpec> routes_v6{};
     std::vector<RuleSpec> rules_v4{};
     std::vector<RuleSpec> rules_v6{};
+    std::vector<InterfaceLocalAddrs> if_addrs{};
     int route_send_calls = 0;
     int rule_send_calls = 0;
     std::optional<Error> inject_rule_error{};
@@ -483,6 +559,10 @@ public:
     Result<std::vector<RuleSpec>> list_rules(int family) override {
         return Result<std::vector<RuleSpec>>::ok(
             family == AF_INET6 ? rules_v6 : rules_v4);
+    }
+
+    std::vector<InterfaceLocalAddrs> list_interface_addrs() override {
+        return if_addrs;
     }
 
     Result<void> send_route(uint16_t type,
@@ -631,12 +711,85 @@ public:
                 }
                 if (const auto oif_pos = line.find("oifname \"");
                     oif_pos != std::string::npos &&
-                    line.find("\" counter drop") != std::string::npos) {
+                    line.find("counter drop") != std::string::npos) {
                     const auto q1 = oif_pos + 9;
                     const auto q2 = line.find('"', q1);
                     if (q2 != std::string::npos && q2 > q1) {
                         const std::string ifn = line.substr(q1, q2 - q1);
-                        if (ifn != "lo") {
+                        if (ifn == "lo") {
+                            continue;
+                        }
+                        auto emit_saddr_rule = [&](std::string_view proto,
+                                                   std::string_view marker) {
+                            const auto mpos = line.find(marker);
+                            if (mpos == std::string::npos) {
+                                return false;
+                            }
+                            const auto b1 = mpos + marker.size();
+                            const auto b2 = line.find('}', b1);
+                            if (b2 == std::string::npos) {
+                                return false;
+                            }
+                            std::vector<std::string> ips;
+                            std::string_view raw =
+                                std::string_view(line).substr(b1, b2 - b1);
+                            std::size_t p = 0;
+                            while (p < raw.size()) {
+                                const auto comma = raw.find(',', p);
+                                std::string_view tok =
+                                    (comma == std::string_view::npos)
+                                        ? raw.substr(p)
+                                        : raw.substr(p, comma - p);
+                                p = (comma == std::string_view::npos)
+                                        ? raw.size()
+                                        : comma + 1;
+                                while (!tok.empty() && tok.front() == ' ') {
+                                    tok.remove_prefix(1);
+                                }
+                                while (!tok.empty() && tok.back() == ' ') {
+                                    tok.remove_suffix(1);
+                                }
+                                if (!tok.empty()) {
+                                    ips.emplace_back(tok);
+                                }
+                            }
+                            if (ips.empty()) {
+                                return false;
+                            }
+                            oss << R"(,{"rule":{"expr":[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":")"
+                                << ifn
+                                << R"("}},{"match":{"op":"==","left":{"payload":{"protocol":")"
+                                << proto << R"(","field":"saddr"}},"right":)";
+                            if (ips.size() == 1u) {
+                                oss << "\"" << ips[0] << "\"";
+                            } else {
+                                oss << R"({"set":[)";
+                                for (std::size_t k = 0; k < ips.size(); ++k) {
+                                    if (k > 0) {
+                                        oss << ",";
+                                    }
+                                    oss << "\"" << ips[k] << "\"";
+                                }
+                                oss << "]}";
+                            }
+                            oss << R"(}},{"counter":{"packets":0,"bytes":0}},{"drop":null}]}})";
+                            return true;
+                        };
+
+                        if (emit_saddr_rule("ip", "ip saddr { ")) {
+                            continue;
+                        }
+                        if (emit_saddr_rule("ip6", "ip6 saddr { ")) {
+                            continue;
+                        }
+                        if (line.find("meta mark & 0xffff0000") !=
+                            std::string::npos) {
+                            oss << R"(,{"rule":{"expr":[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":")"
+                                << ifn
+                                << R"("}},{"match":{"op":"==","left":{"&":[{"meta":{"key":"mark"}},4294901760]},"right":0}},{"match":{"op":"==","left":{"meta":{"key":"mark"}},"right":{"range":[4096,65535]}}},{"drop":null}]}})";
+                            continue;
+                        }
+                        if (line.find("\" counter drop") != std::string::npos) {
                             oss << R"(,{"rule":{"expr":[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":")"
                                 << ifn << R"("}},{"drop":null}]}})";
                         }
@@ -1679,6 +1832,155 @@ TEST(RouteManagerTest,
     EXPECT_TRUE(has_binding(sync2.value(), 0x1004u, "wan1"));
     EXPECT_TRUE(has_binding(sync2.value(), 0x2000u, "wan0"));
     EXPECT_TRUE(has_binding(sync2.value(), 0x2000u, "wan1"));
+
+    // Restore wan0 in links and verify RouteManager::status() preserves wan0's
+    // primary fwmark 0x1003 rather than letting the priority-20000 MPTCP fwmark
+    // 0x2000 overwrite it.
+    h.nl->links = {{3, "wan0", IFF_UP}, {4, "wan1", IFF_UP}};
+    const auto status_res = h.mgr->status();
+    ASSERT_TRUE(status_res.has_value()) << status_res.error().message;
+    auto find_iface = [&](std::string_view name)
+        -> std::optional<InterfaceRouteStatus> {
+        for (const auto& entry : status_res.value().interfaces) {
+            if (entry.ifname == name) {
+                return entry;
+            }
+        }
+        return std::nullopt;
+    };
+    const auto st0 = find_iface("wan0");
+    ASSERT_TRUE(st0.has_value());
+    EXPECT_EQ(st0->fwmark, 0x1003u);
+    const auto st1 = find_iface("wan1");
+    ASSERT_TRUE(st1.has_value());
+    EXPECT_EQ(st1->fwmark, 0x1004u);
+}
+
+TEST(RouteManagerTest, SyncAntileakBlocksCrossWanForeignSourceIpsInConsumerMode) {
+    auto h = Harness::create();
+    h.nl->links = {{3, "wan0", IFF_UP}, {4, "wan1", IFF_UP}, {5, "wan2", IFF_UP}};
+    h.nl->if_addrs = {
+        {"wan0", {"10.201.0.2"}, {"fd00:201::2"}},
+        {"wan1", {"10.202.0.2"}, {"fd00:202::2"}},
+        {"wan2", {"10.203.0.2"}, {"fd00:203::2"}},
+    };
+
+    SyncAntileakRequest req{};
+    req.allow_ifaces = {};
+    req.deny_ifaces = {"wan0", "wan1", "wan2"};
+    req.strict_unmarked = false;
+    req.block_dns_leaks = true;
+
+    const auto sync_res = h.mgr->sync_antileak(req);
+    ASSERT_TRUE(sync_res.has_value()) << sync_res.error().message;
+    ASSERT_FALSE(h.nft->scripts.empty());
+    const std::string& last_script = h.nft->scripts.back();
+    EXPECT_NE(last_script.find(
+                  "oifname \"wan2\" ip saddr { 10.201.0.2, 10.202.0.2 } counter drop"),
+              std::string::npos)
+        << last_script;
+    EXPECT_NE(last_script.find(
+                  "oifname \"wan2\" ip6 saddr { fd00:201::2, fd00:202::2 } counter drop"),
+              std::string::npos)
+        << last_script;
+    // Own source IP of wan2 must never appear in wan2's cross-saddr drop rule
+    EXPECT_EQ(last_script.find("oifname \"wan2\" ip saddr { 10.203.0.2"),
+              std::string::npos)
+        << last_script;
+}
+
+TEST(NftablesBuilderTest, CrossSaddrGuardsRoundTripWithoutPollutingDeniedIfaces) {
+    AntileakPolicy policy{};
+    policy.allowed_bindings = {{0x1002u, "wan0"}, {0x1003u, "wan1"}};
+    policy.denied_ifaces = {"wan2"};
+    policy.strict_unmarked = false;
+    policy.cross_saddr_guards = {
+        {"wan0", {"10.202.0.2"}, {"fd00:202::2"}},
+        {"wan1", {"10.201.0.2", "10.203.0.2"}, {"fd00:201::2", "fd00:203::2"}},
+    };
+
+    const auto script = build_antileak_apply_script(policy);
+    ASSERT_TRUE(script.has_value()) << script.error().message;
+    EXPECT_NE(script.value().find(
+                  "oifname \"wan0\" ip saddr { 10.202.0.2 } counter drop"),
+              std::string::npos);
+    EXPECT_NE(script.value().find(
+                  "oifname \"wan1\" ip saddr { 10.201.0.2, 10.203.0.2 } counter drop"),
+              std::string::npos);
+
+    // Feed nftables 1.1.7 JSON representation (single IP collapses to string,
+    // multi-IP stays {"set":[...]}) back through FakeNftablesClient +
+    // parse_antileak_json, verifying denied_ifaces is NOT polluted.
+    FakeNftablesClient fake_nft;
+    ASSERT_TRUE(fake_nft.execute_script(script.value()).has_value());
+    ASSERT_TRUE(fake_nft.current_json.has_value());
+
+    const auto parsed = parse_antileak_json(*fake_nft.current_json);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    EXPECT_TRUE(parsed.value().table_present);
+    EXPECT_TRUE(parsed.value().has_output_hook);
+    EXPECT_FALSE(parsed.value().policy.strict_unmarked);
+    EXPECT_EQ(parsed.value().policy.allowed_bindings, policy.allowed_bindings);
+    EXPECT_EQ(parsed.value().policy.denied_ifaces,
+              (std::vector<std::string>{"wan2"}));
+    EXPECT_EQ(parsed.value().policy.cross_saddr_guards,
+              policy.cross_saddr_guards);
+}
+
+TEST(RouteManagerTest, DisablePreservesHealthyInterfaceWhenCrossSaddrGuardsActive) {
+    auto h = Harness::create();
+    h.nl->links = {{2, "wan0", IFF_UP}, {3, "wan1", IFF_UP}};
+    h.nl->if_addrs = {
+        {"wan0", {"10.201.0.2"}, {"fd00:201::2"}},
+        {"wan1", {"10.202.0.2"}, {"fd00:202::2"}},
+    };
+
+    WanRouteConfig c0{};
+    c0.ifname = "wan0";
+    c0.ipv4_cidr = parse_cidr("10.201.0.2/24", AF_INET).value();
+    c0.ipv4_gateway = parse_ip("10.201.0.1", AF_INET).value();
+    ASSERT_TRUE(h.mgr->up(c0).has_value());
+
+    WanRouteConfig c1{};
+    c1.ifname = "wan1";
+    c1.ipv4_cidr = parse_cidr("10.202.0.2/24", AF_INET).value();
+    c1.ipv4_gateway = parse_ip("10.202.0.1", AF_INET).value();
+    ASSERT_TRUE(h.mgr->up(c1).has_value());
+
+    SyncAntileakRequest req{};
+    req.allow_ifaces = {"wan0", "wan1"};
+    req.strict_unmarked = false;
+    const auto sync_res = h.mgr->sync_antileak(req);
+    ASSERT_TRUE(sync_res.has_value()) << sync_res.error().message;
+    ASSERT_EQ(sync_res.value().cross_saddr_guards.size(), 2u);
+
+    // Disable wan0: wan1 must remain allowed and MUST NOT be classified as denied.
+    ASSERT_TRUE(h.mgr->disable("wan0").has_value());
+
+    const auto st = h.mgr->status();
+    ASSERT_TRUE(st.has_value()) << st.error().message;
+    EXPECT_TRUE(st.value().antileak_active);
+    EXPECT_EQ(st.value().antileak_policy.allowed_bindings,
+              (std::vector<AllowedBinding>{{0x1003u, "wan1"}}));
+    EXPECT_EQ(st.value().antileak_policy.denied_ifaces,
+              (std::vector<std::string>{"wan0"}));
+    ASSERT_EQ(st.value().antileak_policy.cross_saddr_guards.size(), 1u);
+    EXPECT_EQ(st.value().antileak_policy.cross_saddr_guards[0].oifname, "wan1");
+    EXPECT_EQ(st.value().antileak_policy.cross_saddr_guards[0].ipv4_saddrs,
+              (std::vector<std::string>{"10.201.0.2"}));
+    EXPECT_EQ(st.value().antileak_policy.cross_saddr_guards[0].ipv6_saddrs,
+              (std::vector<std::string>{"fd00:201::2"}));
+
+    const std::string& disable_script = h.nft->scripts.back();
+    EXPECT_EQ(disable_script.find("oifname \"wan1\" meta mark & 0xffff0000"),
+              std::string::npos)
+        << disable_script;
+    EXPECT_NE(disable_script.find("oifname \"wan0\" meta mark & 0xffff0000"),
+              std::string::npos)
+        << disable_script;
+    EXPECT_EQ(disable_script.find("oifname \"wan0\" ip saddr"),
+              std::string::npos)
+        << disable_script;
 }
 
 }  // namespace

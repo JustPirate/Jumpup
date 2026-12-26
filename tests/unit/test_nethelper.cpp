@@ -108,6 +108,7 @@ public:
         route::AntileakPolicy res{};
         res.uid = policy.uid;
         res.strict_unmarked = policy.strict_unmarked;
+        res.block_dns_leaks = policy.block_dns_leaks;
         for (const auto& w : policy.allowed_wans) {
             res.allowed_bindings.push_back(
                 route::AllowedBinding{w.fwmark != 0u ? w.fwmark : 0x1007u,
@@ -410,10 +411,15 @@ TEST(NethelperServerClientTest, RoundtripRoutesAntileakAndMptcp) {
     al_pol.allowed_wans.push_back(wb);
     al_pol.denied_native_ids.push_back("wan1");
     al_pol.strict_unmarked = true;  // Defensively clamped when unprivileged
+    al_pol.block_dns_leaks = true;
 
     const auto al_res = ac.sync_antileak(al_pol);
     ASSERT_TRUE(al_res.has_value()) << al_res.error().message;
     EXPECT_TRUE(al_res.value().active);
+    EXPECT_TRUE(al_res.value().policy.block_dns_leaks);
+    if (backend->last_antileak.has_value()) {
+        EXPECT_TRUE(backend->last_antileak->block_dns_leaks);
+    }
     if (::geteuid() != 0) {
         EXPECT_FALSE(al_res.value().policy.strict_unmarked);
     }

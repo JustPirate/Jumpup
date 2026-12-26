@@ -126,6 +126,16 @@ TEST(ConfigSaveLoadTest, AtomicSaveAndLoadRoundTripAndErrors) {
 
     ASSERT_TRUE(save_config(cfg_path, cfg).has_value());
     EXPECT_TRUE(std::filesystem::exists(cfg_path));
+#if !defined(_WIN32)
+    {
+        std::error_code ec;
+        const auto perms = std::filesystem::status(cfg_path, ec).permissions();
+        ASSERT_FALSE(ec);
+        EXPECT_EQ(perms & std::filesystem::perms::all,
+                  std::filesystem::perms::owner_read |
+                      std::filesystem::perms::owner_write);
+    }
+#endif
 
     const auto loaded = load_config(cfg_path);
     ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
@@ -1520,6 +1530,43 @@ cost_weight = 2.0
     const auto reparsed = parse_toml(serialized.value());
     ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
     EXPECT_EQ(reparsed.value().interfaces, parsed.value().interfaces);
+}
+
+TEST(ConfigValidationParityTest, RejectsInvalidUiBindAndExcessiveInt64Limits) {
+    EXPECT_TRUE(is_valid_ui_bind("127.0.0.1"));
+    EXPECT_TRUE(is_valid_ui_bind("::1"));
+    EXPECT_TRUE(is_valid_ui_bind("[::1]"));
+    EXPECT_TRUE(is_valid_ui_bind("localhost"));
+    EXPECT_TRUE(is_valid_ui_bind("LOCALHOST"));
+    EXPECT_FALSE(is_valid_ui_bind(""));
+    EXPECT_FALSE(is_valid_ui_bind("not-an-ip"));
+    EXPECT_FALSE(is_valid_ui_bind("127.0.0.1 "));
+
+    JumpUpConfig cfg{};
+    cfg.ui.bind = "localhost";
+    EXPECT_TRUE(validate_config(cfg).has_value());
+
+    cfg.ui.bind = "[::1]";
+    EXPECT_TRUE(validate_config(cfg).has_value());
+
+    cfg.ui.bind = "invalid.hostname.example";
+    auto res = validate_config(cfg);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().err_no, EINVAL);
+
+    cfg = JumpUpConfig{};
+    cfg.general.disk_warn_free_bytes =
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL;
+    res = validate_config(cfg);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().err_no, ERANGE);
+
+    cfg = JumpUpConfig{};
+    cfg.interfaces["wan0"].metered_limit_bytes =
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL;
+    res = validate_config(cfg);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().err_no, ERANGE);
 }
 
 }  // namespace

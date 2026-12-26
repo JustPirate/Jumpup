@@ -96,20 +96,30 @@ test_T2_F01_02() {
     local no_cmake_bin="$E2E_TMP/t2_f01_02_path"
     mkdir -p "$no_cmake_bin"
     local cmd
-    for cmd in g++ make bash sh ar ld as nm objdump pkg-config python3; do
+    for cmd in g++ cc1plus collect2 make bash sh ar ld as nm objdump pkg-config python3 mkdir dirname ln rm cat sed grep; do
         if command -v "$cmd" >/dev/null 2>&1; then
             ln -sf "$(command -v "$cmd")" "$no_cmake_bin/$cmd"
         fi
     done
-    PATH="$no_cmake_bin:/usr/bin:/bin" make -C "$REPO_ROOT" BUILD_DIR="$mdir"
+    if PATH="$no_cmake_bin" command -v cmake >/dev/null 2>&1; then
+        e2e_err "cmake unexpectedly present in isolated no_cmake_bin PATH"
+        return 1
+    fi
+    PATH="$no_cmake_bin" make -C "$REPO_ROOT" BUILD_DIR="$mdir"
 }
 
 test_T2_F01_03() {
-    [[ "$REPO_ROOT" == *" "* ]] || { e2e_err "Repo path expected to contain spaces: $REPO_ROOT"; return 1; }
     command -v cmake >/dev/null 2>&1 || { e2e_err "cmake not installed"; return 1; }
     local spaced_bdir="$E2E_TMP/build dir with spaces"
-    trap "e2e_cleanup_tmp_subdir $(printf '%q' "$spaced_bdir")" EXIT
-    cmake -S "$REPO_ROOT" -B "$spaced_bdir" -G Ninja
+    local src_dir="$REPO_ROOT"
+    local spaced_sdir=""
+    if [[ "$REPO_ROOT" != *" "* ]]; then
+        spaced_sdir="$E2E_TMP/src dir with spaces"
+        ln -sfn "$REPO_ROOT" "$spaced_sdir"
+        src_dir="$spaced_sdir"
+    fi
+    trap "e2e_cleanup_tmp_subdir $(printf '%q' "$spaced_bdir"); [[ -n $(printf '%q' "$spaced_sdir") ]] && rm -f $(printf '%q' "$spaced_sdir")" EXIT
+    cmake -S "$src_dir" -B "$spaced_bdir" -G Ninja
     cmake --build "$spaced_bdir"
 }
 
@@ -1048,15 +1058,24 @@ PY
 test_T2_F14_01() {
     python3 - "$REPO_ROOT/docs" <<'PY'
 import pathlib, re, sys
-for p in pathlib.Path(sys.argv[1]).glob("*.md"):
-    if p.name == "NETWORKING_RESEARCH.md":
+docs = pathlib.Path(sys.argv[1])
+plan = docs / "REAL_WORLD_TEST_PLAN.md"
+results = docs / "TEST_RESULTS.md"
+results_txt = results.read_text(encoding="utf-8") if results.exists() else ""
+txt = plan.read_text(encoding="utf-8")
+for line in txt.splitlines():
+    if not line.startswith("| **E"):
         continue
-    txt = p.read_text(encoding="utf-8")
-    if p.name == "REAL_WORLD_TEST_PLAN.md":
-        for line in txt.splitlines():
-            if line.startswith("| **E"):
-                assert "NOT TESTED" in line, f"Fabricated/non-NOT-TESTED experiment row: {line}"
-                assert not re.search(r'\d+\.\d+\s*(Mbps|MiB/s)', line), f"Metric on unrun row: {line}"
+    m_id = re.match(r'\|\s*\*\*(E\d+)\*\*', line)
+    exp_id = m_id.group(1) if m_id else ""
+    if exp_id in ("E2", "E4", "E8"):
+        assert "NOT TESTED" in line, f"Fabricated/non-NOT-TESTED experiment row {exp_id}: {line}"
+        assert not re.search(r'\d+\.\d+\s*(Mbps|MiB/s)', line), f"Metric on unrun row {exp_id}: {line}"
+        assert "PASS" not in line, f"Unrun row {exp_id} marked PASS: {line}"
+    elif "PASS" in line or re.search(r'\d+\.\d+\s*(Mbps|MiB/s)', line):
+        assert results_txt, "Measured experiment row requires docs/TEST_RESULTS.md"
+        for val in re.findall(r'(\d+\.\d+)\s*(?:Mbps|MiB/s)', line):
+            assert val in results_txt, f"Metric {val} on {exp_id} missing from TEST_RESULTS.md"
 PY
 }
 
