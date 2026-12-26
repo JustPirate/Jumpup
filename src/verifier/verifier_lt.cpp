@@ -1,8 +1,7 @@
 #include "jumpup/verifier/verifier_lt.hpp"
+#include "jumpup/common/lt_compat.hpp"
 
 #include <libtorrent/error_code.hpp>
-
-#include <variant>
 
 namespace jumpup::verifier {
 
@@ -48,7 +47,7 @@ TorrentVerifySpec make_verify_spec_from_torrent_info(
         spec.protocol = TorrentHashProtocol::V1Sha1;
     }
     spec.total_payload_bytes = static_cast<uint64_t>(
-        std::max<std::int64_t>(0, ti.size_on_disk()));
+        std::max<std::int64_t>(0, lt_compat::torrent_size_on_disk(ti)));
     spec.piece_length = static_cast<uint32_t>(std::max(0, ti.piece_length()));
     spec.num_pieces = ti.num_pieces();
 
@@ -56,8 +55,7 @@ TorrentVerifySpec make_verify_spec_from_torrent_info(
         spec.piece_sizes.reserve(static_cast<std::size_t>(spec.num_pieces));
         for (int32_t i = 0; i < spec.num_pieces; ++i) {
             const lt::piece_index_t idx{i};
-            const int sz = ti.v2() ? ti.layout().piece_size2(idx)
-                                   : ti.piece_size(idx);
+            const int sz = lt_compat::torrent_piece_payload_size(ti, idx);
             spec.piece_sizes.push_back(
                 static_cast<uint32_t>(std::max(0, sz)));
         }
@@ -140,8 +138,7 @@ bool LtVerifierAlertBridge::process_alert(const lt::alert* alert) {
             return true;
         }
         const std::string tid = info_hash_hex(pb->handle.info_hashes());
-        if (const auto* ep =
-                std::get_if<lt::aux::noexcept_movable<lt::tcp::endpoint>>(&pb->ep)) {
+        if (const auto ep = lt_compat::peer_alert_tcp_endpoint(pb)) {
             const std::string ip = ep->address().to_string();
             if (!ip.empty()) {
                 verifier_.on_peer_ban(tid, ip);

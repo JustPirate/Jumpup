@@ -3379,7 +3379,7 @@ select:focus {
         <label class="field-row"><input id="onb-enable-notifications" type="checkbox" checked> Desktop Notifications</label>
       </div>
 )JUMPUP_HTML",
-    // Chunk 7 (13486 bytes)
+    // Chunk 7 (13441 bytes)
     R"JUMPUP_HTML(      <p class="pane-sub" style="margin:6px 0 0;">JumpUp automatically combines all active connections out of the box—no VPN or extra server required.</p>
     </div>
 
@@ -3551,6 +3551,7 @@ select:focus {
     addTorrentMode: "magnet",
     selectedBase64: "",
     selectedFileName: "",
+    readingFilePromise: null,
     addingTorrent: false,
     activeTab: "torrents",
     filterStatus: "all",
@@ -3762,10 +3763,10 @@ select:focus {
   function focusElementSafely(el, opts) {
     if (el && typeof el.focus === "function") {
       try {
-        if (opts && opts.preventScroll) el.focus({ preventScroll: true });
 )JUMPUP_HTML",
-    // Chunk 8 (13415 bytes)
-    R"JUMPUP_HTML(        else el.focus();
+    // Chunk 8 (13490 bytes)
+    R"JUMPUP_HTML(        if (opts && opts.preventScroll) el.focus({ preventScroll: true });
+        else el.focus();
       } catch (_e) {
         try {
           el.focus();
@@ -4147,7 +4148,7 @@ select:focus {
       } catch (_e) {}
     }
 )JUMPUP_HTML",
-    // Chunk 9 (13448 bytes)
+    // Chunk 9 (13491 bytes)
     R"JUMPUP_HTML(    if (!saved && typeof window !== "undefined" && typeof window.matchMedia === "function") {
       try {
         if (window.matchMedia("(prefers-color-scheme: light)").matches) saved = "light";
@@ -4239,6 +4240,15 @@ select:focus {
     if (tab === "settings") refreshSettings();
   }
 
+  async function refreshCsrfToken() {
+    try {
+      var res = await apiJson("/api/v1/auth/status", "GET", undefined, { skipAuthRedirect: true });
+      if (res && typeof res === "object" && res.csrf_token) {
+        state.csrfToken = res.csrf_token;
+      }
+    } catch (_e) {}
+  }
+
   async function apiJson(relPath, method, body, opts) {
     var cleanPath = relPath.indexOf("/api/v1/") === 0 ? relPath : (API_BASE + relPath.replace(/^\/+/, ""));
     var url = cleanPath;
@@ -4261,6 +4271,11 @@ select:focus {
       data = txt ? JSON.parse(txt) : null;
     } catch (_e) {
       data = null;
+    }
+    if (resp.status === 403 && isMutating && data && data.error_code === "csrf_invalid" && !(opts && opts._csrfRetried)) {
+      await refreshCsrfToken();
+      var retryOpts = Object.assign({}, opts || {}, { _csrfRetried: true });
+      return apiJson(relPath, method, body, retryOpts);
     }
     if (resp.status === 401) {
       var authMsg = humanizeError(data || { error: "Authentication required" });
@@ -4316,39 +4331,10 @@ select:focus {
 
   function getActiveInterfaces(allList) {
     var list = Array.isArray(allList) ? allList : [];
-    var hasActiveTorrents = false;
-    var torrentPeersByWan = Object.create(null);
-    for (var tIdx = 0; tIdx < state.torrents.length; tIdx++) {
-      var tor = state.torrents[tIdx];
-      if (!tor || tor.paused || String(tor.state || "").toLowerCase() === "paused") continue;
-      if ((Number(tor.dl_rate) || 0) > 0 || (Number(tor.ul_rate) || 0) > 0 || (Number(tor.active_peers) || 0) > 0) {
-        hasActiveTorrents = true;
-      }
-      var pMap = tor.peers_by_wan || {};
-      var pKeys = Object.keys(pMap);
-      for (var pk = 0; pk < pKeys.length; pk++) {
-        var wk = pKeys[pk];
-        torrentPeersByWan[wk] = (torrentPeersByWan[wk] || 0) + (Number(pMap[wk]) || 0);
-      }
-    }
-
     var enabledUp = [];
-    var torrentUsed = [];
     for (var i = 0; i < list.length; i++) {
       var inf = list[i];
-      if (!isConnectionActive(inf)) continue;
-      var name = inf.ifname || inf.name || ("iface" + i);
-      enabledUp.push(inf);
-      var hasUsage = (Number(inf.active_peers) || 0) > 0 ||
-        (Number(inf.connecting_peers) || 0) > 0 ||
-        (Number(inf.torrent_rx_bps) || 0) > 0 ||
-        (Number(inf.torrent_tx_bps) || 0) > 0 ||
-        (torrentPeersByWan[name] || 0) > 0;
-      if (hasUsage) torrentUsed.push(inf);
-    }
-
-    if (hasActiveTorrents && torrentUsed.length > 0) {
-      return torrentUsed;
+      if (isConnectionActive(inf)) enabledUp.push(inf);
     }
     return enabledUp;
   }
@@ -4510,9 +4496,7 @@ select:focus {
     var sum = isDl ? sample.dlTotal : sample.ulTotal;
     var totRow = makeEl("div", "tooltip-row");
     totRow.appendChild(makeEl("span", "", "Total"));
-)JUMPUP_HTML",
-    // Chunk 10 (13445 bytes)
-    R"JUMPUP_HTML(    totRow.appendChild(makeEl("strong", "", fmtRate(sum)));
+    totRow.appendChild(makeEl("strong", "", fmtRate(sum)));
     tip.appendChild(totRow);
 
     for (var i = 0; i < ifaceNames.length; i++) {
@@ -4526,7 +4510,9 @@ select:focus {
       sw.style.background = wanColor(nm, i);
       lbl.appendChild(sw);
       lbl.appendChild(document.createTextNode(lblText));
-      row.appendChild(lbl);
+)JUMPUP_HTML",
+    // Chunk 10 (13475 bytes)
+    R"JUMPUP_HTML(      row.appendChild(lbl);
       row.appendChild(makeEl("strong", "", fmtRate(val)));
       tip.appendChild(row);
     }
@@ -4820,9 +4806,7 @@ select:focus {
       var targetId = presetGroups[i].getAttribute("data-target");
       var inp = targetId ? $(targetId) : null;
       var curVal = inp ? String(Math.floor(Number(inp.value) || 0)) : "";
-)JUMPUP_HTML",
-    // Chunk 11 (13456 bytes)
-    R"JUMPUP_HTML(      var chips = presetGroups[i].querySelectorAll(".preset-chip");
+      var chips = presetGroups[i].querySelectorAll(".preset-chip");
       for (var c = 0; c < chips.length; c++) {
         chips[c].classList.toggle("active", chips[c].getAttribute("data-kib") === curVal);
       }
@@ -4840,7 +4824,9 @@ select:focus {
     var hasFree = d && d.status && String(d.status).toLowerCase() !== "unknown";
     var freeStr = hasFree ? fmtBytes(d.available_bytes || 0) + " free" : "";
     if ($("tab-save-dir-free")) {
-      $("tab-save-dir-free").textContent = freeStr
+)JUMPUP_HTML",
+    // Chunk 11 (13457 bytes)
+    R"JUMPUP_HTML(      $("tab-save-dir-free").textContent = freeStr
         ? ("Available space: " + freeStr + (d.total_bytes ? (" of " + fmtBytes(d.total_bytes) + " total") : ""))
         : "Available disk space will appear when connected.";
     }
@@ -5144,9 +5130,7 @@ select:focus {
       btnToggle: btnToggle
     };
 
-)JUMPUP_HTML",
-    // Chunk 12 (13421 bytes)
-    R"JUMPUP_HTML(    btnToggle.addEventListener("click", function() {
+    btnToggle.addEventListener("click", function() {
       handleToggleIface(ref.iface, btnToggle);
     });
 
@@ -5166,7 +5150,9 @@ select:focus {
 
     ref.swatch.style.background = wanColor(name, idx);
     if (ref.friendlyEl) ref.friendlyEl.textContent = friendlyIfaceLabel(iface);
-    if (ref.subNameEl) ref.subNameEl.textContent = name;
+)JUMPUP_HTML",
+    // Chunk 12 (13401 bytes)
+    R"JUMPUP_HTML(    if (ref.subNameEl) ref.subNameEl.textContent = name;
     ref.stBadge.className = hs.cls;
     ref.stBadge.textContent = hs.label;
     var isFiltered = state.filterWan === name;
@@ -5478,9 +5464,7 @@ select:focus {
     ref.btnExpand.textContent = open ? "\u25be" : "\u25b8";
     ref.btnExpand.setAttribute("aria-expanded", open ? "true" : "false");
 
-)JUMPUP_HTML",
-    // Chunk 13 (13483 bytes)
-    R"JUMPUP_HTML(    var v4 = Array.isArray(iface.ipv4_addrs) && iface.ipv4_addrs.length ? iface.ipv4_addrs.join(", ") : "--";
+    var v4 = Array.isArray(iface.ipv4_addrs) && iface.ipv4_addrs.length ? iface.ipv4_addrs.join(", ") : "--";
     var v6 = Array.isArray(iface.ipv6_addrs) && iface.ipv6_addrs.length ? iface.ipv6_addrs.join(", ") : "--";
     ref.kvIpv4.textContent = v4;
     ref.kvIpv6.textContent = v6;
@@ -5489,7 +5473,9 @@ select:focus {
     ref.kvMacMtu.textContent = (iface.mac_addr || "--") + " / " + (iface.mtu || 0);
     ref.kvLink.textContent = "admin " + (iface.admin_up ? "up" : "down") + ", carrier " + (iface.carrier_up ? "up" : "down");
 
-    ref.kvTorrentTraffic.textContent = "\u2193 " + fmtRate(bitsPerSecToBytesPerSec(iface.torrent_rx_bps)) + " \u2191 " + fmtRate(bitsPerSecToBytesPerSec(iface.torrent_tx_bps));
+)JUMPUP_HTML",
+    // Chunk 13 (13429 bytes)
+    R"JUMPUP_HTML(    ref.kvTorrentTraffic.textContent = "\u2193 " + fmtRate(bitsPerSecToBytesPerSec(iface.torrent_rx_bps)) + " \u2191 " + fmtRate(bitsPerSecToBytesPerSec(iface.torrent_tx_bps));
     ref.kvBgTraffic.textContent = "\u2193 " + fmtRate(bitsPerSecToBytesPerSec(iface.background_rx_bps)) + " \u2191 " + fmtRate(bitsPerSecToBytesPerSec(iface.background_tx_bps));
     ref.kvTotals.textContent = "\u2193 " + fmtBytes(iface.total_rx_bytes || 0) + " \u2191 " + fmtBytes(iface.total_tx_bytes || 0);
     ref.kvPeerBreakdown.textContent = (iface.established_peers || 0) + " established, " + (iface.connecting_peers || 0) + " connecting";
@@ -5806,9 +5792,7 @@ select:focus {
       };
       var updated = await apiJson("/api/v1/interfaces/" + encodeURIComponent(routeId) + "/config", "POST", payload);
       state.expandedWans[name] = false;
-)JUMPUP_HTML",
-    // Chunk 14 (13453 bytes)
-    R"JUMPUP_HTML(      if (updated) {
+      if (updated) {
         for (var i = 0; i < state.interfaces.length; i++) {
           var cur = state.interfaces[i];
           if ((cur.ifname || cur.name) === name || (cur.native_id && cur.native_id === routeId)) {
@@ -5826,7 +5810,9 @@ select:focus {
     }
   }
 
-  // ============================================================================
+)JUMPUP_HTML",
+    // Chunk 14 (13457 bytes)
+    R"JUMPUP_HTML(  // ============================================================================
   // Torrents: Classification, Filtering, Sorting, 8-Col Table & Slide-Over Drawer
   // ============================================================================
 
@@ -6176,9 +6162,7 @@ select:focus {
         }
       } else {
         box.appendChild(makeEl("h3", "", "No downloads match your filters"));
-)JUMPUP_HTML",
-    // Chunk 15 (13451 bytes)
-    R"JUMPUP_HTML(        box.appendChild(makeEl("p", "", "Try clearing your search or switching back to all downloads."));
+        box.appendChild(makeEl("p", "", "Try clearing your search or switching back to all downloads."));
         var resetCta = makeEl("button", "btn btn-sm", "Reset filters");
         resetCta.type = "button";
         resetCta.id = "btn-reset-filters";
@@ -6191,7 +6175,9 @@ select:focus {
       emptyTd.appendChild(box);
       emptyRow.appendChild(emptyTd);
       tbody.appendChild(emptyRow);
-      if (restoreTarget) focusElementSafely(restoreTarget, { preventScroll: true });
+)JUMPUP_HTML",
+    // Chunk 15 (13484 bytes)
+    R"JUMPUP_HTML(      if (restoreTarget) focusElementSafely(restoreTarget, { preventScroll: true });
       return;
     }
 
@@ -6492,9 +6478,7 @@ select:focus {
       }
     }
     if (tab === "speed" && state.inspectorId) {
-)JUMPUP_HTML",
-    // Chunk 16 (13496 bytes)
-    R"JUMPUP_HTML(      renderInspectorSpeedChart(state.inspectorId);
+      renderInspectorSpeedChart(state.inspectorId);
     }
     if (tab === "wan_peers" && state.inspectorData) {
       renderInspectorWanPeers(state.inspectorData);
@@ -6514,7 +6498,9 @@ select:focus {
 
   async function openInspector(id) {
     if (!id) return;
-    if (state.moreFiltersOpen) setMoreFiltersOpen(false);
+)JUMPUP_HTML",
+    // Chunk 16 (13483 bytes)
+    R"JUMPUP_HTML(    if (state.moreFiltersOpen) setMoreFiltersOpen(false);
     var insp = $("torrent-inspector");
     if (insp && isElementHidden(insp)) pushFocus();
     state.inspectorId = id;
@@ -6839,9 +6825,7 @@ select:focus {
           }
           sel.value = String(curP);
           sel.addEventListener("change", function() {
-)JUMPUP_HTML",
-    // Chunk 17 (13484 bytes)
-    R"JUMPUP_HTML(            updateFilePriority(state.inspectorId, f.index, Number(sel.value));
+            updateFilePriority(state.inspectorId, f.index, Number(sel.value));
           });
           prioTd.appendChild(sel);
           ftr.appendChild(prioTd);
@@ -6860,7 +6844,9 @@ select:focus {
       var fallback = null;
       for (var i = 0; i < state.torrents.length; i++) {
         var tid = state.torrents[i].id || state.torrents[i].infohash;
-        if (tid === state.inspectorId) {
+)JUMPUP_HTML",
+    // Chunk 17 (13432 bytes)
+    R"JUMPUP_HTML(        if (tid === state.inspectorId) {
           fallback = state.torrents[i];
           break;
         }
@@ -6941,20 +6927,31 @@ select:focus {
     setAddTorrentMode("file");
     if ($("magnet-input")) $("magnet-input").value = "";
     var reader = new FileReader();
-    reader.onload = function() {
-      var res = String(reader.result || "");
-      var comma = res.indexOf(",");
-      state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
-      state.selectedFileName = file.name || "selected.torrent";
-      if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
-      if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
-    };
+    state.selectedBase64 = "";
+    state.selectedFileName = file.name || "selected.torrent";
+    if ($("file-chosen-name")) $("file-chosen-name").textContent = state.selectedFileName;
+    if ($("btn-clear-file")) $("btn-clear-file").classList.remove("hidden");
+    state.readingFilePromise = new Promise(function(resolve) {
+      reader.onload = function() {
+        var res = String(reader.result || "");
+        var comma = res.indexOf(",");
+        state.selectedBase64 = comma >= 0 ? res.slice(comma + 1) : res;
+        state.readingFilePromise = null;
+        resolve();
+      };
+      reader.onerror = function() {
+        state.selectedBase64 = "";
+        state.readingFilePromise = null;
+        resolve();
+      };
+    });
     reader.readAsDataURL(file);
   }
 
   function clearSelectedFile() {
     state.selectedBase64 = "";
     state.selectedFileName = "";
+    state.readingFilePromise = null;
     if ($("file-picker")) $("file-picker").value = "";
     if ($("file-chosen-name")) $("file-chosen-name").textContent = "";
     if ($("btn-clear-file")) $("btn-clear-file").classList.add("hidden");
@@ -6964,10 +6961,25 @@ select:focus {
     if (state.addingTorrent) return;
     var magEl = $("magnet-input");
     var dirEl = $("save-dir-input");
+    var btn = $("btn-add-torrent");
+    var origBtnLabel = btn ? btn.textContent : "Add Torrent";
     var magnet = magEl ? magEl.value.trim() : "";
     var saveDir = dirEl ? dirEl.value.trim() : "";
 
     var isFileMode = state.addTorrentMode === "file";
+    if (isFileMode && state.readingFilePromise) {
+      state.addingTorrent = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Adding\u2026";
+      }
+      await state.readingFilePromise;
+      state.addingTorrent = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origBtnLabel;
+      }
+    }
     if (isFileMode) {
       if (!state.selectedBase64) {
         toast("Choose a .torrent file to add.", "warn");
@@ -6984,21 +6996,27 @@ select:focus {
     var payload = isFileMode ? { torrent_base64: state.selectedBase64 } : { magnet: magnet };
     if (saveDir) payload.save_dir = saveDir;
     state.addingTorrent = true;
-    var btn = $("btn-add-torrent");
-    if (btn) btn.disabled = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Adding\u2026";
+    }
     try {
       var res = await apiJson("/api/v1/torrents", "POST", payload);
       if (magEl) magEl.value = "";
       clearSelectedFile();
       closeAddModal();
-      toast("Added: " + ((res && (res.name || res.infohash)) || "OK"), "success");
+      var label = (res && (res.name || res.infohash)) || "OK";
+      toast(res && res.already_existed ? ("Already in queue: " + label) : ("Added: " + label), "success");
       refreshTorrents();
       refreshStatusOnly();
     } catch (err) {
       toast("Add failed: " + humanizeError(err), "error");
     } finally {
       state.addingTorrent = false;
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origBtnLabel;
+      }
     }
   }
 
@@ -7187,7 +7205,9 @@ select:focus {
       }
       return;
     }
-    var payload = token ? { token: token } : { username: username, password: password };
+)JUMPUP_HTML",
+    // Chunk 18 (13499 bytes)
+    R"JUMPUP_HTML(    var payload = token ? { token: token } : { username: username, password: password };
     if (btn) btn.disabled = true;
     try {
       var res = await apiJson("/api/v1/auth/login", "POST", payload, { skipAuthRedirect: true });
@@ -7195,9 +7215,7 @@ select:focus {
       state.authenticated = true;
       hideAuthModal();
       updateAuthControls();
-)JUMPUP_HTML",
-    // Chunk 18 (13499 bytes)
-    R"JUMPUP_HTML(      toast("Signed in", "success");
+      toast("Signed in", "success");
       startLiveTelemetry();
     } catch (err) {
       if (errEl) {
@@ -7517,7 +7535,9 @@ select:focus {
     var wasOpen = modal && !isElementHidden(modal);
     if (modal) modal.classList.add("hidden");
     if (wasOpen) popFocus();
-  }
+)JUMPUP_HTML",
+    // Chunk 19 (13497 bytes)
+    R"JUMPUP_HTML(  }
 
   function applyChosenDirToTarget(chosenPath) {
     var targetEl = state.dirPickerTargetId ? $(state.dirPickerTargetId) : null;
@@ -7531,9 +7551,7 @@ select:focus {
   }
 
   function renderDirBreadcrumbs(curPath) {
-)JUMPUP_HTML",
-    // Chunk 19 (13486 bytes)
-    R"JUMPUP_HTML(    var box = $("dir-breadcrumbs");
+    var box = $("dir-breadcrumbs");
     if (!box) return;
     box.innerHTML = "";
     if (!curPath) {
@@ -7881,7 +7899,9 @@ select:focus {
       var caps = st.capabilities || {};
       var mptcp = st.mptcp || state.mptcp || {};
       var capList = [];
-      if (caps.pbr_supported) capList.push("PBR");
+)JUMPUP_HTML",
+    // Chunk 20 (13487 bytes)
+    R"JUMPUP_HTML(      if (caps.pbr_supported) capList.push("PBR");
       if (caps.antileak_supported) capList.push("ANTI-LEAK");
       if (caps.fwmark_supported) capList.push("FWMARK");
       if (caps.mptcp_supported) capList.push("MPTCP");
@@ -7889,9 +7909,7 @@ select:focus {
 
       var addCell = function(lbl, val, sub) {
         var c = makeEl("div", "diag-cell");
-)JUMPUP_HTML",
-    // Chunk 20 (13461 bytes)
-    R"JUMPUP_HTML(        c.appendChild(makeEl("div", "hud-lbl", lbl));
+        c.appendChild(makeEl("div", "hud-lbl", lbl));
         c.appendChild(makeEl("div", "hud-val", val));
         c.appendChild(makeEl("div", "hud-meta", sub));
         sum.appendChild(c);
@@ -8074,6 +8092,7 @@ select:focus {
       state.wsConnected = true;
       state.wsReconnecting = false;
       updateHeaderStatusBadge();
+      refreshCsrfToken();
       if (state.pollTimer) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
@@ -8200,7 +8219,9 @@ select:focus {
     });
     $("wans-mode-dl").addEventListener("click", function() {
       state.wansChartMode = "dl";
-      $("wans-mode-dl").classList.add("active");
+)JUMPUP_HTML",
+    // Chunk 21 (13497 bytes)
+    R"JUMPUP_HTML(      $("wans-mode-dl").classList.add("active");
       $("wans-mode-ul").classList.remove("active");
       updateStackedCharts();
     });
@@ -8211,9 +8232,7 @@ select:focus {
       updateStackedCharts();
     });
 
-)JUMPUP_HTML",
-    // Chunk 21 (13477 bytes)
-    R"JUMPUP_HTML(    bindChartHover("mc-hover-overlay", "mc-chart-svg", 64, 604, 60, function(i) { state.mcHoverIdx = i; });
+    bindChartHover("mc-hover-overlay", "mc-chart-svg", 64, 604, 60, function(i) { state.mcHoverIdx = i; });
     bindChartHover("wans-hover-overlay", "wans-chart-svg", 68, 878, 120, function(i) { state.wansHoverIdx = i; });
 
     $("btn-open-new-modal").addEventListener("click", function() { openAddModal("magnet"); });
@@ -8529,14 +8548,14 @@ select:focus {
       $("btn-browse-add-save-dir").addEventListener("click", function() { openDirPicker("save-dir-input"); });
     }
     if ($("btn-browse-onb-save-dir")) {
-      $("btn-browse-onb-save-dir").addEventListener("click", function() { openDirPicker("onb-save-dir"); });
+)JUMPUP_HTML",
+    // Chunk 22 (4180 bytes)
+    R"JUMPUP_HTML(      $("btn-browse-onb-save-dir").addEventListener("click", function() { openDirPicker("onb-save-dir"); });
     }
     if ($("btn-close-dir-picker")) $("btn-close-dir-picker").addEventListener("click", closeDirPicker);
     if ($("btn-cancel-dir-picker")) $("btn-cancel-dir-picker").addEventListener("click", closeDirPicker);
     if ($("btn-dir-up")) {
-)JUMPUP_HTML",
-    // Chunk 22 (3828 bytes)
-    R"JUMPUP_HTML(      $("btn-dir-up").addEventListener("click", function() {
+      $("btn-dir-up").addEventListener("click", function() {
         if (state.dirPickerParentPath) loadDirBrowser(state.dirPickerParentPath);
       });
     }

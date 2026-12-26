@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -97,6 +98,7 @@ public:
 
     std::shared_ptr<lt::peer_plugin> new_connection(
         lt::peer_connection_handle const& pc) override;
+    void tick() override;
 
 private:
     JumpUpSessionPlugin& session_;
@@ -113,10 +115,22 @@ public:
                         SteeredClaimFn steered_claim = {});
     ~JumpUpSessionPlugin() override = default;
 
+    lt::feature_flags_t implemented_features() override {
+        return lt::plugin::tick_feature;
+    }
+    void on_tick() override;
+
     std::shared_ptr<lt::torrent_plugin> new_torrent(
         lt::torrent_handle const& th,
         lt::client_data_t userdata) override;
     void abort() override;
+
+    void enqueue_disconnect_peers_on_wan(
+        std::string ifname,
+        std::vector<std::string> local_ips,
+        RemoteOnWanFn is_remote_on_wan);
+    void enqueue_disconnect_peers_by_ip(std::string remote_ip);
+    void request_flush_bw_deltas();
 
     void disconnect_peers_on_wan(
         std::string_view ifname,
@@ -124,8 +138,11 @@ public:
         const RemoteOnWanFn& is_remote_on_wan);
     void disconnect_peers_by_ip(std::string_view remote_ip);
     void flush_all_bw_deltas();
+    void process_pending_ops();
 
     void register_peer(const std::shared_ptr<JumpUpPeerPlugin>& peer);
+    void record_peer_disconnect() noexcept;
+    [[nodiscard]] uint64_t peer_disconnect_count() const noexcept;
     [[nodiscard]] uint64_t allocate_synthetic_conn_id() noexcept;
 
     [[nodiscard]] verifier::Verifier* verifier() const noexcept { return verifier_; }
@@ -136,6 +153,12 @@ public:
     [[nodiscard]] const SteeredClaimFn& steered_claim() const noexcept { return steered_claim_; }
 
 private:
+    struct PendingWanDisconnect {
+        std::string ifname{};
+        std::vector<std::string> local_ips{};
+        RemoteOnWanFn is_remote_on_wan{};
+    };
+
     [[nodiscard]] std::vector<std::shared_ptr<JumpUpPeerPlugin>> snapshot_live_peers();
 
     verifier::Verifier* verifier_;
@@ -146,6 +169,11 @@ private:
     SteeredClaimFn steered_claim_;
 
     std::atomic<uint64_t> next_synthetic_id_{1};
+    std::atomic<uint64_t> peer_disconnect_count_{0};
+    std::atomic<bool> flush_bw_requested_{false};
+    std::mutex pending_ops_mutex_{};
+    std::deque<PendingWanDisconnect> pending_wan_disconnects_{};
+    std::deque<std::string> pending_ip_disconnects_{};
     std::mutex peers_mutex_{};
     std::vector<std::weak_ptr<JumpUpPeerPlugin>> peers_{};
 };

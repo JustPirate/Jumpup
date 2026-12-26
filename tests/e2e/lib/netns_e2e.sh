@@ -767,8 +767,11 @@ _e2e_self_test_inner() {
     e2e_setup_3wan_topology
     e2e_add_main_leak_default
 
-    local idx iface mark table gw_ip wan_ip
-    sysctl -qw net.ipv4.conf.all.rp_filter=0
+    local idx iface mark table gw_ip wan_ip can_sysctl=1
+    if ! sysctl -qw net.ipv4.conf.all.rp_filter=0 2>/dev/null; then
+        can_sysctl=0
+        e2e_vlog "Container /proc/sys is read-only; skipping rp_filter sysctl check"
+    fi
 
     for idx in 0 1; do
         iface="wan${idx}"
@@ -777,12 +780,13 @@ _e2e_self_test_inner() {
         gw_ip="10.20$((idx + 1)).0.1"
         wan_ip="10.20$((idx + 1)).0.2"
 
-        sysctl -qw "net.ipv4.conf.${iface}.rp_filter=2"
-        local rpf
-        rpf="$(sysctl -n "net.ipv4.conf.${iface}.rp_filter")"
-        if [[ "$rpf" != "2" ]]; then
-            e2e_err "Expected rp_filter=2 on $iface, got $rpf"
-            return 1
+        if [[ "$can_sysctl" == "1" ]] && sysctl -qw "net.ipv4.conf.${iface}.rp_filter=2" 2>/dev/null; then
+            local rpf
+            rpf="$(sysctl -n "net.ipv4.conf.${iface}.rp_filter")"
+            if [[ "$rpf" != "2" ]]; then
+                e2e_err "Expected rp_filter=2 on $iface, got $rpf"
+                return 1
+            fi
         fi
 
         ip route replace "10.20$((idx + 1)).0.0/24" dev "$iface" scope link table "$table" protocol 200

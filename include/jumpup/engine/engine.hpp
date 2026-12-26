@@ -272,6 +272,7 @@ public:
     [[nodiscard]] bool natpmp_enabled() const;
     [[nodiscard]] uint16_t listen_port() const;
     [[nodiscard]] bool is_listening() const;
+    [[nodiscard]] uint64_t peer_disconnect_count() const noexcept;
     [[nodiscard]] bool all_wans_down_paused() const noexcept;
     [[nodiscard]] verifier::LtQuarantineEnforcer* quarantine_enforcer() const noexcept;
     [[nodiscard]] const TrackerEndpointSet& tracker_endpoints() const noexcept;
@@ -393,6 +394,11 @@ private:
     void reconcile_missing_save_dirs();
     void resume_handle_and_announce(const lt::torrent_handle& th,
                                     bool force_announce = true);
+    void enqueue_tracker_hostname_resolution(
+        std::vector<std::string> trackers,
+        std::vector<std::pair<std::string, int>> dht_nodes,
+        std::vector<std::string> handle_trackers);
+    void dns_loop();
     void pump_loop();
     void run_disk_check_internal(bool force_enospc = false,
                                  const std::filesystem::path& enospc_dir = {});
@@ -441,6 +447,17 @@ private:
     std::size_t pending_resume_saves_ = 0;
     bool shutting_down_resume_ = false;
     std::thread pump_thread_{};
+
+    struct PendingTrackerDns {
+        std::vector<std::string> trackers{};
+        std::vector<std::pair<std::string, int>> dht_nodes{};
+        std::vector<std::string> handle_trackers{};
+    };
+    std::mutex dns_mutex_{};
+    std::condition_variable dns_cv_{};
+    bool dns_stop_requested_ = false;
+    std::deque<PendingTrackerDns> pending_tracker_dns_{};
+    std::thread dns_thread_{};
 
     std::atomic<bool> all_wans_down_paused_{false};
     std::atomic<bool> warned_strict_unmarked_{false};

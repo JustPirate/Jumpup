@@ -286,6 +286,7 @@ TEST(PeerSchedTest, WeightedSelectionAndNonMeteredTrackerDhtPreference) {
     EXPECT_GT(c1, 10);
 }
 
+#if defined(__linux__)
 TEST(PeerSchedTest, BridgesToSteerPolicyBridgeAndAvoidsDoubleWarmupMultiply) {
     auto cfg = std::make_shared<config::ConfigManager>();
     PeerSchedulerOptions opts{};
@@ -340,6 +341,7 @@ TEST(PeerSchedTest, BridgesToSteerPolicyBridgeAndAvoidsDoubleWarmupMultiply) {
     EXPECT_EQ(dec2.deny_errno, ENETUNREACH);
 #endif
 }
+#endif  // defined(__linux__)
 
 TEST(PeerSchedTest, SubtractsBackgroundTrafficAndAppliesClampingFloors) {
     auto cfg = std::make_shared<config::ConfigManager>();

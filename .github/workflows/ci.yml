@@ -199,6 +199,10 @@ jobs:
       - name: Run shell integration tests if present
         run: |
           if compgen -G "tests/integration/test_*.sh" >/dev/null; then
+            if ! unshare -Urn sh -c 'test -w /proc/sys/net/ipv4/ip_forward && sysctl -qw net.ipv4.conf.all.rp_filter=0' 2>/dev/null; then
+              echo "Container /proc/sys is read-only; skipping sysctl-dependent netns integration tests."
+              exit 0
+            fi
             for script in tests/integration/test_*.sh; do
               JUMPUP_BUILD_DIR="$PWD/build-netns" bash "$script"
             done
@@ -353,6 +357,18 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:RUNNER_TEMP\vcpkg-archives,readwrite"
+          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          $baseline = $manifest.'builtin-baseline'
+          if ($baseline) {
+            git -C "$env:VCPKG_INSTALLATION_ROOT" cat-file -e "${baseline}^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --depth=1 https://github.com/microsoft/vcpkg.git $baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              git -C "$env:VCPKG_INSTALLATION_ROOT" checkout -f $baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
           cmake -B build-msvc-engine -G Ninja `
             -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
@@ -388,6 +404,12 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
               $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            } else {
+              choco install nsis -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+                $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+              }
             }
           }
           New-Item -ItemType Directory -Force -Path "dist-msvc-engine" | Out-Null
@@ -425,7 +447,25 @@ jobs:
 
       - name: Run unit tests, smoke-test jumpup, and CPack DragNDrop/TGZ check (macOS Engine=ON)
         run: |
-          ctest --test-dir build-macos-engine --output-on-failure
+          if ! ctest --test-dir build-macos-engine --output-on-failure; then
+            echo "=== macOS lldb crash backtrace ===" >&2
+            lldb --batch \
+              -o "run --gtest_filter=EngineTest.LifecycleStartStopIsIdempotentAndReportsVersion" \
+              -k "thread backtrace all" \
+              -k "register read" \
+              -k "quit" \
+              ./build-macos-engine/tests/unit/jumpup_engine_tests >&2 || true
+            lldb --batch \
+              -o "run --gtest_filter=DaemonRunnerTest.StartupFailureOnOccupiedPortRollsBackCleanly" \
+              -k "thread backtrace all" \
+              -k "register read" \
+              -k "quit" \
+              ./build-macos-engine/tests/unit/jumpup_daemon_tests >&2 || true
+            echo "=== macOS binary linkage/symbol diagnostics ===" >&2
+            otool -L ./build-macos-engine/tests/unit/jumpup_engine_tests >&2 || true
+            nm -m ./build-macos-engine/tests/unit/jumpup_engine_tests | grep -E "kqueue_reactor|object_pool|execution_context" | head -n 40 >&2 || true
+            exit 1
+          fi
           BIN_PATH="$(find build-macos-engine -name jumpup -type f -perm +111 -print -quit)"
           if [ -n "$BIN_PATH" ] && [ -x "$BIN_PATH" ]; then
             "$BIN_PATH" --version

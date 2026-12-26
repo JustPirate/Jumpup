@@ -675,8 +675,17 @@ TEST(PlatformSocketBinderTest, ValidatesArgumentsAndBindsLoopbackSafely) {
         const auto mark_res = binder.bind_socket_to_interface(
             static_cast<NativeSocket>(sock_mark.fd), AddressFamily::IPv4, "",
             0x1001u, "");
+#ifdef __linux__
+        if (linux_can_set_so_mark()) {
+            EXPECT_TRUE(mark_res.has_value()) << mark_res.error().message;
+        } else {
+            ASSERT_FALSE(mark_res.has_value());
+            EXPECT_EQ(mark_res.error().err_no, EPERM);
+        }
+#else
         ASSERT_FALSE(mark_res.has_value());
         EXPECT_EQ(mark_res.error().err_no, EPERM);
+#endif
     }
 #endif
 }
@@ -1111,7 +1120,7 @@ TEST(PlatformProbeTransportTest,
     ASSERT_TRUE(probe_res.has_value()) << probe_res.error().message;
     auto& transport = *probe_res.value();
 
-    // Confirm LinuxSocketBinder remains strict when unprivileged and fwmark != 0.
+    // Confirm LinuxSocketBinder remains strict when lacking SO_MARK capability.
     if (!binder.capabilities().has_elevation && !linux_can_set_so_mark()) {
         FdCloser raw_sock(create_cloexec_socket(AF_INET, SOCK_STREAM, 0));
         ASSERT_GE(raw_sock.fd, 0);

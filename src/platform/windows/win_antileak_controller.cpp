@@ -17,6 +17,40 @@ namespace jumpup::platform::detail {
 
 namespace {
 
+#if defined(__MINGW32__)
+#ifndef FWPM_SESSION_FLAG_DYNAMIC
+#define FWPM_SESSION_FLAG_DYNAMIC 0x00000001u
+#endif
+
+// MinGW-w64's <fwpmu.h> omits several WFP condition/layer GUID definitions that
+// are exported from Windows SDK fwpmu.h (Windows Kits 10.0.26100.0).
+inline constexpr GUID FWPM_LAYER_ALE_AUTH_CONNECT_V4 = {
+    0xc38d57d1u,
+    0x05a7u,
+    0x4c33u,
+    {0x90u, 0x4fu, 0x7fu, 0xbcu, 0xeeu, 0xe6u, 0x0eu, 0x82u}};
+inline constexpr GUID FWPM_LAYER_ALE_AUTH_CONNECT_V6 = {
+    0x4a72393bu,
+    0x319fu,
+    0x44bcu,
+    {0x84u, 0xc3u, 0xbau, 0x54u, 0xdcu, 0xb3u, 0xb6u, 0xb4u}};
+inline constexpr GUID FWPM_CONDITION_IP_REMOTE_ADDRESS = {
+    0xb235ae9au,
+    0x1d64u,
+    0x49b8u,
+    {0xa4u, 0x4cu, 0x5fu, 0xf3u, 0xd9u, 0x09u, 0x50u, 0x45u}};
+inline constexpr GUID FWPM_CONDITION_IP_LOCAL_INTERFACE = {
+    0x4cd62a49u,
+    0x59c3u,
+    0x4969u,
+    {0xb7u, 0xf3u, 0xbdu, 0xa5u, 0xd3u, 0x28u, 0x90u, 0xa4u}};
+inline constexpr GUID FWPM_CONDITION_ALE_APP_ID = {
+    0xd78e1e87u,
+    0x8644u,
+    0x4ea5u,
+    {0x94u, 0x37u, 0xd8u, 0x09u, 0xecu, 0xefu, 0xc9u, 0x71u}};
+#endif
+
 // Deterministic WFP SubLayer GUID for JumpUp anti-leak filters.
 // {6D4B8392-5A14-4C9B-9E3E-21F4B9A7C310}
 constexpr GUID kJumpUpWfpSubLayerGuid = {

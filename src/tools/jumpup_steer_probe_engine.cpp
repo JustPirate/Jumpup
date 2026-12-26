@@ -1,4 +1,5 @@
 #include "jumpup_steer_probe_engine.hpp"
+#include "jumpup/common/lt_compat.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -187,7 +188,8 @@ void collect_handshaked_peers(const lt::torrent_handle& th,
         const bool handshake = bool(p.flags & lt::peer_info::handshake);
         const bool is_utp = bool(p.flags & lt::peer_info::utp_socket);
         if (!connecting && !handshake && (!require_utp || is_utp)) {
-            verified_peers.insert(format_lt_endpoint(p.remote_endpoint()));
+            verified_peers.insert(format_lt_endpoint(
+                jumpup::lt_compat::peer_remote_endpoint(p)));
         }
     }
 }
@@ -204,8 +206,10 @@ const char* socket_type_to_str(lt::socket_type_t st) noexcept {
             return "utp";
         case lt::socket_type_t::i2p:
             return "i2p";
+#if LIBTORRENT_VERSION_NUM >= 20100
         case lt::socket_type_t::rtc:
             return "rtc";
+#endif
         case lt::socket_type_t::tcp_ssl:
             return "tcp_ssl";
         case lt::socket_type_t::socks5_ssl:
@@ -277,16 +281,16 @@ void drain_alerts(lt::session& ses, ProbeTelemetry& telemetry, AlertSummary& sum
 lt::add_torrent_params make_synthetic_torrent(const std::vector<std::string>& tracker_urls,
                                               lt::error_code& ec) {
     constexpr int kPieceSize = 16384;
-    std::vector<lt::create_file_entry> files;
-    files.emplace_back("probe.bin", static_cast<std::int64_t>(kPieceSize));
-    lt::create_torrent ct(std::move(files), kPieceSize, lt::create_torrent::v1_only);
+    lt::file_storage fs;
+    fs.add_file("probe.bin", static_cast<std::int64_t>(kPieceSize));
+    lt::create_torrent ct(fs, kPieceSize, lt::create_torrent::v1_only);
     ct.set_hash(lt::piece_index_t{0}, lt::sha1_hash::max());
     for (const auto& url : tracker_urls) {
         ct.add_tracker(url, 0);
     }
     const std::vector<char> buf = ct.generate_buf();
     lt::add_torrent_params atp =
-        lt::load_torrent_buffer(buf, ec, lt::load_torrent_limits{});
+        jumpup::lt_compat::load_torrent_buffer_compat(buf, ec);
     if (!ec) {
         atp.save_path = ".";
         atp.flags &= ~(lt::torrent_flags::paused | lt::torrent_flags::auto_managed);
@@ -338,9 +342,9 @@ bool create_payload_and_torrent(const ProbeOptions& opts, std::string& out_error
     }
 
     constexpr int kPieceSize = 16384;
-    std::vector<lt::create_file_entry> files;
-    files.emplace_back("payload.bin", static_cast<std::int64_t>(opts.payload_size));
-    lt::create_torrent ct(std::move(files), kPieceSize, lt::create_torrent::v1_only);
+    lt::file_storage file_store;
+    file_store.add_file("payload.bin", static_cast<std::int64_t>(opts.payload_size));
+    lt::create_torrent ct(file_store, kPieceSize, lt::create_torrent::v1_only);
     for (const auto& url : opts.tracker_urls) {
         ct.add_tracker(url, 0);
     }
@@ -501,7 +505,7 @@ ProbeTelemetry run_utp_client(const ProbeOptions& opts) {
     lt::error_code ec;
     lt::add_torrent_params atp;
     if (!opts.torrent_path.empty()) {
-        atp = lt::load_torrent_file(opts.torrent_path, ec, lt::load_torrent_limits{});
+        atp = jumpup::lt_compat::load_torrent_file_compat(opts.torrent_path, ec);
         if (ec) {
             telemetry.error = "load_torrent_file failed: " + ec.message();
             return telemetry;
@@ -619,7 +623,7 @@ ProbeTelemetry run_seeder(const ProbeOptions& opts) {
 
     lt::error_code ec;
     lt::add_torrent_params atp =
-        lt::load_torrent_file(torrent_to_load, ec, lt::load_torrent_limits{});
+        jumpup::lt_compat::load_torrent_file_compat(torrent_to_load, ec);
     if (ec) {
         telemetry.error = "load_torrent_file failed: " + ec.message();
         return telemetry;
@@ -678,7 +682,7 @@ ProbeTelemetry run_leecher(const ProbeOptions& opts) {
 
     lt::error_code ec;
     lt::add_torrent_params atp =
-        lt::load_torrent_file(opts.torrent_path, ec, lt::load_torrent_limits{});
+        jumpup::lt_compat::load_torrent_file_compat(opts.torrent_path, ec);
     if (ec) {
         telemetry.error = "load_torrent_file failed: " + ec.message();
         return telemetry;

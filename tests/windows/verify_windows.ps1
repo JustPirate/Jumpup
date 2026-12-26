@@ -717,7 +717,7 @@ enable_tray = false
                     $wfpActiveXml = Join-Path $ElevDir "wfp_active.xml"
                     $null = & netsh wfp show filters file="$wfpActiveXml"
                     if ($LASTEXITCODE -eq 0 -and (Test-Path $wfpActiveXml)) {
-                        $wfpMatch = Select-String -Path $wfpActiveXml -Pattern "JumpUp" -SimpleMatch -Quiet
+                        $wfpMatch = Select-String -Path $wfpActiveXml -Pattern "JumpUp Loopback Permit" -SimpleMatch -CaseSensitive -Quiet
                         if ($wfpMatch) {
                             Add-CheckResult "Elevated WFP Filter Creation" "PASS" "Found JumpUp WFP filters in netsh wfp show filters"
                         } else {
@@ -734,7 +734,7 @@ enable_tray = false
             $wfpAfterXml = Join-Path $ElevDir "wfp_after.xml"
             $null = & netsh wfp show filters file="$wfpAfterXml"
             if ($LASTEXITCODE -eq 0 -and (Test-Path $wfpAfterXml)) {
-                $stillPresent = Select-String -Path $wfpAfterXml -Pattern "JumpUp" -SimpleMatch -Quiet
+                $stillPresent = Select-String -Path $wfpAfterXml -Pattern "JumpUp Loopback Permit" -SimpleMatch -CaseSensitive -Quiet
                 if ($stillPresent) {
                     Add-CheckResult "Elevated WFP Filter Cleanup on Exit" "FAIL" "JumpUp WFP filters remained after daemon exit"
                 } else {

@@ -39,6 +39,8 @@ elseif(WIN32)
             _WIN32_WINNT=0x0601
             WIN32_LEAN_AND_MEAN
             NOMINMAX
+            UNICODE
+            _UNICODE
     )
     target_link_libraries(jumpup_platform_desktop
         PRIVATE

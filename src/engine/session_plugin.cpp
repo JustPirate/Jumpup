@@ -190,6 +190,7 @@ void JumpUpPeerPlugin::on_disconnect(lt::error_code const&) {
     if (tracked_conn_id_ != 0u && session_.peer_sched() != nullptr) {
         session_.peer_sched()->on_peer_closed(tracked_conn_id_);
     }
+    session_.record_peer_disconnect();
     sched_closed_ = true;
     sched_state_ = SchedState::Closed;
 }
@@ -228,6 +229,10 @@ std::shared_ptr<lt::peer_plugin> JumpUpTorrentPlugin::new_connection(
     return peer;
 }
 
+void JumpUpTorrentPlugin::tick() {
+    session_.process_pending_ops();
+}
+
 JumpUpSessionPlugin::JumpUpSessionPlugin(verifier::Verifier* verifier,
                                          bw_meter::IBwMeter* bw_meter,
                                          peer_sched::PeerScheduler* peer_sched,
@@ -251,9 +256,62 @@ std::shared_ptr<lt::torrent_plugin> JumpUpSessionPlugin::new_torrent(
     return std::make_shared<JumpUpTorrentPlugin>(*this, std::move(tid));
 }
 
+void JumpUpSessionPlugin::on_tick() {
+    process_pending_ops();
+}
+
 void JumpUpSessionPlugin::abort() {
+    {
+        std::lock_guard<std::mutex> lock(pending_ops_mutex_);
+        pending_wan_disconnects_.clear();
+        pending_ip_disconnects_.clear();
+    }
+    flush_bw_requested_.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(peers_mutex_);
     peers_.clear();
+}
+
+void JumpUpSessionPlugin::enqueue_disconnect_peers_on_wan(
+    std::string ifname,
+    std::vector<std::string> local_ips,
+    RemoteOnWanFn is_remote_on_wan) {
+    std::lock_guard<std::mutex> lock(pending_ops_mutex_);
+    pending_wan_disconnects_.push_back(PendingWanDisconnect{
+        std::move(ifname),
+        std::move(local_ips),
+        std::move(is_remote_on_wan),
+    });
+}
+
+void JumpUpSessionPlugin::enqueue_disconnect_peers_by_ip(std::string remote_ip) {
+    if (remote_ip.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(pending_ops_mutex_);
+    pending_ip_disconnects_.push_back(std::move(remote_ip));
+}
+
+void JumpUpSessionPlugin::request_flush_bw_deltas() {
+    flush_bw_requested_.store(true, std::memory_order_release);
+}
+
+void JumpUpSessionPlugin::process_pending_ops() {
+    std::deque<PendingWanDisconnect> wan_ops;
+    std::deque<std::string> ip_ops;
+    {
+        std::lock_guard<std::mutex> lock(pending_ops_mutex_);
+        wan_ops.swap(pending_wan_disconnects_);
+        ip_ops.swap(pending_ip_disconnects_);
+    }
+    for (auto& op : wan_ops) {
+        disconnect_peers_on_wan(op.ifname, op.local_ips, op.is_remote_on_wan);
+    }
+    for (const auto& ip : ip_ops) {
+        disconnect_peers_by_ip(ip);
+    }
+    if (flush_bw_requested_.exchange(false, std::memory_order_acq_rel)) {
+        flush_all_bw_deltas();
+    }
 }
 
 void JumpUpSessionPlugin::register_peer(
@@ -268,6 +326,14 @@ void JumpUpSessionPlugin::register_peer(
 uint64_t JumpUpSessionPlugin::allocate_synthetic_conn_id() noexcept {
     return (1ULL << 63) |
            next_synthetic_id_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void JumpUpSessionPlugin::record_peer_disconnect() noexcept {
+    peer_disconnect_count_.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint64_t JumpUpSessionPlugin::peer_disconnect_count() const noexcept {
+    return peer_disconnect_count_.load(std::memory_order_acquire);
 }
 
 std::vector<std::shared_ptr<JumpUpPeerPlugin>>
@@ -334,8 +400,9 @@ void JumpUpSessionPlugin::disconnect_peers_on_wan(
 
         if (matches) {
             pc.disconnect(
-                lt::error_code(boost::asio::error::operation_aborted),
-                lt::operation_t::bittorrent);
+                lt::error_code(boost::asio::error::connection_reset),
+                lt::operation_t::bittorrent,
+                lt::peer_connection_interface::failure);
         }
     }
 }
