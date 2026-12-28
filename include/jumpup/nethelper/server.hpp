@@ -9,8 +9,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -47,6 +50,17 @@ public:
     [[nodiscard]] virtual common::Result<void> mptcp_flush_endpoints() = 0;
 };
 
+struct GroupLookupResult {
+    bool group_exists = false;
+    uint32_t group_gid = 0;
+    bool user_in_group = false;  // passwd primary GID or supplementary membership
+};
+
+using PeerGroupLookupFn = std::function<GroupLookupResult(
+    std::string_view group_name,
+    uint32_t peer_uid,
+    std::optional<uint32_t> peer_gid)>;
+
 struct NethelperServerOptions {
     enum class Mode : uint8_t {
         UnixSocket = 0,
@@ -62,10 +76,13 @@ struct NethelperServerOptions {
     bool unlink_socket_on_exit = true;
     bool enforce_peer_uid_policy = true;
     std::vector<uint32_t> allowed_uids{};
+    std::string allowed_group = kDefaultSocketGroup;
+    bool require_socket_group_chown = false;
+    PeerGroupLookupFn group_lookup_fn{};
     std::optional<uint32_t> stdio_peer_uid{};
     uint32_t idle_exit_sec = 0;
     uint32_t partial_line_timeout_ms = 5000;
-    uint32_t socket_mode = 0666;
+    uint32_t socket_mode = kDefaultSocketMode;
 };
 
 class NethelperServer {
@@ -106,7 +123,11 @@ public:
 
     [[nodiscard]] int listen_fd() const noexcept { return listen_fd_; }
 
-    // Peer UID authorization predicate (public for direct unit verification).
+    // Peer authorization predicates (public for direct unit verification).
+    [[nodiscard]] bool is_peer_authorized(
+        uint32_t uid,
+        std::optional<uint32_t> gid,
+        bool is_socket = true) const noexcept;
     [[nodiscard]] bool is_peer_uid_authorized(uint32_t uid) const noexcept;
 
 private:

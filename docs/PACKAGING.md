@@ -20,6 +20,7 @@ Under `CMAKE_INSTALL_PREFIX` (typically `/usr` for distro packages):
 | Privileged helper | `${CMAKE_INSTALL_LIBEXECDIR}/jumpup/jumpup-nethelper` | `lib/jumpup/jumpup-nethelper` on Arch (`-DCMAKE_INSTALL_LIBEXECDIR=lib`); `libexec/jumpup/jumpup-nethelper` on Debian/Ubuntu/Fedora/portable |
 | `systemd` system units | `${JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR}/jumpup-nethelper.{socket,service}` | Cache var defaults to `lib/systemd/system` so units always land in `/usr/lib/systemd/system` regardless of `lib64` or multiarch `CMAKE_INSTALL_LIBDIR` |
 | `systemd` user unit | `${JUMPUP_SYSTEMD_USER_UNIT_DIR}/jumpup.service` | Cache var defaults to `lib/systemd/user` (`RestartPreventExitStatus=77`) |
+| `systemd` `sysusers.d` | `${JUMPUP_SYSTEMD_SYSUSERS_DIR}/jumpup.conf` | Installed from `packaging/systemd/jumpup.sysusers.conf`; cache var defaults to `lib/sysusers.d` (`g jumpup - -`) |
 | Polkit policy | `${CMAKE_INSTALL_DATADIR}/polkit-1/actions/org.jumpup.nethelper.policy` | Pins `org.freedesktop.policykit.exec.path` to `@CMAKE_INSTALL_FULL_LIBEXECDIR@/jumpup/jumpup-nethelper` |
 | Desktop & icon | `${CMAKE_INSTALL_DATADIR}/applications/jumpup.desktop`, `icons/hicolor/scalable/apps/jumpup.svg` | Registers `magnet:` and `.torrent` handlers |
 | License & notices | `${CMAKE_INSTALL_DATADIR}/licenses/jumpup/{LICENSE,THIRD_PARTY_NOTICES.md}` | `GPL-2.0-only` text + OpenSSL linking exception & dependency notices |
@@ -30,15 +31,16 @@ Under `CMAKE_INSTALL_PREFIX` (typically `/usr` for distro packages):
 
 ## 2. Native Linux Distribution Packages
 
-### 2.1 Security Invariant: `jumpup-nethelper.socket` Default Enablement
+### 2.1 Security Invariant: `jumpup` Group Access & `jumpup-nethelper.socket` Default Enablement
 
-`packaging/systemd/jumpup-nethelper.socket` creates `/run/jumpup/nethelper.sock` with `SocketMode=0666` (`Accept=no`), allowing any local user to connect to the privileged helper without an interactive prompt while the socket unit is active. Because of this:
+`packaging/systemd/jumpup-nethelper.socket` creates `/run/jumpup/nethelper.sock` with `SocketUser=root`, `SocketGroup=jumpup`, and `SocketMode=0660` (`Accept=no`), and `jumpup-nethelper` additionally verifies `SO_PEERCRED` peer credentials so only `root`, explicit `--allow-uid` overrides, or members of the `jumpup` system group (provisioned via `/usr/lib/sysusers.d/jumpup.conf`) can connect without an interactive prompt. In addition:
 
 - **No distro package (`PKGBUILD`/`jumpup.install`, `debian/rules` + `postinst`, or `jumpup.spec`) force-enables or force-starts `jumpup-nethelper.socket` on install.**
 - Out of the box, `jumpup` authenticates via **Polkit (`pkexec`)** using `/usr/share/polkit-1/actions/org.jumpup.nethelper.policy` (`auth_admin_keep`).
-- Administrators who want zero-prompt background socket activation can explicitly opt in after installation:
+- Administrators who want zero-prompt background socket activation must explicitly add authorized users to the `jumpup` group and enable the socket unit after installation:
 
 ```bash
+sudo usermod -aG jumpup "$USER"   # log out and back in for group membership to take effect
 sudo systemctl enable --now jumpup-nethelper.socket
 systemctl --user enable --now jumpup.service
 ```
@@ -54,7 +56,7 @@ systemctl --user enable --now jumpup.service
   - `optdepends`: `zenity`, `libnotify`, `mptcpd`
 - **Arch-specific configure flags:** `build()` passes `-DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBEXECDIR=lib -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=OFF`, placing the helper at `/usr/lib/jumpup/jumpup-nethelper` and updating `JUMPUP_NETHELPER_INSTALL_PATH`, `jumpup-nethelper.service` `ExecStart=`, and `org.jumpup.nethelper.policy` `org.freedesktop.policykit.exec.path` accordingly.
 - **Source archive prefix handling:** GitHub tag tarballs extract as `Jumpup-$pkgver/`, so `_jumpup_srcdir()` resolves either `$srcdir/Jumpup-$pkgver` or `$srcdir/$pkgname-$pkgver`.
-- **`systemd` preset & socket activation (`jumpup.install`):** `post_install` / `post_upgrade` refreshes desktop/icon caches and `systemctl daemon-reload`, **does not** enable `jumpup-nethelper.socket`, explains out-of-the-box `pkexec` usage, and prints the opt-in `sudo systemctl enable --now jumpup-nethelper.socket` and `systemctl --user enable --now jumpup.service` commands. `pre_remove` safely stops `jumpup-nethelper.socket` and `jumpup-nethelper.service` if active.
+- **`systemd` preset, `sysusers.d`, & socket activation (`jumpup.install`):** `post_install` / `post_upgrade` ensures the `jumpup` system group exists (`systemd-sysusers` / `groupadd -r jumpup` fallback alongside `/usr/lib/sysusers.d/jumpup.conf`), refreshes desktop/icon caches and `systemctl daemon-reload`, **does not** enable `jumpup-nethelper.socket`, explains out-of-the-box `pkexec` usage, and prints the `sudo usermod -aG jumpup "$USER"` (plus re-login), `sudo systemctl enable --now jumpup-nethelper.socket`, and `systemctl --user enable --now jumpup.service` opt-in commands. `pre_remove` safely stops `jumpup-nethelper.socket` and `jumpup-nethelper.service` if active.
 
 **Local `makepkg` build instructions (isolated staging directory):**
 
@@ -77,10 +79,10 @@ cp packaging/arch/PKGBUILD packaging/arch/jumpup.install "$WORKDIR/"
   - Using `${shlibs:Depends}` automatically resolves distro-specific shared-library SONAME/ABI transitions (such as `t64` time_t suffixes on Ubuntu 24.04+ vs Debian 12) without hardcoding package suffixes.
 - **Build & debhelper rules (`packaging/debian/rules`):**
   - `dh $@ --buildsystem=cmake+ninja`
-  - `override_dh_auto_configure` passes `-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=OFF -DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system -DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user`.
-  - `override_dh_installsystemd` passes `dh_installsystemd --no-enable --no-start` to enforce the `SocketMode=0666` security invariant.
+  - `override_dh_auto_configure` passes `-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DJUMPUP_ENABLE_ENGINE=ON -DJUMPUP_BUILD_TESTS=OFF -DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system -DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user -DJUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d`.
+  - `override_dh_installsystemd` passes `dh_installsystemd --no-enable --no-start` to enforce the `jumpup-nethelper.socket` opt-in security invariant (`SocketGroup=jumpup`, `SocketMode=0660`).
   - `override_dh_shlibdeps` passes `dh_shlibdeps --dpkg-shlibdeps-params=--ignore-missing-info` because `libjumpup_steer.so` (`cmake/steer.cmake`) is an internal unversioned shared library without `SOVERSION` (skipped by `dh_makeshlibs`), while external dependencies (`libtorrent-rasterbar`, `libmnl`, `libnftables`, `libtomlplusplus`, `libsystemd`, `libssl`) still resolve cleanly into `${shlibs:Depends}`.
-- **Maintainer scripts & license:** `packaging/debian/copyright` (DEP-5 `GPL-2.0-only`), `changelog`, and `postinst` / `prerm` / `postrm` (also referenced by `CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA` in `cmake/cpack.cmake`).
+- **Maintainer scripts & license:** `packaging/debian/copyright` (DEP-5 `GPL-2.0-only`), `changelog`, and `postinst` / `prerm` / `postrm` (also referenced by `CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA` in `cmake/cpack.cmake`). On `configure`, `postinst` idempotently provisions the `jumpup` system group (`systemd-sysusers` / `groupadd -r` / `addgroup --system` fallback) and prints the `usermod -aG jumpup "$USER"` + `systemctl enable --now jumpup-nethelper.socket` opt-in instructions.
 
 **Building `.deb` on Debian / Ubuntu (or via CPack `DEB`):**
 
@@ -110,9 +112,9 @@ cpack --config build-deb/CPackConfig.cmake -G DEB
   - `Recommends`: `zenity`, `mptcpd`, `libnotify`
 - **Prep, Build, & Files:**
   - `%prep` uses `%autosetup -n Jumpup-%{version}` to match GitHub tag source archives (`Jumpup-<ver>/`).
-  - `%build` passes `-DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system -DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user` under `%cmake -G Ninja`.
-  - `%install` removes the CMake-installed `LICENSE` copy so `%license LICENSE` owns it cleanly without duplicate-file RPM warnings.
-- **`systemd` preset behavior:** `%post` invokes `%systemd_post jumpup-nethelper.socket jumpup-nethelper.service` and `%systemd_user_post jumpup.service`, `%preun` invokes `%systemd_preun` / `%systemd_user_preun`, and `%postun` invokes `%systemd_postun_with_restart`. Because Fedora's default preset policy leaves non-whitelisted units disabled, `jumpup-nethelper.socket` is not force-enabled or force-started on install.
+  - `%build` passes `-DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system -DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user -DJUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d` under `%cmake -G Ninja`.
+  - `%install` removes the CMake-installed `LICENSE` copy so `%license LICENSE` owns it cleanly without duplicate-file RPM warnings, and `%files` includes `%{_prefix}/lib/sysusers.d/jumpup.conf`.
+- **`systemd` preset & group provisioning:** `%post` idempotently creates the `jumpup` system group (`systemd-sysusers` / `groupadd -r jumpup` fallback) before invoking `%systemd_post jumpup-nethelper.socket jumpup-nethelper.service` and `%systemd_user_post jumpup.service`, `%preun` invokes `%systemd_preun` / `%systemd_user_preun`, and `%postun` invokes `%systemd_postun_with_restart`. Because Fedora's default preset policy leaves non-whitelisted units disabled, `jumpup-nethelper.socket` (`SocketGroup=jumpup`, `SocketMode=0660`) is not force-enabled or force-started on install.
 
 **Building `.rpm` on Fedora:**
 
@@ -148,14 +150,14 @@ rpmbuild -ba ~/rpmbuild/SPECS/jumpup.spec
 
 | Mode | Commands | Tradeoffs |
 |---|---|---|
-| **1. Install host helper (Recommended)** | Extract tarball (or `./JumpUp-*.AppImage --appimage-extract`) and run `sudo ./install-helper.sh` (defaults to `--prefix /usr/local`; supports `--prefix /usr`, `--dry-run`, `--uninstall`). | Installs `jumpup-nethelper`, `/usr/share/polkit-1/actions/org.jumpup.nethelper.policy`, and `/usr/lib/systemd/system/jumpup-nethelper.{service,socket}` without force-enabling the socket. AppImage & portable builds then prompt cleanly via `pkexec` (or allow optional `sudo systemctl enable --now jumpup-nethelper.socket`). |
+| **1. Install host helper (Recommended)** | Extract tarball (or `./JumpUp-*.AppImage --appimage-extract`) and run `sudo ./install-helper.sh` (defaults to `--prefix /usr/local`; supports `--prefix /usr`, `--dry-run`, `--uninstall`). | Installs `jumpup-nethelper`, `/usr/share/polkit-1/actions/org.jumpup.nethelper.policy`, `/usr/lib/systemd/system/jumpup-nethelper.{service,socket}`, and `/usr/lib/sysusers.d/jumpup.conf` (and ensures the `jumpup` system group exists) without force-enabling the socket. AppImage & portable builds then prompt cleanly via `pkexec` (or allow optional `sudo usermod -aG jumpup "$USER"`, re-login, and `sudo systemctl enable --now jumpup-nethelper.socket`). |
 | **2. Manual root helper** | Terminal 1: `sudo <unpacked>/libexec/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock`<br>Terminal 2: `./bin/jumpup --nethelper-sock /tmp/jumpup-nethelper.sock` (or `AppRun --daemon --nethelper-sock ...` / `JUMPUP_NETHELPER_SOCK`). | Zero persistent files installed on the host (`/usr`, `/etc`, `/usr/share/polkit-1`). Helper tears down routes/rules automatically when disconnected. |
 | **3. Extract & grant `CAP_NET_ADMIN`** | Extract tarball (or `--appimage-extract`) and run `sudo setcap cap_net_admin=ep ./bin/jumpup` (or `usr/bin/jumpup`). | **Discouraged** compared to privilege separation because it grants `CAP_NET_ADMIN` directly to `libtorrent` and the HTTP/WebSocket UI process; also breaks if `LD_LIBRARY_PATH` is needed (`AT_SECURE` ignores `LD_LIBRARY_PATH` on capability-elevated binaries, though `$ORIGIN/../lib` `RUNPATH` still resolves `libjumpup_steer.so`). |
 
 ### 3.3 Portable Tarball (`packaging/portable/build_portable.sh`)
 
 - Configures with `-DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_LIBEXECDIR=libexec` so `libjumpup_steer.so` always lands in `lib/` (never `lib/x86_64-linux-gnu/` on multiarch hosts) and `bin/jumpup` preserves `RUNPATH=$ORIGIN/../lib`.
-- Stages `jumpup-<ver>-linux-<arch>/` with `bin/{jumpup,jumpup-launch}`, `lib/libjumpup_steer.so`, `libexec/jumpup/jumpup-nethelper`, `lib/systemd/{system,user}/...`, `share/...`, `install-helper.sh`, and `README-PORTABLE.txt`, producing `jumpup-<ver>-linux-<arch>.tar.xz`.
+- Stages `jumpup-<ver>-linux-<arch>/` with `bin/{jumpup,jumpup-launch}`, `lib/libjumpup_steer.so`, `libexec/jumpup/jumpup-nethelper`, `lib/systemd/{system,user}/...`, `lib/sysusers.d/jumpup.conf`, `share/...`, `install-helper.sh`, and `README-PORTABLE.txt`, producing `jumpup-<ver>-linux-<arch>.tar.xz`.
 - **Shared-library ABI assumption:** Because `build_portable.sh` does **not** bundle third-party `.so` dependencies, extracted portable tarballs assume ABI-compatible host runtime libraries (`libtorrent-rasterbar`, `libmnl`, `libnftables`, `tomlplusplus`, `systemd-libs`, `openssl`, `boost-libs`).
 
 ### 3.4 AppImage (`packaging/appimage/AppRun`, `packaging/appimage/build_appimage.sh`)
@@ -179,6 +181,7 @@ The release workflow runs on `v*` tag pushes and manual `workflow_dispatch` (wit
    - `build-windows` (`windows-latest`, MSVC + `vcpkg` `engine` feature, **Beta / Preview**): Builds with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "NSIS;ZIP"` to produce unsigned `.exe` and `.zip` packages. *(`NOT TESTED` locally on Linux host.)*
    - `build-macos` (`macos-latest`, AppleClang + Homebrew, **Beta / Preview**): Installs `boost`, `openssl@3`, `libtorrent-rasterbar`, `tomlplusplus`, `googletest`, builds `JumpUp.app` with `JUMPUP_ENABLE_ENGINE=ON`, runs `ctest`, and runs `cpack -G "DragNDrop;TGZ"` to produce ad-hoc signed `.dmg` and `.tar.gz` packages. *(`NOT TESTED` locally on Linux host.)*
 3. **`publish-release`:** Downloads all 6 job artifacts, bundles `Jumpup-${VERSION}-source.tar.gz`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` (`GPL-2.0-only` §3), generates and verifies `SHA256SUMS` (`sha256sum -c SHA256SUMS`), uploads the combined `jumpup-release-bundle` artifact, and publishes the GitHub Release via `softprops/action-gh-release@v2` on `refs/tags/v*` pushes.
+4. **`publish-repos` (on `refs/tags/v*`):** Updates the `repo` branch with APT (`apt/`), DNF/RPM (`rpm/x86_64/`), Arch Pacman (`arch/x86_64/`), and macOS Homebrew Cask (`homebrew/Casks/jumpup.rb`) metadata so users can install via `sudo apt install jumpup`, `sudo pacman -S jumpup`, or `sudo dnf install jumpup` once a `v*` tag has been released.
 
 ---
 

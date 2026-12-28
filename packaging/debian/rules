@@ -12,7 +12,8 @@ override_dh_auto_configure:
 		-DJUMPUP_ENABLE_ENGINE=ON \
 		-DJUMPUP_BUILD_TESTS=OFF \
 		-DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system \
-		-DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user
+		-DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user \
+		-DJUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d
 
 override_dh_auto_test:
 

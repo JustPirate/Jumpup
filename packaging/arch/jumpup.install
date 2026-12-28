@@ -1,4 +1,13 @@
 post_install() {
+    if ! getent group jumpup >/dev/null 2>&1; then
+        if command -v systemd-sysusers >/dev/null 2>&1 && [ -f /usr/lib/sysusers.d/jumpup.conf ]; then
+            systemd-sysusers /usr/lib/sysusers.d/jumpup.conf >/dev/null 2>&1 || true
+        fi
+        if ! getent group jumpup >/dev/null 2>&1 && command -v groupadd >/dev/null 2>&1; then
+            groupadd -r jumpup >/dev/null 2>&1 || true
+        fi
+    fi
+
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
     fi
@@ -8,10 +17,12 @@ post_install() {
 
     cat <<'EOF'
 ==> JumpUp privilege separation notes:
-  - By default, jumpup-nethelper.socket is NOT enabled (SocketMode=0666 allows
-    local unprivileged connections while active). Out of the box, jumpup uses
-    Polkit (pkexec) when configuring multi-WAN routing and nftables rules.
+  - By default, jumpup-nethelper.socket is NOT enabled. Out of the box, jumpup
+    uses Polkit (pkexec) when configuring multi-WAN routing and nftables rules.
+  - When enabled, jumpup-nethelper.socket restricts /run/jumpup/nethelper.sock
+    to root and members of the 'jumpup' group (SocketGroup=jumpup, SocketMode=0660).
   - To opt in to zero-prompt socket activation (Arch systemd preset note):
+      sudo usermod -aG jumpup "$USER"   # then log out and back in
       sudo systemctl enable --now jumpup-nethelper.socket
   - To start the unprivileged JumpUp daemon automatically on user login:
       systemctl --user enable --now jumpup.service

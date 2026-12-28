@@ -6,7 +6,9 @@ Documentation=https://github.com/JustPirate/Jumpup
 ListenStream=/run/jumpup/nethelper.sock
 RuntimeDirectory=jumpup
 RuntimeDirectoryMode=0755
-SocketMode=0666
+SocketUser=root
+SocketGroup=jumpup
+SocketMode=0660
 Accept=no
 
 [Install]

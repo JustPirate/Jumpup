@@ -163,6 +163,7 @@ for _req in \
     "usr/bin/jumpup-launch" \
     "usr/lib/libjumpup_steer.so" \
     "usr/libexec/jumpup/jumpup-nethelper" \
+    "usr/lib/sysusers.d/jumpup.conf" \
     "usr/share/applications/jumpup.desktop" \
     "usr/share/icons/hicolor/scalable/apps/jumpup.svg" \
     "usr/share/licenses/jumpup/LICENSE"

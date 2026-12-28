@@ -628,3 +628,115 @@ jobs:
         with:
           files: release-assets/*
           generate_release_notes: true
+
+  publish-repos:
+    needs:
+      - publish-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Linux package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: pkg-assets
+          merge-multiple: true
+
+      - name: Install repository metadata tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c
+
+      - name: Fetch or initialize repo branch
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${REPO_SLUG}.git"
+          if git ls-remote --exit-code --heads "$REPO_URL" repo >/dev/null 2>&1; then
+            git clone --branch repo --single-branch --depth 1 "$REPO_URL" repo-tree
+          else
+            mkdir -p repo-tree
+            git -C repo-tree init -b repo
+            git -C repo-tree remote add origin "$REPO_URL"
+          fi
+
+      - name: Update APT, DNF/RPM, and Arch Pacman repositories
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="${REF_NAME#v}"
+
+          # 1. APT repository (Debian / Ubuntu)
+          mkdir -p repo-tree/apt
+          cp pkg-assets/*.deb repo-tree/apt/
+          (
+            cd repo-tree/apt
+            dpkg-scanpackages --multiversion . /dev/null > Packages
+            gzip -k -f Packages
+            apt-ftparchive -o APT::FTPArchive::Release::Origin="JumpUp" \
+              -o APT::FTPArchive::Release::Label="JumpUp" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release . > Release
+          )
+
+          # 2. DNF / YUM repository (Fedora)
+          mkdir -p repo-tree/rpm/x86_64
+          find pkg-assets -maxdepth 1 -name '*.rpm' ! -name '*.src.rpm' -exec cp {} repo-tree/rpm/x86_64/ \;
+          createrepo_c --update repo-tree/rpm/x86_64
+
+          # 3. Pacman repository (Arch Linux)
+          mkdir -p repo-tree/arch/x86_64
+          cp pkg-assets/*.pkg.tar.zst repo-tree/arch/x86_64/
+          docker run --rm -v "$PWD/repo-tree/arch/x86_64:/repo" -w /repo archlinux:latest \
+            bash -c 'set -euo pipefail; repo-add jumpup.db.tar.gz *.pkg.tar.zst'
+          # Replace symlinks with real files because raw.githubusercontent.com serves symlinks as text
+          (
+            cd repo-tree/arch/x86_64
+            rm -f jumpup.db jumpup.files
+            cp jumpup.db.tar.gz jumpup.db
+            cp jumpup.files.tar.gz jumpup.files
+          )
+
+          # 4. Homebrew Cask (macOS Beta)
+          DMG_FILE="$(find pkg-assets -maxdepth 1 -name '*.dmg' -print -quit || true)"
+          if [ -n "$DMG_FILE" ]; then
+            DMG_NAME="$(basename "$DMG_FILE")"
+            DMG_SHA="$(sha256sum "$DMG_FILE" | awk '{print $1}')"
+            mkdir -p repo-tree/homebrew/Casks
+            cat > repo-tree/homebrew/Casks/jumpup.rb <<EOF
+          cask "jumpup" do
+            version "${VERSION}"
+            sha256 "${DMG_SHA}"
+
+            url "https://github.com/${REPO_SLUG}/releases/download/v#{version}/${DMG_NAME}"
+            name "JumpUp"
+            desc "Multi-WAN BitTorrent client"
+            homepage "https://github.com/${REPO_SLUG}"
+
+            app "JumpUp.app"
+          end
+          EOF
+          fi
+
+      - name: Push updated package repositories to repo branch
+        run: |
+          set -euo pipefail
+          cd repo-tree
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No repository changes to push."
+            exit 0
+          fi
+          git commit -m "Update package repositories for release"
+          git push -u origin repo

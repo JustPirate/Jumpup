@@ -51,7 +51,8 @@ and a privilege-separated network helper.
     -DJUMPUP_ENABLE_ENGINE=ON \
     -DJUMPUP_BUILD_TESTS=OFF \
     -DJUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system \
-    -DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user
+    -DJUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user \
+    -DJUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d
 %cmake_build
 
 %install
@@ -61,12 +62,15 @@ rm -f %{buildroot}%{_datadir}/licenses/%{name}/THIRD_PARTY_NOTICES.md
 rmdir %{buildroot}%{_datadir}/licenses/%{name} 2>/dev/null || true
 
 %post
-# Security note: jumpup-nethelper.socket uses SocketMode=0666.
+# Security note: jumpup-nethelper.socket uses SocketGroup=jumpup and
+# SocketMode=0660 to restrict socket access to root and 'jumpup' group members.
 # %%systemd_post follows Fedora vendor presets (disabled by default) and never
 # force-enables or force-starts the socket unconditionally. Out of the box,
 # jumpup uses Polkit (pkexec). Admins may opt in via:
+#   sudo usermod -aG jumpup "$USER"   # then log out and back in
 #   sudo systemctl enable --now jumpup-nethelper.socket
 #   systemctl --user enable --now jumpup.service
+getent group jumpup >/dev/null 2>&1 || systemd-sysusers %{_prefix}/lib/sysusers.d/jumpup.conf >/dev/null 2>&1 || groupadd -r jumpup >/dev/null 2>&1 || :
 %systemd_post jumpup-nethelper.socket jumpup-nethelper.service
 %systemd_user_post jumpup.service
 
@@ -88,6 +92,7 @@ rmdir %{buildroot}%{_datadir}/licenses/%{name} 2>/dev/null || true
 %{_prefix}/lib/systemd/system/jumpup-nethelper.socket
 %{_prefix}/lib/systemd/system/jumpup-nethelper.service
 %{_prefix}/lib/systemd/user/jumpup.service
+%{_prefix}/lib/sysusers.d/jumpup.conf
 %{_datadir}/polkit-1/actions/org.jumpup.nethelper.policy
 %{_datadir}/applications/jumpup.desktop
 %{_datadir}/icons/hicolor/scalable/apps/jumpup.svg

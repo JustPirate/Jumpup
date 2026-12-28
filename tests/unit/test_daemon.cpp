@@ -1109,6 +1109,7 @@ TEST(DaemonNethelperTest,
     jumpup::nethelper::NethelperServerOptions sopts{};
     sopts.mode = jumpup::nethelper::NethelperServerOptions::Mode::UnixSocket;
     sopts.socket_path = sock_path;
+    sopts.enforce_peer_uid_policy = false;
     jumpup::nethelper::NethelperServer server(backend, sopts);
     ASSERT_TRUE(server.start().has_value());
 
@@ -1201,6 +1202,54 @@ TEST(DaemonNethelperTest,
     ASSERT_TRUE(WIFEXITED(status));
     EXPECT_EQ(WEXITSTATUS(status), 77);
 #endif
+}
+
+TEST(DaemonNethelperTest,
+     UnauthorizedNethelperClientReturnsEpermWithGroupHint) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "Requires non-root UID to exercise SO_PEERCRED denial";
+    }
+
+    ScopedTempDir tmp("nh_unauth");
+    const auto sock_path = tmp.path / "nh.sock";
+
+    auto backend = std::make_shared<MockNethelperBackend>();
+    jumpup::nethelper::NethelperServerOptions sopts{};
+    sopts.mode = jumpup::nethelper::NethelperServerOptions::Mode::UnixSocket;
+    sopts.socket_path = sock_path;
+    sopts.enforce_peer_uid_policy = true;
+    sopts.allowed_group = "jumpup";
+    sopts.group_lookup_fn = [](std::string_view,
+                               uint32_t,
+                               std::optional<uint32_t>) {
+        return jumpup::nethelper::GroupLookupResult{true, 99999u, false};
+    };
+    jumpup::nethelper::NethelperServer server(backend, sopts);
+    ASSERT_TRUE(server.start().has_value());
+
+    jumpup::config::JumpUpConfig cfg{};
+    cfg.general.save_dir = (tmp.path / "dl").string();
+    cfg.general.listen_port = 0;
+    cfg.general.enable_dht = false;
+    cfg.ui.bind = "127.0.0.1";
+    cfg.ui.port = 18081;
+
+    jumpup::app::DaemonRuntimeOptions rt_opts{};
+    rt_opts.enable_platform_route_antileak = true;
+    rt_opts.enable_nethelper = true;
+    rt_opts.nethelper_socket_path = sock_path;
+    rt_opts.allow_pkexec_fallback = false;
+
+    jumpup::app::DaemonRunner runner(rt_opts);
+    const auto start_res = runner.start(cfg);
+    server.stop();
+
+    ASSERT_FALSE(start_res.has_value());
+    EXPECT_EQ(start_res.error().err_no, EPERM);
+    EXPECT_NE(start_res.error().message.find("jumpup-nethelper.socket"),
+              std::string::npos);
+    EXPECT_NE(start_res.error().message.find("sudo usermod -aG jumpup"),
+              std::string::npos);
 }
 
 #endif

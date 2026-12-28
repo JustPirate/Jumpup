@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <grp.h>
 #include <iostream>
 #include <libmnl/libmnl.h>
 #include <limits>
@@ -89,6 +90,40 @@ bool parse_strict_u32(std::string_view s, uint32_t& out) noexcept {
     }
     out = static_cast<uint32_t>(val);
     return true;
+}
+
+bool is_valid_group_name(std::string_view s) noexcept {
+    if (s.empty()) {
+        return false;
+    }
+    for (const char ch : s) {
+        const auto uch = static_cast<unsigned char>(ch);
+        if (ch == '\0' || std::iscntrl(uch) != 0 || std::isspace(uch) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool system_group_exists(const std::string& group_name) noexcept {
+    if (group_name.empty()) {
+        return false;
+    }
+    std::vector<char> buf(4096);
+    struct group grp{};
+    struct group* res = nullptr;
+    while (true) {
+        const int rc = ::getgrnam_r(group_name.c_str(), &grp, buf.data(),
+                                    buf.size(), &res);
+        if (rc == 0) {
+            return res != nullptr;
+        }
+        if (rc == ERANGE && buf.size() < 1024u * 1024u) {
+            buf.resize(buf.size() * 2u);
+            continue;
+        }
+        return false;
+    }
 }
 
 bool detect_cap_net_admin() noexcept {
@@ -871,7 +906,9 @@ void print_help(std::string_view prog) {
               << "  --systemd             Use systemd socket activation (LISTEN_PID/LISTEN_FDS)\n"
               << "  --stdio               Serve single NDJSON session over stdin/stdout\n"
               << "  --idle-exit-sec <N>   Exit cleanly after N seconds idle (default: 30 with --systemd, 0 otherwise)\n"
-              << "  --allow-uid <uid>     Allow specific system UID (< 1000) to connect\n"
+              << "  --allow-uid <uid>     Allow specific UID to connect\n"
+              << "  --allow-group <name>  Allow members of POSIX group on socket (default: "
+              << nethelper::kDefaultSocketGroup << ")\n"
               << "  -v, --version         Print version and exit\n"
               << "  -h, --help            Print this help and exit\n";
 }
@@ -998,6 +1035,22 @@ int main(int argc, char** argv) {
             opts.allowed_uids.push_back(uid);
             continue;
         }
+        if (arg == "--allow-group") {
+            if (i + 1 >= argc || argv[i + 1] == nullptr) {
+                std::cerr
+                    << "jumpup-nethelper: --allow-group requires a group name\n";
+                return 2;
+            }
+            const std::string_view gname(argv[++i]);
+            if (!is_valid_group_name(gname)) {
+                std::cerr
+                    << "jumpup-nethelper: invalid --allow-group value\n";
+                return 2;
+            }
+            opts.allowed_group = std::string(gname);
+            opts.require_socket_group_chown = true;
+            continue;
+        }
         std::cerr << "jumpup-nethelper: unknown option '" << arg << "'\n";
         return 2;
     }
@@ -1065,6 +1118,14 @@ int main(int argc, char** argv) {
         std::cerr << "jumpup-nethelper: RouteManager::create_linux failed: "
                   << mgr_res.error().message << "\n";
         return 1;
+    }
+
+    if (opts.mode == nethelper::NethelperServerOptions::Mode::UnixSocket &&
+        !opts.require_socket_group_chown && !opts.allowed_group.empty() &&
+        ::geteuid() == 0 && !system_group_exists(opts.allowed_group)) {
+        std::cerr << "jumpup-nethelper: warning: group '" << opts.allowed_group
+                  << "' does not exist; socket will remain restricted to root "
+                     "(mode 0600)\n";
     }
 
     auto backend =

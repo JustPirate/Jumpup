@@ -6,8 +6,10 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits>
 #include <poll.h>
+#include <pwd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -19,6 +21,116 @@ namespace jumpup::nethelper {
 namespace {
 
 constexpr std::size_t kMaxTxBufferBytes = 1024u * 1024u;
+constexpr std::size_t kMaxPosixLookupBufBytes = 1024u * 1024u;
+
+bool posix_lookup_group_gid(std::string_view group_name,
+                            gid_t& out_gid) noexcept {
+    if (group_name.empty() ||
+        group_name.find('\0') != std::string_view::npos) {
+        return false;
+    }
+    try {
+        std::string gname(group_name);
+        long sys_sz = ::sysconf(_SC_GETGR_R_SIZE_MAX);
+        std::size_t buf_sz =
+            (sys_sz > 0) ? static_cast<std::size_t>(sys_sz) : 4096u;
+        buf_sz = std::clamp<std::size_t>(buf_sz, 1024u, kMaxPosixLookupBufBytes);
+
+        std::vector<char> buf(buf_sz);
+        struct group grp{};
+        struct group* res = nullptr;
+        while (true) {
+            const int rc = ::getgrnam_r(gname.c_str(), &grp, buf.data(),
+                                        buf.size(), &res);
+            if (rc == 0) {
+                if (res != nullptr) {
+                    out_gid = res->gr_gid;
+                    return true;
+                }
+                return false;
+            }
+            if (rc == ERANGE && buf.size() < kMaxPosixLookupBufBytes) {
+                buf.resize(std::min(buf.size() * 2u, kMaxPosixLookupBufBytes));
+                continue;
+            }
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+}
+
+GroupLookupResult posix_lookup_group_membership(
+    std::string_view group_name,
+    uint32_t peer_uid,
+    std::optional<uint32_t> peer_gid) noexcept {
+    GroupLookupResult out{};
+    gid_t target_gid = 0;
+    if (!posix_lookup_group_gid(group_name, target_gid)) {
+        return out;
+    }
+    out.group_exists = true;
+    out.group_gid = static_cast<uint32_t>(target_gid);
+
+    if (peer_gid.has_value() && *peer_gid == out.group_gid) {
+        out.user_in_group = true;
+        return out;
+    }
+
+    try {
+        long sys_sz = ::sysconf(_SC_GETPW_R_SIZE_MAX);
+        std::size_t buf_sz =
+            (sys_sz > 0) ? static_cast<std::size_t>(sys_sz) : 4096u;
+        buf_sz = std::clamp<std::size_t>(buf_sz, 1024u, kMaxPosixLookupBufBytes);
+
+        std::vector<char> buf(buf_sz);
+        struct passwd pwd{};
+        struct passwd* res = nullptr;
+        while (true) {
+            const int rc = ::getpwuid_r(static_cast<uid_t>(peer_uid), &pwd,
+                                        buf.data(), buf.size(), &res);
+            if (rc == 0) {
+                break;
+            }
+            if (rc == ERANGE && buf.size() < kMaxPosixLookupBufBytes) {
+                buf.resize(std::min(buf.size() * 2u, kMaxPosixLookupBufBytes));
+                continue;
+            }
+            return out;
+        }
+        if (res == nullptr || res->pw_name == nullptr) {
+            return out;
+        }
+        if (res->pw_gid == target_gid) {
+            out.user_in_group = true;
+            return out;
+        }
+
+        int ngroups = 32;
+        std::vector<gid_t> groups(static_cast<std::size_t>(ngroups));
+        int grc = ::getgrouplist(res->pw_name, res->pw_gid, groups.data(),
+                                 &ngroups);
+        if (grc < 0 && ngroups > 0 && ngroups <= 65536) {
+            groups.resize(static_cast<std::size_t>(ngroups));
+            grc = ::getgrouplist(res->pw_name, res->pw_gid, groups.data(),
+                                 &ngroups);
+        }
+        if (grc >= 0 && ngroups > 0) {
+            const auto count =
+                std::min<std::size_t>(static_cast<std::size_t>(ngroups),
+                                      groups.size());
+            for (std::size_t i = 0; i < count; ++i) {
+                if (groups[i] == target_gid) {
+                    out.user_in_group = true;
+                    break;
+                }
+            }
+        }
+    } catch (...) {
+        out.user_in_group = false;
+    }
+    return out;
+}
 
 int set_nonblock_cloexec(int fd) noexcept {
     const int fd_flags = ::fcntl(fd, F_GETFD, 0);
@@ -127,16 +239,47 @@ NethelperServer::~NethelperServer() {
     stop();
 }
 
-bool NethelperServer::is_peer_uid_authorized(uint32_t uid) const noexcept {
+bool NethelperServer::is_peer_authorized(uint32_t uid,
+                                         std::optional<uint32_t> gid,
+                                         bool is_socket) const noexcept {
     if (!options_.enforce_peer_uid_policy) {
         return true;
     }
-    if (uid == 0u || uid >= 1000u) {
+    if (uid == 0u) {
         return true;
     }
-    return std::find(options_.allowed_uids.begin(),
-                     options_.allowed_uids.end(),
-                     uid) != options_.allowed_uids.end();
+    if (std::find(options_.allowed_uids.begin(),
+                  options_.allowed_uids.end(),
+                  uid) != options_.allowed_uids.end()) {
+        return true;
+    }
+    if (!is_socket) {
+        return uid >= 1000u;
+    }
+    if (options_.allowed_group.empty() ||
+        options_.allowed_group.find('\0') != std::string::npos) {
+        return false;
+    }
+    try {
+        const GroupLookupResult res =
+            options_.group_lookup_fn
+                ? options_.group_lookup_fn(options_.allowed_group, uid, gid)
+                : posix_lookup_group_membership(options_.allowed_group, uid,
+                                                gid);
+        if (!res.group_exists) {
+            return false;
+        }
+        if (gid.has_value() && *gid == res.group_gid) {
+            return true;
+        }
+        return res.user_in_group;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool NethelperServer::is_peer_uid_authorized(uint32_t uid) const noexcept {
+    return is_peer_authorized(uid, std::nullopt, true);
 }
 
 common::Result<void> NethelperServer::create_wake_pipe() {
@@ -157,6 +300,10 @@ common::Result<void> NethelperServer::prepare_unix_socket() {
     if (options_.socket_path.empty()) {
         return common::Result<void>::err(
             EINVAL, "nethelper socket_path must not be empty");
+    }
+    if (options_.allowed_group.find('\0') != std::string::npos) {
+        return common::Result<void>::err(
+            EINVAL, "nethelper allowed_group must not contain NUL");
     }
     const std::string path_str = options_.socket_path.string();
     struct sockaddr_un addr{};
@@ -239,7 +386,64 @@ common::Result<void> NethelperServer::prepare_unix_socket() {
         return common::Result<void>::err(
             common::Error::from_errno(saved, "bind(" + path_str + ")"));
     }
-    (void)::chmod(path_str.c_str(), static_cast<mode_t>(options_.socket_mode));
+
+    if (::chmod(path_str.c_str(), 0600) != 0) {
+        const int saved = errno;
+        ::close(lfd);
+        (void)::unlink(path_str.c_str());
+        return common::Result<void>::err(
+            common::Error::from_errno(saved, "chmod(0600, " + path_str + ")"));
+    }
+
+    struct stat post_st{};
+    if (::lstat(path_str.c_str(), &post_st) != 0) {
+        const int saved = errno;
+        ::close(lfd);
+        return common::Result<void>::err(
+            common::Error::from_errno(saved, "lstat(" + path_str + ")"));
+    }
+    if (!S_ISSOCK(post_st.st_mode)) {
+        ::close(lfd);
+        return common::Result<void>::err(
+            EEXIST, "bound path is not a socket: " + path_str);
+    }
+
+    mode_t target_mode = static_cast<mode_t>(options_.socket_mode);
+    if (!options_.allowed_group.empty()) {
+        gid_t group_gid = 0;
+        if (posix_lookup_group_gid(options_.allowed_group, group_gid)) {
+            if (::lchown(path_str.c_str(), static_cast<uid_t>(-1),
+                         group_gid) != 0) {
+                const int saved = errno;
+                if (options_.require_socket_group_chown || ::geteuid() == 0) {
+                    ::close(lfd);
+                    (void)::unlink(path_str.c_str());
+                    return common::Result<void>::err(
+                        common::Error::from_errno(
+                            saved, "lchown(" + path_str + ")"));
+                }
+                target_mode = 0600;
+            }
+        } else {
+            if (options_.require_socket_group_chown) {
+                ::close(lfd);
+                (void)::unlink(path_str.c_str());
+                return common::Result<void>::err(
+                    ENOENT,
+                    "socket group '" + options_.allowed_group +
+                        "' does not exist");
+            }
+            target_mode = 0600;
+        }
+    }
+
+    if (::chmod(path_str.c_str(), target_mode) != 0) {
+        const int saved = errno;
+        ::close(lfd);
+        (void)::unlink(path_str.c_str());
+        return common::Result<void>::err(
+            common::Error::from_errno(saved, "chmod(" + path_str + ")"));
+    }
 
     if (::listen(lfd, 16) != 0) {
         const int saved = errno;
@@ -296,7 +500,8 @@ common::Result<void> NethelperServer::prepare_stdio() {
     conn->peer_uid = options_.stdio_peer_uid.value_or(
         static_cast<uint32_t>(::getuid()));
     conn->peer_pid = static_cast<uint32_t>(::getpid());
-    conn->peer_authorized = is_peer_uid_authorized(conn->peer_uid);
+    conn->peer_authorized =
+        is_peer_authorized(conn->peer_uid, std::nullopt, false);
     clients_.push_back(std::move(conn));
     return common::Result<void>::ok();
 }
@@ -460,7 +665,9 @@ void NethelperServer::accept_pending_clients() {
         struct ucred cred{};
         socklen_t cred_len = sizeof(cred);
         if (::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 ||
-            cred_len != sizeof(cred)) {
+            cred_len != sizeof(cred) ||
+            cred.uid == static_cast<uid_t>(-1) ||
+            cred.gid == static_cast<gid_t>(-1)) {
             ::close(cfd);
             continue;
         }
@@ -472,7 +679,8 @@ void NethelperServer::accept_pending_clients() {
         conn->is_socket = true;
         conn->peer_uid = static_cast<uint32_t>(cred.uid);
         conn->peer_pid = static_cast<uint32_t>(cred.pid);
-        conn->peer_authorized = is_peer_uid_authorized(conn->peer_uid);
+        conn->peer_authorized = is_peer_authorized(
+            conn->peer_uid, static_cast<uint32_t>(cred.gid), true);
         clients_.push_back(std::move(conn));
     }
 }
@@ -512,9 +720,22 @@ ResponseMessage NethelperServer::dispatch_request(ClientConn& conn,
 
     if (!conn.peer_authorized) {
         resp.ok = false;
-        resp.error = common::Error{
-            EPERM, "peer UID " + std::to_string(conn.peer_uid) +
-                       " is not authorized to access jumpup-nethelper"};
+        if (conn.is_socket) {
+            const std::string group_label =
+                options_.allowed_group.empty() ? std::string("<none>")
+                                               : options_.allowed_group;
+            resp.error = common::Error{
+                EPERM,
+                "peer UID " + std::to_string(conn.peer_uid) +
+                    " is not authorized to access jumpup-nethelper (must be "
+                    "root or member of '" +
+                    group_label + "' group)"};
+        } else {
+            resp.error = common::Error{
+                EPERM,
+                "peer UID " + std::to_string(conn.peer_uid) +
+                    " is not authorized to access jumpup-nethelper"};
+        }
         close_after_flush = true;
         return resp;
     }

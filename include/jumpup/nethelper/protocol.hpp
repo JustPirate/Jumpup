@@ -28,6 +28,8 @@ inline constexpr std::size_t kMaxAntileakIfaces = 64u;
 inline constexpr std::size_t kMaxMptcpEndpoints = 32u;
 inline constexpr std::size_t kMaxMptcpSubflows = 32u;
 inline constexpr const char* kDefaultSocketPath = "/run/jumpup/nethelper.sock";
+inline constexpr const char* kDefaultSocketGroup = "jumpup";
+inline constexpr uint32_t kDefaultSocketMode = 0660u;
 inline constexpr std::chrono::milliseconds kDefaultRpcTimeout{5000};
 inline constexpr std::chrono::milliseconds kPkexecPingTimeout{60000};
 

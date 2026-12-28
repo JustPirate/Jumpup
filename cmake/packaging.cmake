@@ -8,6 +8,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "Installation directory for systemd system units (relative to CMAKE_INSTALL_PREFIX)")
     set(JUMPUP_SYSTEMD_USER_UNIT_DIR "lib/systemd/user" CACHE STRING
         "Installation directory for systemd user units (relative to CMAKE_INSTALL_PREFIX)")
+    set(JUMPUP_SYSTEMD_SYSUSERS_DIR "lib/sysusers.d" CACHE STRING
+        "Installation directory for systemd sysusers.d configs (relative to CMAKE_INSTALL_PREFIX)")
 
     file(MAKE_DIRECTORY
         "${_jumpup_pkg_bin}/bin"
@@ -62,6 +64,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 
     file(COPY_FILE
+        "${_jumpup_pkg_src}/systemd/jumpup.sysusers.conf"
+        "${_jumpup_pkg_bin}/systemd/jumpup.conf"
+    )
+    file(CHMOD
+        "${_jumpup_pkg_bin}/systemd/jumpup.conf"
+        PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+    )
+
+    file(COPY_FILE
         "${_jumpup_pkg_src}/icons/jumpup.svg"
         "${_jumpup_pkg_bin}/icons/jumpup.svg"
     )
@@ -72,6 +83,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${_jumpup_pkg_src}/systemd/jumpup-nethelper.socket"
+        "${_jumpup_pkg_src}/systemd/jumpup.sysusers.conf"
         "${_jumpup_pkg_src}/icons/jumpup.svg"
     )
 
@@ -100,6 +112,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES
         "${_jumpup_pkg_bin}/systemd/jumpup.service"
         DESTINATION "${JUMPUP_SYSTEMD_USER_UNIT_DIR}"
+    )
+
+    install(FILES
+        "${_jumpup_pkg_bin}/systemd/jumpup.conf"
+        DESTINATION "${JUMPUP_SYSTEMD_SYSUSERS_DIR}"
     )
 
     install(FILES

@@ -13,11 +13,13 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <grp.h>
 #include <memory>
 #include <mutex>
 #include <poll.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -461,15 +463,21 @@ TEST(NethelperServerClientTest, RoundtripRoutesAntileakAndMptcp) {
 TEST(NethelperSecurityTest, RejectsStrictUnmarkedAndUidSpoofAndLowSystemUids) {
     auto backend = std::make_shared<MockNethelperBackend>();
 
-    // Verify UID policy predicate directly
+    // Verify UID/group policy predicate directly (hermetic missing-group mock)
     {
         NethelperServerOptions pol_opts{};
         pol_opts.enforce_peer_uid_policy = true;
         pol_opts.allowed_uids = {420u};
+        pol_opts.group_lookup_fn = [](std::string_view,
+                                      uint32_t,
+                                      std::optional<uint32_t>) {
+            return GroupLookupResult{false, 0u, false};
+        };
         NethelperServer srv(backend, pol_opts);
         EXPECT_TRUE(srv.is_peer_uid_authorized(0u));
         EXPECT_TRUE(srv.is_peer_uid_authorized(420u));
-        EXPECT_TRUE(srv.is_peer_uid_authorized(1000u));
+        EXPECT_FALSE(srv.is_peer_uid_authorized(1000u));
+        EXPECT_TRUE(srv.is_peer_authorized(1000u, std::nullopt, false));
         EXPECT_FALSE(srv.is_peer_uid_authorized(1u));
         EXPECT_FALSE(srv.is_peer_uid_authorized(500u));
         EXPECT_FALSE(srv.is_peer_uid_authorized(999u));
@@ -595,6 +603,258 @@ TEST(NethelperSecurityTest, RejectsStrictUnmarkedAndUidSpoofAndLowSystemUids) {
         client->close();
         server.stop();
         EXPECT_EQ(backend->apply_count, baseline_apply + 2);
+    }
+}
+
+TEST(NethelperSecurityTest, SocketGroupAuthorizationPolicyAndFailClosed) {
+    auto backend = std::make_shared<MockNethelperBackend>();
+
+    // 1. Missing 'jumpup' group -> fail-closed for UID >= 1000, allow root/allowed_uids
+    {
+        NethelperServerOptions opts{};
+        opts.enforce_peer_uid_policy = true;
+        opts.allowed_group = "jumpup";
+        opts.allowed_uids = {420u};
+        opts.group_lookup_fn = [](std::string_view,
+                                  uint32_t,
+                                  std::optional<uint32_t>) {
+            return GroupLookupResult{false, 0u, false};
+        };
+        NethelperServer srv(backend, opts);
+        EXPECT_TRUE(srv.is_peer_authorized(0u, 0u, true));
+        EXPECT_TRUE(srv.is_peer_authorized(420u, std::nullopt, true));
+        EXPECT_FALSE(srv.is_peer_authorized(1000u, 1000u, true));
+        EXPECT_FALSE(srv.is_peer_uid_authorized(1000u));
+    }
+
+    // 2. is_peer_uid_authorized(uid) must pass std::nullopt for peer_gid
+    //    (must never collide with group_gid == 0).
+    {
+        std::optional<uint32_t> observed_gid = 12345u;
+        NethelperServerOptions opts{};
+        opts.enforce_peer_uid_policy = true;
+        opts.allowed_group = "root";
+        opts.group_lookup_fn = [&](std::string_view,
+                                   uint32_t,
+                                   std::optional<uint32_t> peer_gid) {
+            observed_gid = peer_gid;
+            return GroupLookupResult{true, 0u, false};
+        };
+        NethelperServer srv(backend, opts);
+        EXPECT_FALSE(srv.is_peer_uid_authorized(1000u));
+        EXPECT_FALSE(observed_gid.has_value());
+    }
+
+    // 3. Empty allowed_group is fail-closed for sockets when policy enforced.
+    {
+        NethelperServerOptions opts{};
+        opts.enforce_peer_uid_policy = true;
+        opts.allowed_group.clear();
+        NethelperServer srv(backend, opts);
+        EXPECT_FALSE(srv.is_peer_authorized(1000u, 1000u, true));
+        EXPECT_TRUE(srv.is_peer_authorized(0u, 0u, true));
+    }
+
+    // 4. Hermetic AF_UNIX socket tests via group_lookup_fn
+    if (::geteuid() != 0) {
+        // 4a. Missing group over real AF_UNIX socket -> EPERM + close
+        {
+            ScopedTempDir tmp("sec_missing_grp");
+            const auto sock_path = tmp.path / "nh.sock";
+            NethelperServerOptions opts{};
+            opts.socket_path = sock_path;
+            opts.enforce_peer_uid_policy = true;
+            opts.allowed_group = "jumpup_nonexistent_group_verify_failclosed";
+            opts.group_lookup_fn = [](std::string_view,
+                                      uint32_t,
+                                      std::optional<uint32_t>) {
+                return GroupLookupResult{false, 0u, false};
+            };
+            NethelperServer srv(backend, opts);
+            ASSERT_TRUE(srv.start().has_value());
+
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+            auto client = c_res.value();
+            const auto p = client->ping();
+            EXPECT_FALSE(p.has_value());
+            EXPECT_EQ(p.error().err_no, EPERM);
+            client->close();
+            srv.stop();
+        }
+
+        // 4b. Non-member over real AF_UNIX socket -> EPERM + close
+        {
+            ScopedTempDir tmp("sec_nonmember");
+            const auto sock_path = tmp.path / "nh.sock";
+            NethelperServerOptions opts{};
+            opts.socket_path = sock_path;
+            opts.enforce_peer_uid_policy = true;
+            opts.allowed_group = "jumpup";
+            opts.group_lookup_fn = [](std::string_view,
+                                      uint32_t,
+                                      std::optional<uint32_t>) {
+                return GroupLookupResult{true, 99999u, false};
+            };
+            NethelperServer srv(backend, opts);
+            ASSERT_TRUE(srv.start().has_value());
+
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+            auto client = c_res.value();
+            const auto p = client->ping();
+            EXPECT_FALSE(p.has_value());
+            EXPECT_EQ(p.error().err_no, EPERM);
+            client->close();
+            srv.stop();
+        }
+
+        // 4c. Authorized member via primary GID (cred.gid == group_gid)
+        {
+            ScopedTempDir tmp("sec_primary_gid");
+            const auto sock_path = tmp.path / "nh.sock";
+            const uint32_t my_gid = static_cast<uint32_t>(::getgid());
+            NethelperServerOptions opts{};
+            opts.socket_path = sock_path;
+            opts.enforce_peer_uid_policy = true;
+            opts.allowed_group = "jumpup";
+            opts.group_lookup_fn = [my_gid](std::string_view,
+                                            uint32_t,
+                                            std::optional<uint32_t>) {
+                return GroupLookupResult{true, my_gid, false};
+            };
+            NethelperServer srv(backend, opts);
+            ASSERT_TRUE(srv.start().has_value());
+
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+            const auto p = c_res.value()->ping();
+            EXPECT_TRUE(p.has_value()) << p.error().message;
+            c_res.value()->close();
+            srv.stop();
+        }
+
+        // 4d. Authorized member via supplementary group (peer_gid != group_gid)
+        {
+            ScopedTempDir tmp("sec_supp_grp");
+            const auto sock_path = tmp.path / "nh.sock";
+            const uint32_t diff_gid = static_cast<uint32_t>(::getgid()) + 123u;
+            NethelperServerOptions opts{};
+            opts.socket_path = sock_path;
+            opts.enforce_peer_uid_policy = true;
+            opts.allowed_group = "jumpup";
+            opts.group_lookup_fn = [diff_gid](std::string_view,
+                                              uint32_t,
+                                              std::optional<uint32_t>) {
+                return GroupLookupResult{true, diff_gid, true};
+            };
+            NethelperServer srv(backend, opts);
+            ASSERT_TRUE(srv.start().has_value());
+
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+            const auto p = c_res.value()->ping();
+            EXPECT_TRUE(p.has_value()) << p.error().message;
+            c_res.value()->close();
+            srv.stop();
+        }
+    }
+
+    // 5. Real POSIX getgrnam_r / getgrouplist over real AF_UNIX socket (no mock)
+    {
+        struct group* my_grp = ::getgrgid(::getgid());
+        if (my_grp != nullptr && my_grp->gr_name != nullptr) {
+            ScopedTempDir tmp("sec_posix_own_grp");
+            const auto sock_path = tmp.path / "nh.sock";
+            NethelperServerOptions opts{};
+            opts.socket_path = sock_path;
+            opts.enforce_peer_uid_policy = true;
+            opts.allowed_group = my_grp->gr_name;
+            opts.require_socket_group_chown = true;
+            NethelperServer srv(backend, opts);
+            ASSERT_TRUE(srv.start().has_value());
+
+            struct stat st{};
+            ASSERT_EQ(::stat(sock_path.c_str(), &st), 0);
+            EXPECT_EQ(st.st_mode & 0777, 0660);
+
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+            EXPECT_TRUE(c_res.value()->ping().has_value());
+            c_res.value()->close();
+            srv.stop();
+        }
+    }
+
+    // 6. Real POSIX missing group clamps socket to 0600 and denies non-root peer
+    {
+        ScopedTempDir tmp("sec_posix_missing");
+        const auto sock_path = tmp.path / "nh.sock";
+        NethelperServerOptions opts{};
+        opts.socket_path = sock_path;
+        opts.enforce_peer_uid_policy = true;
+        opts.allowed_group = "jumpup_nonexistent_group_verify_failclosed";
+        opts.require_socket_group_chown = false;
+        NethelperServer srv(backend, opts);
+        ASSERT_TRUE(srv.start().has_value());
+
+        struct stat st{};
+        ASSERT_EQ(::stat(sock_path.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777, 0600);
+
+        if (::geteuid() != 0) {
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+            const auto p = c_res.value()->ping();
+            EXPECT_FALSE(p.has_value());
+            EXPECT_EQ(p.error().err_no, EPERM);
+            c_res.value()->close();
+        } else {
+            const pid_t child = ::fork();
+            ASSERT_GE(child, 0);
+            if (child == 0) {
+                if (::setgid(65534) != 0 || ::setuid(65534) != 0) {
+                    ::_exit(126);
+                }
+                auto c_res = NethelperClient::connect_unix(sock_path);
+                if (!c_res) {
+                    ::_exit(c_res.error().err_no == EACCES ? 0 : 2);
+                }
+                const auto p = c_res.value()->ping();
+                ::_exit((!p && p.error().err_no == EPERM) ? 0 : 3);
+            }
+            int st_child = 0;
+            ASSERT_EQ(::waitpid(child, &st_child, 0), child);
+            ASSERT_TRUE(WIFEXITED(st_child));
+            EXPECT_EQ(WEXITSTATUS(st_child), 0);
+        }
+        srv.stop();
+    }
+
+    // 7. Non-root against existing 'root' group: unprivileged lchown fails ->
+    //    socket clamped to 0600 and ping() rejected with EPERM.
+    if (::geteuid() != 0) {
+        ScopedTempDir tmp("sec_posix_root_grp");
+        const auto sock_path = tmp.path / "nh.sock";
+        NethelperServerOptions opts{};
+        opts.socket_path = sock_path;
+        opts.enforce_peer_uid_policy = true;
+        opts.allowed_group = "root";
+        opts.require_socket_group_chown = false;
+        NethelperServer srv(backend, opts);
+        ASSERT_TRUE(srv.start().has_value());
+
+        struct stat st{};
+        ASSERT_EQ(::stat(sock_path.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777, 0600);
+
+        auto c_res = NethelperClient::connect_unix(sock_path);
+        ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+        const auto p = c_res.value()->ping();
+        EXPECT_FALSE(p.has_value());
+        EXPECT_EQ(p.error().err_no, EPERM);
+        c_res.value()->close();
+        srv.stop();
     }
 }
 
@@ -797,10 +1057,12 @@ TEST(NethelperBinaryTest, RealBinaryStdioSystemdActivationAndSocketLifecycle) {
                 (void)::fcntl(3, F_SETFD, fl & ~FD_CLOEXEC);
             }
             const std::string pid_str = std::to_string(::getpid());
+            const std::string uid_str = std::to_string(::getuid());
             ::setenv("LISTEN_PID", pid_str.c_str(), 1);
             ::setenv("LISTEN_FDS", "1", 1);
             ::execl(helper_bin.c_str(), helper_bin.c_str(), "--systemd",
-                    "--idle-exit-sec", "1", nullptr);
+                    "--idle-exit-sec", "1", "--allow-uid", uid_str.c_str(),
+                    nullptr);
             ::_exit(127);
         }
         ::close(lfd);
@@ -853,11 +1115,13 @@ TEST(NethelperBinaryTest, RealBinaryStdioSystemdActivationAndSocketLifecycle) {
         }
         ASSERT_TRUE(std::filesystem::exists(sock_path));
 
+        const std::string my_uid_str = std::to_string(::getuid());
         const pid_t h1 = ::fork();
         ASSERT_GE(h1, 0);
         if (h1 == 0) {
             ::execl(helper_bin.c_str(), helper_bin.c_str(), "--socket",
-                    sock_path.c_str(), nullptr);
+                    sock_path.c_str(), "--allow-uid", my_uid_str.c_str(),
+                    nullptr);
             ::_exit(127);
         }
 
@@ -923,6 +1187,188 @@ TEST(NethelperBinaryTest, RealBinaryStdioSystemdActivationAndSocketLifecycle) {
         EXPECT_TRUE(WIFEXITED(st3));
         EXPECT_NE(WEXITSTATUS(st3), 0);
         EXPECT_TRUE(std::filesystem::exists(reg_path));
+    }
+}
+
+TEST(NethelperBinaryTest, RealBinaryRejectsNonMemberSocketClientAndUsesRestrictedMode) {
+    const std::filesystem::path helper_bin(JUMPUP_NETHELPER_BIN);
+    ASSERT_TRUE(std::filesystem::exists(helper_bin));
+
+    // 1. --help documents --allow-group
+    {
+        int pfd[2]{-1, -1};
+        ASSERT_EQ(::pipe2(pfd, O_CLOEXEC), 0);
+        const pid_t pid = ::fork();
+        ASSERT_GE(pid, 0);
+        if (pid == 0) {
+            ::close(pfd[0]);
+            (void)::dup2(pfd[1], STDOUT_FILENO);
+            if (pfd[1] > STDOUT_FILENO) ::close(pfd[1]);
+            ::execl(helper_bin.c_str(), helper_bin.c_str(), "--help", nullptr);
+            ::_exit(127);
+        }
+        ::close(pfd[1]);
+        std::string help_txt;
+        char buf[512]{};
+        while (true) {
+            const ssize_t n = ::read(pfd[0], buf, sizeof(buf));
+            if (n > 0) {
+                help_txt.append(buf, static_cast<std::size_t>(n));
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        ::close(pfd[0]);
+        int st = 0;
+        ASSERT_EQ(::waitpid(pid, &st, 0), pid);
+        ASSERT_TRUE(WIFEXITED(st));
+        EXPECT_EQ(WEXITSTATUS(st), 0);
+        EXPECT_NE(help_txt.find("--allow-group"), std::string::npos);
+    }
+
+    // 2. Default --socket policy creates 0660 (if 'jumpup' group exists and lchown
+    //    succeeds) or 0600 (never 0666), and denies non-member UID >= 1000.
+    {
+        ScopedTempDir tmp("bin_default_sec");
+        const auto sock_path = tmp.path / "sec.sock";
+
+        const pid_t hp = ::fork();
+        ASSERT_GE(hp, 0);
+        if (hp == 0) {
+            const int devnull = ::open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                (void)::dup2(devnull, STDERR_FILENO);
+                ::close(devnull);
+            }
+            ::execl(helper_bin.c_str(), helper_bin.c_str(), "--socket",
+                    sock_path.c_str(), "--idle-exit-sec", "10", nullptr);
+            ::_exit(127);
+        }
+
+        for (int i = 0; i < 60 && !std::filesystem::exists(sock_path); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        ASSERT_TRUE(std::filesystem::exists(sock_path));
+
+        struct stat st{};
+        ASSERT_EQ(::stat(sock_path.c_str(), &st), 0);
+        const mode_t mode = st.st_mode & 0777;
+        EXPECT_NE(mode, 0666);
+        EXPECT_TRUE(mode == 0660 || mode == 0600) << "mode=" << std::oct << mode;
+
+        if (::geteuid() != 0) {
+            bool in_jumpup = false;
+            if (struct group* jgrp = ::getgrnam("jumpup")) {
+                if (::getgid() == jgrp->gr_gid) {
+                    in_jumpup = true;
+                } else {
+                    const int nsupp = ::getgroups(0, nullptr);
+                    if (nsupp > 0) {
+                        std::vector<gid_t> supp(static_cast<std::size_t>(nsupp));
+                        if (::getgroups(nsupp, supp.data()) == nsupp) {
+                            for (const gid_t g : supp) {
+                                if (g == jgrp->gr_gid) {
+                                    in_jumpup = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            auto c_res = NethelperClient::connect_unix(sock_path);
+            if (!in_jumpup) {
+                if (c_res) {
+                    const auto p = c_res.value()->ping();
+                    EXPECT_FALSE(p.has_value());
+                    EXPECT_EQ(p.error().err_no, EPERM);
+                    c_res.value()->close();
+                } else {
+                    EXPECT_EQ(c_res.error().err_no, EACCES);
+                }
+            } else {
+                ASSERT_TRUE(c_res.has_value()) << c_res.error().message;
+                EXPECT_TRUE(c_res.value()->ping().has_value());
+                c_res.value()->close();
+            }
+        }
+
+        ASSERT_EQ(::kill(hp, SIGTERM), 0);
+        int hst = 0;
+        ASSERT_EQ(::waitpid(hp, &hst, 0), hp);
+    }
+
+    // 3. Explicit --allow-group <current_user_group> sets 0660 and accepts client
+    if (struct group* my_grp = ::getgrgid(::getgid());
+        my_grp != nullptr && my_grp->gr_name != nullptr) {
+        ScopedTempDir tmp("bin_allow_grp_ok");
+        const auto sock_path = tmp.path / "grp.sock";
+        const std::string gname(my_grp->gr_name);
+
+        const pid_t hp = ::fork();
+        ASSERT_GE(hp, 0);
+        if (hp == 0) {
+            ::execl(helper_bin.c_str(), helper_bin.c_str(), "--socket",
+                    sock_path.c_str(), "--allow-group", gname.c_str(),
+                    "--idle-exit-sec", "10", nullptr);
+            ::_exit(127);
+        }
+
+        std::shared_ptr<NethelperClient> client;
+        for (int i = 0; i < 60; ++i) {
+            auto res = NethelperClient::connect_unix(sock_path);
+            if (res) {
+                client = std::move(res.value());
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        ASSERT_NE(client, nullptr);
+
+        struct stat st{};
+        ASSERT_EQ(::stat(sock_path.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777, 0660);
+        EXPECT_EQ(st.st_gid, ::getgid());
+        EXPECT_TRUE(client->ping().has_value());
+        client->close();
+
+        ASSERT_EQ(::kill(hp, SIGTERM), 0);
+        int hst = 0;
+        ASSERT_EQ(::waitpid(hp, &hst, 0), hp);
+    }
+
+    // 4. Invalid / nonexistent --allow-group fails closed on startup
+    {
+        ScopedTempDir tmp("bin_bad_grp");
+        const auto sock_path = tmp.path / "bad.sock";
+
+        auto run_expect_fail = [&](const char* bad_grp) {
+            const pid_t pid = ::fork();
+            ASSERT_GE(pid, 0);
+            if (pid == 0) {
+                const int devnull = ::open("/dev/null", O_WRONLY);
+                if (devnull >= 0) {
+                    (void)::dup2(devnull, STDERR_FILENO);
+                    ::close(devnull);
+                }
+                ::execl(helper_bin.c_str(), helper_bin.c_str(), "--socket",
+                        sock_path.c_str(), "--allow-group", bad_grp, nullptr);
+                ::_exit(127);
+            }
+            int st = 0;
+            ASSERT_EQ(::waitpid(pid, &st, 0), pid);
+            ASSERT_TRUE(WIFEXITED(st));
+            EXPECT_NE(WEXITSTATUS(st), 0);
+            EXPECT_FALSE(std::filesystem::exists(sock_path));
+        };
+
+        run_expect_fail("jumpup_nonexistent_group_verify_failclosed");
+        run_expect_fail("");
+        run_expect_fail("bad group");
+        if (::geteuid() != 0) {
+            run_expect_fail("root");
+        }
     }
 }
 

@@ -1438,6 +1438,7 @@ public:
                     : std::filesystem::path(nethelper::kDefaultSocketPath);
 
             std::shared_ptr<nethelper::NethelperClient> client;
+            bool nethelper_perm_denied = false;
             auto conn_res = nethelper::NethelperClient::connect_unix(
                 sock_path, nethelper::kDefaultRpcTimeout);
             if (conn_res) {
@@ -1446,8 +1447,15 @@ public:
                 if (ping_res) {
                     client = std::move(conn_res.value());
                 } else {
+                    if (ping_res.error().err_no == EACCES ||
+                        ping_res.error().err_no == EPERM) {
+                        nethelper_perm_denied = true;
+                    }
                     conn_res.value()->close();
                 }
+            } else if (conn_res.error().err_no == EACCES ||
+                       conn_res.error().err_no == EPERM) {
+                nethelper_perm_denied = true;
             }
 
             if (!client && explicit_sock.empty()) {
@@ -1497,11 +1505,19 @@ public:
             }
 
             if (!client) {
-                const int eno = !caps.has_elevation ? EPERM : ECONNREFUSED;
+                const int eno =
+                    (!caps.has_elevation || nethelper_perm_denied)
+                        ? EPERM
+                        : ECONNREFUSED;
                 const std::string msg =
-                    "CAP_NET_ADMIN or running jumpup-nethelper.socket is "
-                    "required; run 'sudo systemctl enable --now "
-                    "jumpup-nethelper.socket' or install Polkit policy";
+                    nethelper_perm_denied
+                        ? "Permission denied accessing "
+                          "jumpup-nethelper.socket; add your user to the "
+                          "'jumpup' group (sudo usermod -aG jumpup \"$USER\", "
+                          "then log out and back in) or install Polkit policy"
+                        : "CAP_NET_ADMIN or running jumpup-nethelper.socket is "
+                          "required; run 'sudo systemctl enable --now "
+                          "jumpup-nethelper.socket' or install Polkit policy";
                 if (logger_) {
                     const auto fe = diag::translate_error(eno, msg, "nethelper");
                     logger_->error("daemon", fe.summary + " " + fe.hint);

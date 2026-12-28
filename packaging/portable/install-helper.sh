@@ -19,10 +19,14 @@ Options:
   -h, --help       Show this help message and exit
 
 Notes:
-  - The Polkit policy is always installed under /usr/share/polkit-1/actions/
-    and systemd units under /usr/lib/systemd/system/ so Polkit and systemd
-    discover them regardless of --prefix.
-  - This script never force-enables jumpup-nethelper.socket (SocketMode=0666).
+  - The Polkit policy is always installed under /usr/share/polkit-1/actions/,
+    systemd units under /usr/lib/systemd/system/, and sysusers config under
+    /usr/lib/sysusers.d/jumpup.conf so Polkit and systemd discover them
+    regardless of --prefix.
+  - Installs /usr/lib/sysusers.d/jumpup.conf (when bundled) and ensures the
+    'jumpup' system group exists.
+  - This script never force-enables jumpup-nethelper.socket. When enabled,
+    jumpup-nethelper.socket uses SocketGroup=jumpup and SocketMode=0660.
     Out of the box, JumpUp prompts via pkexec/Polkit when needed.
 EOF
 }
@@ -118,6 +122,8 @@ POLICY_DST="/usr/share/polkit-1/actions/org.jumpup.nethelper.policy"
 SYSTEMD_SYSTEM_DIR="/usr/lib/systemd/system"
 SERVICE_DST="${SYSTEMD_SYSTEM_DIR}/jumpup-nethelper.service"
 SOCKET_DST="${SYSTEMD_SYSTEM_DIR}/jumpup-nethelper.socket"
+SYSUSERS_DIR="/usr/lib/sysusers.d"
+SYSUSERS_DST="${SYSUSERS_DIR}/jumpup.conf"
 
 if [ "$DRY_RUN" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
     err "Root privileges are required. Re-run with sudo (or pass --dry-run)."
@@ -141,7 +147,7 @@ if [ "$ACTION" = "uninstall" ]; then
         run_cmd systemctl disable jumpup-nethelper.socket jumpup-nethelper.service >/dev/null 2>&1 || true
     fi
 
-    for _path in "$SERVICE_DST" "$SOCKET_DST" "$POLICY_DST" "$TARGET_HELPER"; do
+    for _path in "$SERVICE_DST" "$SOCKET_DST" "$POLICY_DST" "$SYSUSERS_DST" "$TARGET_HELPER"; do
         if [ "$DRY_RUN" -eq 1 ]; then
             log "[dry-run] rm -f $_path"
         elif [ -e "$_path" ] || [ -L "$_path" ]; then
@@ -196,6 +202,12 @@ SRC_SOCKET=$(find_bundled_file \
     "lib64/systemd/system/jumpup-nethelper.socket" \
     "usr/lib64/systemd/system/jumpup-nethelper.socket" || true)
 
+SRC_SYSUSERS=$(find_bundled_file \
+    "lib/sysusers.d/jumpup.conf" \
+    "usr/lib/sysusers.d/jumpup.conf" \
+    "lib64/sysusers.d/jumpup.conf" \
+    "usr/lib64/sysusers.d/jumpup.conf" || true)
+
 if [ -z "$SRC_HELPER" ] || [ ! -f "$SRC_HELPER" ]; then
     err "Could not locate bundled jumpup-nethelper binary under '$SCRIPT_DIR'."
     exit 1
@@ -217,6 +229,9 @@ log "Installing JumpUp privileged helper:"
 log "  Helper binary : $TARGET_HELPER"
 log "  Polkit policy : $POLICY_DST"
 log "  Systemd units : $SERVICE_DST, $SOCKET_DST"
+if [ -n "$SRC_SYSUSERS" ] && [ -f "$SRC_SYSUSERS" ]; then
+    log "  Sysusers conf : $SYSUSERS_DST"
+fi
 
 TMP_DIR=""
 cleanup() {
@@ -289,6 +304,46 @@ run_cmd install -m 0755 "$SRC_HELPER" "$TARGET_HELPER"
 run_cmd install -m 0644 "${TMP_DIR}/org.jumpup.nethelper.policy" "$POLICY_DST"
 run_cmd install -m 0644 "${TMP_DIR}/jumpup-nethelper.service" "$SERVICE_DST"
 run_cmd install -m 0644 "$SRC_SOCKET" "$SOCKET_DST"
+if [ -n "$SRC_SYSUSERS" ] && [ -f "$SRC_SYSUSERS" ]; then
+    run_cmd install -d -m 0755 "$SYSUSERS_DIR"
+    run_cmd install -m 0644 "$SRC_SYSUSERS" "$SYSUSERS_DST"
+fi
+
+ensure_jumpup_group() {
+    if command -v getent >/dev/null 2>&1 && getent group jumpup >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v systemd-sysusers >/dev/null 2>&1; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            if [ -n "$SRC_SYSUSERS" ] && [ -f "$SRC_SYSUSERS" ]; then
+                log "[dry-run] systemd-sysusers $SYSUSERS_DST"
+                return 0
+            fi
+        elif [ -f "$SYSUSERS_DST" ]; then
+            if systemd-sysusers "$SYSUSERS_DST" >/dev/null 2>&1; then
+                if ! command -v getent >/dev/null 2>&1 || getent group jumpup >/dev/null 2>&1; then
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    if command -v groupadd >/dev/null 2>&1; then
+        run_cmd groupadd -r jumpup
+        return 0
+    fi
+    if command -v addgroup >/dev/null 2>&1; then
+        run_cmd addgroup --system jumpup
+        return 0
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "[dry-run] groupadd -r jumpup"
+        return 0
+    fi
+    err "Could not create 'jumpup' system group (systemd-sysusers, groupadd, and addgroup unavailable)."
+    return 1
+}
+
+ensure_jumpup_group
 
 reload_systemd
 
@@ -297,9 +352,11 @@ cat <<EOF
 Installation complete.
 - Polkit authentication (pkexec) is now configured for:
     ${TARGET_HELPER}
-- Note: jumpup-nethelper.socket is NOT enabled automatically because it uses
-  SocketMode=0666 on /run/jumpup/nethelper.sock (allowing local users to
-  connect without a Polkit prompt).
+- System group 'jumpup' is provisioned for socket access.
+- Note: jumpup-nethelper.socket is NOT enabled automatically. When enabled, it
+  restricts /run/jumpup/nethelper.sock to root and 'jumpup' group members
+  (SocketGroup=jumpup, SocketMode=0660).
 - To optionally enable zero-prompt systemd socket activation:
+    sudo usermod -aG jumpup "\$USER"   # then log out and back in
     sudo systemctl enable --now jumpup-nethelper.socket
 EOF

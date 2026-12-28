@@ -167,6 +167,7 @@ for _req in \
     "lib/systemd/system/jumpup-nethelper.service" \
     "lib/systemd/system/jumpup-nethelper.socket" \
     "lib/systemd/user/jumpup.service" \
+    "lib/sysusers.d/jumpup.conf" \
     "share/polkit-1/actions/org.jumpup.nethelper.policy" \
     "share/applications/jumpup.desktop" \
     "share/icons/hicolor/scalable/apps/jumpup.svg"
@@ -214,9 +215,11 @@ default. This requires either:
        sudo ./install-helper.sh
      (Prompts for admin authentication via pkexec on launch.)
   b) Optionally enabling zero-prompt systemd socket activation (opt-in):
+       sudo usermod -aG jumpup "\$USER"   # then log out and back in
        sudo systemctl enable --now jumpup-nethelper.socket
-     Note: jumpup-nethelper.socket uses SocketMode=0666 on
-     /run/jumpup/nethelper.sock so any local user can connect without Polkit.
+     Note: jumpup-nethelper.socket restricts /run/jumpup/nethelper.sock to
+     root and members of the 'jumpup' group (SocketGroup=jumpup,
+     SocketMode=0660); install-helper.sh provisions the 'jumpup' group.
   c) Running the helper manually in another terminal:
        sudo ./libexec/jumpup/jumpup-nethelper --socket /tmp/jumpup-nethelper.sock
      and starting JumpUp with:

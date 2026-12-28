@@ -51,6 +51,8 @@ REQUIRED_FILES=(
     "packaging/debian/prerm"
     "packaging/debian/postrm"
     "packaging/rpm/jumpup.spec"
+    "packaging/systemd/jumpup-nethelper.socket"
+    "packaging/systemd/jumpup.sysusers.conf"
     "packaging/portable/build_portable.sh"
     "packaging/portable/install-helper.sh"
     "packaging/appimage/AppRun"
@@ -164,8 +166,26 @@ grep -Fq 'polkitd | policykit-1' "${REPO_ROOT}/packaging/debian/control" || fail
 grep -Fq 'dh_installsystemd --no-enable --no-start' "${REPO_ROOT}/packaging/debian/rules" || fail "debian/rules missing --no-enable --no-start"
 grep -Fq 'JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system' "${REPO_ROOT}/packaging/debian/rules" || fail "debian/rules missing JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR"
 grep -Fq 'JUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user' "${REPO_ROOT}/packaging/debian/rules" || fail "debian/rules missing JUMPUP_SYSTEMD_USER_UNIT_DIR"
+grep -Fq 'JUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d' "${REPO_ROOT}/packaging/debian/rules" || fail "debian/rules missing JUMPUP_SYSTEMD_SYSUSERS_DIR"
+grep -Fq 'groupadd -r jumpup' "${REPO_ROOT}/packaging/debian/postinst" || fail "debian/postinst missing jumpup group provisioning"
 grep -Fq 'License: GPL-2.0-only' "${REPO_ROOT}/packaging/debian/copyright" || fail "debian/copyright missing GPL-2.0-only"
 pass "Debian packaging manifests verified"
+
+grep -Fq 'SocketUser=root' "${REPO_ROOT}/packaging/systemd/jumpup-nethelper.socket" || fail "jumpup-nethelper.socket missing SocketUser=root"
+grep -Fq 'SocketGroup=jumpup' "${REPO_ROOT}/packaging/systemd/jumpup-nethelper.socket" || fail "jumpup-nethelper.socket missing SocketGroup=jumpup"
+grep -Fq 'SocketMode=0660' "${REPO_ROOT}/packaging/systemd/jumpup-nethelper.socket" || fail "jumpup-nethelper.socket missing SocketMode=0660"
+grep -Fq 'g jumpup - -' "${REPO_ROOT}/packaging/systemd/jumpup.sysusers.conf" || fail "jumpup.sysusers.conf missing 'g jumpup - -'"
+if grep -rn '0666' \
+    "${REPO_ROOT}/packaging/systemd" \
+    "${REPO_ROOT}/packaging/arch" \
+    "${REPO_ROOT}/packaging/debian" \
+    "${REPO_ROOT}/packaging/rpm" \
+    "${REPO_ROOT}/packaging/portable" \
+    "${REPO_ROOT}/cmake/packaging.cmake" \
+    "${REPO_ROOT}/cmake/cpack.cmake" >/dev/null 2>&1; then
+    fail "Legacy 0666 socket mode still present in packaging files"
+fi
+pass "Systemd socket (0660 / jumpup group) and sysusers.d manifest verified"
 
 for rpm_pat in \
     'Name:           jumpup' \
@@ -178,6 +198,8 @@ for rpm_pat in \
     '%autosetup -n Jumpup-%{version}' \
     'JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR=lib/systemd/system' \
     'JUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user' \
+    'JUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d' \
+    '%{_prefix}/lib/sysusers.d/jumpup.conf' \
     '%prep' \
     '%build' \
     '%install' \
@@ -210,6 +232,10 @@ mkdir -p "$PORTABLE_EXTRACT"
 tar -C "$PORTABLE_EXTRACT" -xJf "$PORTABLE_TXZ"
 PORTABLE_TREE="${PORTABLE_EXTRACT}/jumpup-${VERSION}-linux-${ARCH}"
 [ -d "$PORTABLE_TREE" ] || fail "Extracted portable directory missing: ${PORTABLE_TREE}"
+[ -f "${PORTABLE_TREE}/lib/sysusers.d/jumpup.conf" ] || fail "Portable archive missing lib/sysusers.d/jumpup.conf"
+grep -Fq 'g jumpup - -' "${PORTABLE_TREE}/lib/sysusers.d/jumpup.conf" || fail "Portable jumpup.conf missing 'g jumpup - -'"
+grep -Fq 'SocketGroup=jumpup' "${PORTABLE_TREE}/lib/systemd/system/jumpup-nethelper.socket" || fail "Portable socket unit missing SocketGroup=jumpup"
+grep -Fq 'SocketMode=0660' "${PORTABLE_TREE}/lib/systemd/system/jumpup-nethelper.socket" || fail "Portable socket unit missing SocketMode=0660"
 
 if command -v readelf >/dev/null 2>&1; then
     RPATH_INFO="$(readelf -d "${PORTABLE_TREE}/bin/jumpup" | grep -E 'RPATH|RUNPATH' || true)"
@@ -313,6 +339,7 @@ for app_req in \
     "usr/bin/jumpup-launch" \
     "usr/lib/libjumpup_steer.so" \
     "usr/libexec/jumpup/jumpup-nethelper" \
+    "usr/lib/sysusers.d/jumpup.conf" \
     "usr/share/licenses/jumpup/LICENSE"
 do
     [ -e "${APPDIR}/${app_req}" ] || fail "AppDir missing: ${app_req}"
@@ -387,6 +414,7 @@ if command -v makepkg >/dev/null 2>&1; then
         "usr/lib/systemd/system/jumpup-nethelper.socket" \
         "usr/lib/systemd/system/jumpup-nethelper.service" \
         "usr/lib/systemd/user/jumpup.service" \
+        "usr/lib/sysusers.d/jumpup.conf" \
         "usr/share/polkit-1/actions/org.jumpup.nethelper.policy" \
         "usr/share/applications/jumpup.desktop" \
         "usr/share/icons/hicolor/scalable/apps/jumpup.svg" \

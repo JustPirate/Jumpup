@@ -104,7 +104,37 @@ Controlled real-hardware runs on Arch Linux (`7.3.9-arch1-1`, `2026-12-25`) down
 
 ## 🚀 Quick Start
 
-### 1. Install Dependencies (Arch Linux)
+### Option A: Install via Package Manager (after a `v*` release)
+
+- **Arch Linux** (add once to `/etc/pacman.conf`, then install):
+  ```ini
+  [jumpup]
+  SigLevel = Optional TrustAll
+  Server = https://raw.githubusercontent.com/JustPirate/Jumpup/repo/arch/$arch
+  ```
+  ```bash
+  sudo pacman -Sy jumpup
+  ```
+- **Debian / Ubuntu** (add repo once, then install):
+  ```bash
+  echo "deb [trusted=yes] https://raw.githubusercontent.com/JustPirate/Jumpup/repo/apt ./" | sudo tee /etc/apt/sources.list.d/jumpup.list
+  sudo apt update && sudo apt install jumpup
+  ```
+- **Fedora** (add repo once, then install):
+  ```bash
+  sudo tee /etc/yum.repos.d/jumpup.repo <<'EOF'
+  [jumpup]
+  name=JumpUp
+  baseurl=https://raw.githubusercontent.com/JustPirate/Jumpup/repo/rpm/$basearch
+  enabled=1
+  gpgcheck=0
+  EOF
+  sudo dnf install jumpup
+  ```
+
+### Option B: Build from Source (Arch Linux)
+
+#### 1. Install Dependencies
 
 ```bash
 sudo pacman -Syu --noconfirm --needed \

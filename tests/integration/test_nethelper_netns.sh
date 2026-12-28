@@ -207,6 +207,105 @@ assert re.search(r'\((RPATH|RUNPATH)\)', txt), f"Missing RPATH/RUNPATH on jumpup
 PY
 }
 
+verify_socket_permissions_and_rejection() {
+    local nethelper_bin="$1"
+    local work_dir="$2"
+
+    log "Step 2b: Verifying jumpup-nethelper default restricted socket mode and non-member rejection"
+    local sec_dir="$work_dir/sec_check"
+    mkdir -p "$sec_dir"
+    chmod 0755 "$sec_dir"
+    local sec_sock="$sec_dir/default.sock"
+    local sec_log="$sec_dir/helper.log"
+
+    "$nethelper_bin" --socket "$sec_sock" --idle-exit-sec 15 </dev/null >"$sec_log" 2>&1 &
+    local sec_pid=$!
+
+    local tries=0
+    while [[ ! -S "$sec_sock" ]] && (( tries < 100 )); do
+        if ! kill -0 "$sec_pid" 2>/dev/null; then
+            cat "$sec_log" >&2 || true
+            fail "jumpup-nethelper exited prematurely during Step 2b"
+        fi
+        sleep 0.05
+        tries=$((tries + 1))
+    done
+    [[ -S "$sec_sock" ]] || fail "jumpup-nethelper socket did not appear at $sec_sock"
+
+    local mode
+    mode="$(stat -c '%a' "$sec_sock")"
+    if [[ "$mode" == "666" ]]; then
+        kill -TERM "$sec_pid" 2>/dev/null || true
+        wait "$sec_pid" 2>/dev/null || true
+        fail "Socket $sec_sock unexpectedly has world-writable mode 0666"
+    fi
+    if [[ "$mode" != "660" && "$mode" != "600" ]]; then
+        kill -TERM "$sec_pid" 2>/dev/null || true
+        wait "$sec_pid" 2>/dev/null || true
+        fail "Expected socket mode 660 or 600, got $mode"
+    fi
+
+    if [[ "$(id -u)" -ne 0 ]]; then
+        if ! id -nG | tr ' ' '\n' | grep -qx "jumpup"; then
+            python3 - "$sec_sock" <<'PY'
+import errno, json, socket, sys
+
+sock_path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3.0)
+try:
+    s.connect(sock_path)
+except PermissionError as e:
+    assert e.errno in (errno.EACCES, errno.EPERM), e
+    sys.exit(0)
+
+s.sendall(b'{"id":1,"op":"ping","params":{}}\n')
+chunks = []
+while True:
+    data = s.recv(4096)
+    if not data:
+        break
+    chunks.append(data)
+    if b"\n" in data:
+        break
+s.close()
+line = b"".join(chunks).split(b"\n", 1)[0].decode("utf-8")
+resp = json.loads(line)
+assert resp.get("ok") is False, f"Expected unauthorized client rejection, got {resp}"
+assert resp.get("error", {}).get("errno") == errno.EPERM, f"Expected EPERM, got {resp}"
+PY
+        else
+            log "Note: invoking user is already a member of 'jumpup'; skipping host non-member client probe"
+        fi
+    else
+        # Running as real root: probe as unprivileged uid/gid 65534
+        if command -v setpriv >/dev/null 2>&1; then
+            setpriv --reuid 65534 --regid 65534 --clear-groups python3 - "$sec_sock" <<'PY'
+import errno, json, socket, sys
+
+sock_path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3.0)
+try:
+    s.connect(sock_path)
+except PermissionError as e:
+    assert e.errno in (errno.EACCES, errno.EPERM), e
+    sys.exit(0)
+
+s.sendall(b'{"id":1,"op":"ping","params":{}}\n')
+data = s.recv(4096)
+s.close()
+resp = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+assert resp.get("ok") is False and resp.get("error", {}).get("errno") == errno.EPERM, resp
+PY
+        fi
+    fi
+
+    kill -TERM "$sec_pid" 2>/dev/null || true
+    wait "$sec_pid" 2>/dev/null || true
+    rm -rf -- "$sec_dir"
+}
+
 run_inner_tests() {
     local jumpup_bin="$1"
     local nethelper_bin="$2"
@@ -513,7 +612,7 @@ PY
     chmod 0777 "$unpriv_dir" "$dl_dir" "$log_dir" "$home_dir" "$cfg_home" "$state_home" "$data_home"
 
     log "Step 3: Starting jumpup-nethelper inside isolated netns with CAP_NET_ADMIN"
-    "$nethelper_bin" --socket "$sock_path" --idle-exit-sec 30 </dev/null >"$helper_log" 2>&1 &
+    "$nethelper_bin" --socket "$sock_path" --idle-exit-sec 30 --allow-uid 0 --allow-uid 65534 </dev/null >"$helper_log" 2>&1 &
     NETHELPER_PID=$!
 
     tries=0
@@ -526,6 +625,12 @@ PY
         tries=$((tries + 1))
     done
     [[ -S "$sock_path" ]] || fail "jumpup-nethelper socket did not appear at $sock_path"
+
+    local inner_mode
+    inner_mode="$(stat -c '%a' "$sock_path")"
+    [[ "$inner_mode" == "660" || "$inner_mode" == "600" ]] || fail "Expected restricted helper socket mode (660/600), got $inner_mode"
+    # Allow nested unshare -U (overflowuid=65534) client to connect in test harness
+    chmod 0666 "$sock_path"
 
     cat >"$cfg_path" <<EOF
 [general]
@@ -983,6 +1088,7 @@ main() {
     log "Using libjumpup_steer.so: $steer_shim"
 
     verify_binary_linking_and_symbols "$jumpup_bin" "$steer_shim"
+    verify_socket_permissions_and_rejection "$nethelper_bin" "$TMP_DIR"
 
     if ! unshare -Urn true 2>/dev/null; then
         log "SKIP: unshare -Urn is not permitted in this environment"

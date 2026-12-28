@@ -207,6 +207,7 @@ TEST(PackagingTest, GeneratedFilesExistAndHaveExpectedContents) {
         pkg_dir / "polkit" / "org.jumpup.nethelper.policy",
         pkg_dir / "systemd" / "jumpup-nethelper.service",
         pkg_dir / "systemd" / "jumpup-nethelper.socket",
+        pkg_dir / "systemd" / "jumpup.conf",
         pkg_dir / "systemd" / "jumpup.service",
     };
 
@@ -256,6 +257,20 @@ TEST(PackagingTest, GeneratedFilesExistAndHaveExpectedContents) {
         read_text_file(pkg_dir / "systemd" / "jumpup-nethelper.socket");
     EXPECT_NE(helper_sock.find("ListenStream=/run/jumpup/nethelper.sock\n"),
               std::string::npos);
+    EXPECT_NE(helper_sock.find("RuntimeDirectoryMode=0755\n"),
+              std::string::npos);
+    EXPECT_NE(helper_sock.find("SocketUser=root\n"),
+              std::string::npos);
+    EXPECT_NE(helper_sock.find("SocketGroup=jumpup\n"),
+              std::string::npos);
+    EXPECT_NE(helper_sock.find("SocketMode=0660\n"),
+              std::string::npos);
+    EXPECT_EQ(helper_sock.find("0666"), std::string::npos);
+
+    // jumpup.conf (sysusers.d) assertions
+    const std::string sysusers_conf =
+        read_text_file(pkg_dir / "systemd" / "jumpup.conf");
+    EXPECT_NE(sysusers_conf.find("g jumpup - -\n"), std::string::npos);
 
     // Polkit policy assertions
     const std::string policy =
@@ -1279,6 +1294,7 @@ TEST(PackagingTest, DistroAndReleaseManifestFilesExist) {
         src_dir / "packaging" / "debian" / "prerm",
         src_dir / "packaging" / "debian" / "postrm",
         src_dir / "packaging" / "rpm" / "jumpup.spec",
+        src_dir / "packaging" / "systemd" / "jumpup.sysusers.conf",
         src_dir / "packaging" / "portable" / "build_portable.sh",
         src_dir / "packaging" / "portable" / "install-helper.sh",
         src_dir / "packaging" / "appimage" / "AppRun",
@@ -1334,9 +1350,11 @@ TEST(PackagingTest, DependencyLicenseAndSecurityInvariants) {
     const std::string helper_installer =
         read_text_file(src_dir / "packaging" / "portable" / "install-helper.sh");
 
-    // Systemd unit dir CMake variables + LICENSE installation
+    // Systemd unit/sysusers dir CMake variables + LICENSE installation
     EXPECT_NE(pkg_cmake.find("JUMPUP_SYSTEMD_SYSTEM_UNIT_DIR"), std::string::npos);
     EXPECT_NE(pkg_cmake.find("JUMPUP_SYSTEMD_USER_UNIT_DIR"), std::string::npos);
+    EXPECT_NE(pkg_cmake.find("JUMPUP_SYSTEMD_SYSUSERS_DIR"), std::string::npos);
+    EXPECT_NE(pkg_cmake.find("jumpup.conf"), std::string::npos);
     EXPECT_NE(pkg_cmake.find("licenses/${PROJECT_NAME}"), std::string::npos);
     EXPECT_NE(pkg_cmake.find("cmake/cpack.cmake"), std::string::npos);
 
@@ -1345,6 +1363,7 @@ TEST(PackagingTest, DependencyLicenseAndSecurityInvariants) {
     EXPECT_NE(cpack_cmake.find("CPACK_RPM_PACKAGE_LICENSE \"GPL-2.0-only\""),
               std::string::npos);
     EXPECT_NE(cpack_cmake.find("polkitd | policykit-1"), std::string::npos);
+    EXPECT_NE(cpack_cmake.find("/usr/lib/sysusers.d"), std::string::npos);
     EXPECT_NE(cpack_proj.find("CPACK_PACKAGING_INSTALL_PREFIX"), std::string::npos);
 
     // Arch PKGBUILD dependencies & license
@@ -1375,6 +1394,8 @@ TEST(PackagingTest, DependencyLicenseAndSecurityInvariants) {
               std::string::npos);
     EXPECT_NE(deb_rules.find("JUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user"),
               std::string::npos);
+    EXPECT_NE(deb_rules.find("JUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d"),
+              std::string::npos);
 
     // Fedora RPM spec
     EXPECT_NE(rpm_spec.find("GPL-2.0-only"), std::string::npos);
@@ -1390,9 +1411,26 @@ TEST(PackagingTest, DependencyLicenseAndSecurityInvariants) {
               std::string::npos);
     EXPECT_NE(rpm_spec.find("JUMPUP_SYSTEMD_USER_UNIT_DIR=lib/systemd/user"),
               std::string::npos);
+    EXPECT_NE(rpm_spec.find("JUMPUP_SYSTEMD_SYSUSERS_DIR=lib/sysusers.d"),
+              std::string::npos);
+    EXPECT_NE(rpm_spec.find("%{_prefix}/lib/sysusers.d/jumpup.conf"),
+              std::string::npos);
     EXPECT_NE(rpm_spec.find("%license LICENSE"), std::string::npos);
 
-    // Non-force-enable socket invariant (jumpup-nethelper.socket uses SocketMode=0666)
+    // 'jumpup' group provisioning & absence of legacy 0666 socket mode
+    for (const std::string_view script :
+         {std::string_view(arch_install), std::string_view(deb_postinst),
+          std::string_view(rpm_spec), std::string_view(helper_installer)}) {
+        EXPECT_NE(script.find("jumpup"), std::string::npos);
+        EXPECT_NE(script.find("systemd-sysusers"), std::string::npos);
+        EXPECT_NE(script.find("groupadd -r jumpup"), std::string::npos);
+        EXPECT_NE(script.find("usermod -aG jumpup"), std::string::npos);
+        EXPECT_EQ(script.find("0666"), std::string::npos);
+    }
+    EXPECT_NE(deb_postinst.find("addgroup --system --quiet jumpup"),
+              std::string::npos);
+
+    // Non-force-enable socket invariant (jumpup-nethelper.socket uses SocketGroup=jumpup, SocketMode=0660)
     EXPECT_FALSE(has_active_systemctl_enable(arch_install))
         << "jumpup.install must not force-enable systemd units";
     EXPECT_FALSE(has_active_systemctl_enable(deb_postinst))
@@ -1605,6 +1643,7 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
     ASSERT_TRUE(fs::create_directories(bundle / "libexec" / "jumpup"));
     ASSERT_TRUE(fs::create_directories(bundle / "share" / "polkit-1" / "actions"));
     ASSERT_TRUE(fs::create_directories(bundle / "lib" / "systemd" / "system"));
+    ASSERT_TRUE(fs::create_directories(bundle / "lib" / "sysusers.d"));
     ASSERT_TRUE(fs::create_directories(stub_bin));
     ASSERT_TRUE(fs::create_directories(out_root));
 
@@ -1629,6 +1668,9 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
     fs::copy_file(pkg_dir / "systemd" / "jumpup-nethelper.socket",
                   bundle / "lib" / "systemd" / "system" /
                       "jumpup-nethelper.socket",
+                  fs::copy_options::overwrite_existing);
+    fs::copy_file(pkg_dir / "systemd" / "jumpup.conf",
+                  bundle / "lib" / "sysusers.d" / "jumpup.conf",
                   fs::copy_options::overwrite_existing);
 
     // 1) Dry-run checks for spaces, '&', and rejection of unsafe double-quote prefixes.
@@ -1655,7 +1697,13 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
 
     // 2) Full execution using stub 'install' capturing generated files under out_root
     //    (using unshare -Ur if supported on host, else a stub id returning 0).
+    const fs::path groupadd_log = tmp.path / "groupadd.log";
     write_text_file(stub_bin / "systemctl", "#!/bin/sh\nexit 0\n");
+    write_text_file(stub_bin / "getent", "#!/bin/sh\nexit 2\n");
+    write_text_file(stub_bin / "systemd-sysusers", "#!/bin/sh\nexit 0\n");
+    write_text_file(stub_bin / "groupadd",
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" +
+                        groupadd_log.string() + "\"\nexit 0\n");
     write_text_file(
         stub_bin / "install",
         "#!/bin/sh\n"
@@ -1678,6 +1726,9 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
         "mkdir -p \"$(dirname -- \"${OUT_ROOT}${dst}\")\"\n"
         "cp \"$src\" \"${OUT_ROOT}${dst}\"\n");
     ASSERT_EQ(::chmod((stub_bin / "systemctl").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "getent").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "systemd-sysusers").c_str(), 0755), 0);
+    ASSERT_EQ(::chmod((stub_bin / "groupadd").c_str(), 0755), 0);
     ASSERT_EQ(::chmod((stub_bin / "install").c_str(), 0755), 0);
 
     bool use_unshare = false;
@@ -1715,9 +1766,13 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
     const fs::path installed_service =
         out_root / "usr" / "lib" / "systemd" / "system" /
         "jumpup-nethelper.service";
+    const fs::path installed_sysusers =
+        out_root / "usr" / "lib" / "sysusers.d" / "jumpup.conf";
 
     // Spaces in prefix -> quoted ExecStart and unescaped space in Polkit XML
     {
+        std::error_code ec;
+        fs::remove(groupadd_log, ec);
         const auto res = run_installer("/tmp/my prefix");
         ASSERT_EQ(res.exit_code, 0) << res.output;
         const std::string svc = read_text_file(installed_service);
@@ -1728,6 +1783,10 @@ TEST(PackagingTest, InstallHelperHandlesSpacesAndXmlSpecialChars) {
         EXPECT_NE(pol.find("<annotate key=\"org.freedesktop.policykit.exec.path\">/tmp/my prefix/libexec/jumpup/jumpup-nethelper</annotate>"),
                   std::string::npos)
             << pol;
+        EXPECT_NE(read_text_file(installed_sysusers).find("g jumpup - -\n"),
+                  std::string::npos);
+        EXPECT_NE(read_text_file(groupadd_log).find("-r jumpup\n"),
+                  std::string::npos);
         if (const auto xmllint = find_in_path("xmllint")) {
             const auto xml_res =
                 run_cmd_capture({xmllint->string(), "--noout", installed_policy.string()});

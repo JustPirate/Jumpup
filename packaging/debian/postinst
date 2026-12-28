@@ -3,6 +3,11 @@ set -e
 
 case "$1" in
     configure)
+        if ! getent group jumpup >/dev/null 2>&1; then
+            { [ -f /usr/lib/sysusers.d/jumpup.conf ] && systemd-sysusers /usr/lib/sysusers.d/jumpup.conf >/dev/null 2>&1; } || \
+                groupadd -r jumpup >/dev/null 2>&1 || \
+                addgroup --system --quiet jumpup || true
+        fi
         if command -v ldconfig >/dev/null 2>&1; then
             ldconfig
         fi
@@ -16,9 +21,12 @@ case "$1" in
             gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
         fi
         cat <<'EOF'
-JumpUp note: jumpup-nethelper.socket is NOT enabled by default (SocketMode=0666).
+JumpUp note: jumpup-nethelper.socket is NOT enabled by default.
 Out of the box, JumpUp uses Polkit (pkexec) for multi-WAN routing setup.
+When enabled, /run/jumpup/nethelper.sock is restricted to the 'jumpup' group
+(SocketGroup=jumpup, SocketMode=0660).
 To opt in to zero-prompt socket activation:
+  sudo usermod -aG jumpup "$USER"   # then log out and back in
   sudo systemctl enable --now jumpup-nethelper.socket
 To start the unprivileged daemon on user login:
   systemctl --user enable --now jumpup.service

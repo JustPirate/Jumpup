@@ -90,6 +90,7 @@ set(CPACK_RPM_PACKAGE_REQUIRES
 )
 set(CPACK_RPM_PACKAGE_RECOMMENDS "zenity, mptcpd, libnotify")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+    "/usr/lib/sysusers.d"
     "/usr/lib/systemd"
     "/usr/lib/systemd/system"
     "/usr/lib/systemd/user"
