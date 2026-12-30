@@ -1,0 +1,37 @@
+{
+    "version": "1.0.0",
+    "description": "Multi-WAN BitTorrent client that aggregates bandwidth across Ethernet, Wi-Fi, USB tethering, and 4G/5G simultaneously.",
+    "homepage": "https://justpirate.github.io/Jumpup/",
+    "license": "GPL-2.0-only",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.zip",
+            "hash": "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893",
+            "extract_dir": "jumpup-1.0.0-windows-AMD64"
+        }
+    },
+    "bin": [
+        "bin\\jumpup.exe",
+        "bin\\jumpup-launch.exe"
+    ],
+    "shortcuts": [
+        [
+            "bin\\jumpup-launch.exe",
+            "JumpUp"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/JustPirate/Jumpup"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/JustPirate/Jumpup/releases/download/v$version/jumpup-$version-windows-AMD64.zip",
+                "extract_dir": "jumpup-$version-windows-AMD64"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}
