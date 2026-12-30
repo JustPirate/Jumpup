@@ -87,7 +87,7 @@ Controlled real-hardware runs on Arch Linux (`7.3.9-arch1-1`, `2026-12-25`) down
 | **USB tether alone** (`enp0s20f0u2`, E1b) | **201.64 s** | 40.53 Mbps | 56.71 Mbps | 0 peers on Wi-Fi |
 | **Wi-Fi + USB tether** (`wlan0` + `enp0s20f0u2`, E3) | **183.23 s** | **42.48 Mbps** | **59.44 Mbps** | **~9.1% faster** than best single link (`52` JumpUp sockets, SHA-256 matched) |
 
-> Full methodology, resource usage, and remaining `NOT TESTED` experiments (including Windows/macOS Beta builds) are documented in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+> Controlled `E1`/`E1b`/`E3` benchmarks above are scoped to Arch Linux; both Linux and Windows builds have been tested (without unverified Windows benchmark metrics). Full methodology, resource usage, and remaining `NOT TESTED` experiments (including the macOS Beta preview build) are documented in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
 
 ---
 
@@ -103,6 +103,8 @@ Controlled real-hardware runs on Arch Linux (`7.3.9-arch1-1`, `2026-12-25`) down
 ---
 
 ## 🚀 Quick Start
+
+> **Download & Interactive Setup:** Visit the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** for interactive OS downloads (Linux `x86_64`, Windows `AMD64`, and macOS `arm64` Beta preview), a client-side **SHA-256 checksum verifier**, and an interactive **Linux Launch & Privilege Customizer**, or follow the package manager / source instructions below.
 
 ### Option A: Install via Package Manager (after a `v*` release)
 
@@ -170,7 +172,7 @@ sudo systemctl enable --now jumpup-nethelper.socket
 jumpup-launch
 ```
 
-Open **`http://jumpup.localhost:8080`** (or `http://127.0.0.1:8080`) if it does not open automatically. Prebuilt `.pkg.tar.zst`, `.deb`, `.rpm`, tarball, and AppImage artifacts are on [GitHub Releases](https://github.com/JustPirate/Jumpup/releases) (Linux `x86_64` GA; Windows/macOS remain `NOT TESTED` preview builds). See [docs/PACKAGING.md](docs/PACKAGING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for developer builds, tests, and config paths.
+Open **`http://jumpup.localhost:8080`** (or `http://127.0.0.1:8080`) if it does not open automatically. Prebuilt Linux (`.pkg.tar.zst`, `.deb`, `.rpm`, tarball, AppImage), Windows (`.exe`, `.zip`), and macOS (`.dmg`, `.tar.gz`) artifacts are on the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** and [GitHub Releases](https://github.com/JustPirate/Jumpup/releases) — both Linux and Windows are tested; macOS remains a Beta / `NOT TESTED` preview build. See [docs/PACKAGING.md](docs/PACKAGING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for developer builds, tests, and config paths.
 
 ---
 
