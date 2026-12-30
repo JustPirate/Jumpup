@@ -9,15 +9,16 @@
 
 ### Aggregate bandwidth across every internet connection you have.
 
-**A Multi-WAN BitTorrent client for Linux that distributes peer connections across Ethernet, Wi-Fi, USB tethering, and 4G/5G — simultaneously.**
+**A Multi-WAN BitTorrent client for Linux and Windows that distributes peer connections across Ethernet, Wi-Fi, USB tethering, and 4G/5G — simultaneously.**
 
 *Author & Maintainer: **Vijaygovind Biju** ([@vijaygovindBiju](https://github.com/vijaygovindBiju) / [@JustPirate](https://github.com/JustPirate))*
 
+[![Download v1.0.0](https://img.shields.io/badge/Download-v1.0.0-0b8a58)](https://justpirate.github.io/Jumpup/#download)
 [![CI](https://github.com/JustPirate/Jumpup/actions/workflows/ci.yml/badge.svg)](https://github.com/JustPirate/Jumpup/actions/workflows/ci.yml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus&logoColor=white)
-![Platform](https://img.shields.io/badge/Platform-Arch_Linux-1793D1?logo=archlinux&logoColor=white)
+![Platform: Linux](https://img.shields.io/badge/Linux-Arch_%7C_Debian_%7C_Fedora-1793D1?logo=linux&logoColor=white)
+![Platform: Windows](https://img.shields.io/badge/Windows-AMD64_Tested-0078D6?logo=windows&logoColor=white)
 [![License: GPL-2.0](https://img.shields.io/badge/License-GPL--2.0-green)](LICENSE)
-![Status](https://img.shields.io/badge/Status-Active_Development-orange)
 
 ---
 
@@ -106,7 +107,7 @@ Controlled real-hardware runs on Arch Linux (`7.3.9-arch1-1`, `2026-12-25`) down
 
 > **Download & Interactive Setup:** Visit the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** for interactive OS downloads (Linux `x86_64`, Windows `AMD64`, and macOS `arm64` Beta preview), a client-side **SHA-256 checksum verifier**, and an interactive **Linux Launch & Privilege Customizer**, or follow the package manager / source instructions below.
 
-### Option A: Install via Package Manager (after a `v*` release)
+### Option A: Linux Package Managers (Arch, Debian/Ubuntu, Fedora)
 
 - **Arch Linux** (add once to `/etc/pacman.conf`, then install):
   ```ini
@@ -134,7 +135,13 @@ Controlled real-hardware runs on Arch Linux (`7.3.9-arch1-1`, `2026-12-25`) down
   sudo dnf install jumpup
   ```
 
-### Option B: Build from Source (Arch Linux)
+### Option B: Windows (`AMD64` Tested Installer & Portable)
+
+1. Download **`jumpup-1.0.0-windows-AMD64.exe`** (NSIS installer) or **`jumpup-1.0.0-windows-AMD64.zip`** (portable archive with `install-portable.ps1`) from the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** or **[GitHub Releases](https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0)**.
+2. *(Optional)* Verify the download in your browser using the **[SHA-256 Checksum Verifier](https://justpirate.github.io/Jumpup/#sha256-verifier)** (`SHA256SUMS` is included in the release).
+3. Run the `.exe` installer (or extract the `.zip` and start `jumpup-launch.exe`). Because Windows binaries are currently unsigned, click **More info → Run anyway** if Windows SmartScreen prompts on first launch. The local Web UI opens at **`http://jumpup.localhost:8080`** with a system tray icon (`Open JumpUp`, `Pause All`/`Resume All`, `Quit`). *(Run elevated as Administrator when enabling optional Windows Filtering Platform anti-leak or route updates.)*
+
+### Option C: Build from Source (Arch Linux)
 
 #### 1. Install Dependencies
 
@@ -227,6 +234,6 @@ Licensed under **GNU GPL v2.0 (`GPL-2.0-only`)** with an **OpenSSL Linking Excep
 
 <div align="center">
 
-**Built for Arch Linux** · **Powered by libtorrent** · **No VPS required**
+**Linux & Windows** · **Powered by libtorrent** · **No VPS required**
 
 </div>
