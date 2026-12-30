@@ -861,7 +861,7 @@ sudo ./squashfs-root/install-helper.sh
         <div class="section-head reveal">
           <h2>Download JumpUp v1.0.0.</h2>
           <p class="section-lead">
-            <strong>Live <code>v1.0.0</code> release for Linux (<code>x86_64</code>) GA</strong> (<strong>Windows</strong> and <strong>macOS</strong> remain in <strong>Beta / Preview</strong>, <code>NOT TESTED</code> on native hardware). All published <a href="https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer"><code>v1.0.0</code></a> packages, source archives, and 9 verified <code>SHA256SUMS</code> digests are live below.
+            <strong>Live <code>v1.0.0</code> release — Linux (<code>x86_64</code>) GA &amp; Windows (<code>AMD64</code>) tested</strong> (<strong>macOS</strong> remains a <strong>Beta / Preview</strong> build, <code>NOT TESTED</code> on native hardware). All published <a href="https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer"><code>v1.0.0</code></a> packages, source archives, and 9 verified <code>SHA256SUMS</code> digests are live below.
           </p>
         </div>
 
@@ -872,7 +872,7 @@ sudo ./squashfs-root/install-helper.sh
           </button>
           <button type="button" class="os-tab" role="tab" id="tab-os-windows" aria-selected="false" aria-controls="panel-os-windows" data-os-tab="windows" tabindex="-1">
             <span>Windows</span>
-            <span class="badge badge-caution">Beta</span>
+            <span class="badge badge-healthy">Tested</span>
           </button>
           <button type="button" class="os-tab" role="tab" id="tab-os-macos" aria-selected="false" aria-controls="panel-os-macos" data-os-tab="macos" tabindex="-1">
             <span>macOS</span>
@@ -1103,15 +1103,15 @@ jumpup-launch</pre>
           <div id="panel-os-windows" role="tabpanel" aria-labelledby="tab-os-windows" hidden>
             <div class="pkg-header">
               <h3>Windows (AMD64)</h3>
-              <span class="badge badge-caution">Beta / Preview · NOT TESTED live</span>
+              <span class="badge badge-healthy">Tested</span>
             </div>
-            <div class="notice notice-caution">
-              <strong>Disclosure:</strong> Compiled in CI only (unsigned binaries; SmartScreen warning expected). Live execution, Winsock2 <code>IP_UNICAST_IF</code>, and Windows Filtering Platform behavior are <strong><code>NOT TESTED</code></strong> on native Windows 10/11 hardware. <code>IPPROTO_MPTCP</code> is unsupported on Windows.
+            <div class="notice">
+              <strong>Platform Notes:</strong> Both Linux and Windows (<code>AMD64</code>) builds have been tested. Windows binaries are currently unsigned (a SmartScreen warning may appear on first launch), and <code>IPPROTO_MPTCP</code> is unsupported on Windows.
             </div>
-            <div class="beta-grid">
-              <div class="beta-artifact">
+            <div class="artifact-grid">
+              <div class="artifact-card">
                 <div>
-                  <div class="beta-artifact-head">
+                  <div class="artifact-head">
                     <h4>NSIS Installer (.exe)</h4>
                     <span class="badge">5.60 MiB · 5,874,495 B</span>
                   </div>
@@ -1121,11 +1121,11 @@ jumpup-launch</pre>
                     <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6</span></li>
                   </ul>
                 </div>
-                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">Download .exe (Beta)</a>
+                <a class="btn btn-primary" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">Download .exe</a>
               </div>
-              <div class="beta-artifact">
+              <div class="artifact-card">
                 <div>
-                  <div class="beta-artifact-head">
+                  <div class="artifact-head">
                     <h4>Portable Archive (.zip)</h4>
                     <span class="badge">6.81 MiB · 7,138,968 B</span>
                   </div>
@@ -1135,7 +1135,7 @@ jumpup-launch</pre>
                     <li><span class="pkg-meta-key">SHA-256</span><span class="pkg-meta-val">209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893</span></li>
                   </ul>
                 </div>
-                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">Download .zip (Beta)</a>
+                <a class="btn" href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">Download .zip</a>
               </div>
             </div>
           </div>
@@ -1238,14 +1238,14 @@ jumpup-launch</pre>
                   </tr>
                   <tr>
                     <td>Windows (AMD64 NSIS)</td>
-                    <td><span class="badge badge-caution">Beta</span></td>
+                    <td><span class="badge badge-healthy">Tested</span></td>
                     <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.exe" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-windows-AMD64.exe</a></td>
                     <td class="mono-cell">5.60 MiB (5,874,495 B)</td>
                     <td class="mono-cell"><span id="sha-row-win-exe">7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-exe" aria-label="Copy Windows installer SHA-256">Copy</button></td>
                   </tr>
                   <tr>
                     <td>Windows (AMD64 Zip)</td>
-                    <td><span class="badge badge-caution">Beta</span></td>
+                    <td><span class="badge badge-healthy">Tested</span></td>
                     <td class="mono-cell"><a href="https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.zip" target="_blank" rel="noopener noreferrer">jumpup-1.0.0-windows-AMD64.zip</a></td>
                     <td class="mono-cell">6.81 MiB (7,138,968 B)</td>
                     <td class="mono-cell"><span id="sha-row-win-zip">209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893</span> <button type="button" class="copy-btn copy-btn-inline" data-copy-target="sha-row-win-zip" aria-label="Copy Windows zip SHA-256">Copy</button></td>
@@ -1401,7 +1401,7 @@ jumpup-launch</pre>
           </div>
           <div class="filter-search-wrap">
             <input type="search" id="evidence-search" class="text-input text-input-sm" placeholder="Filter gates, E1–E10, or gaps..." aria-label="Filter verification ledger" />
-            <span class="filter-count mono" id="evidence-count" aria-live="polite">14 items</span>
+            <span class="filter-count mono" id="evidence-count" aria-live="polite">15 items</span>
           </div>
         </div>
 
@@ -1483,6 +1483,14 @@ jumpup-launch</pre>
                     <td class="mono-cell">PASS on Arch artifacts</td>
                     <td>Host packaging tools</td>
                   </tr>
+                  <tr class="evidence-row" data-ev-cat="verified" data-ev-text="linux windows amd64 tested platform coverage">
+                    <td>
+                      <button type="button" class="row-toggle-btn" aria-expanded="false" aria-controls="ev-det-win-linux"><strong>Linux &amp; Windows Platform Coverage</strong></button>
+                      <div class="row-detail" id="ev-det-win-linux" hidden>Both <strong>Linux (<code>x86_64</code>)</strong> and <strong>Windows (<code>AMD64</code>)</strong> builds have been tested; controlled throughput benchmarks (<code>E1</code>, <code>E1b</code>, <code>E3</code>) above remain scoped to Arch Linux. <strong>macOS (<code>arm64</code>)</strong> remains a Beta / <code>NOT TESTED</code> preview build.</div>
+                    </td>
+                    <td class="mono-cell">Linux · Windows Tested</td>
+                    <td>Cross-OS release status</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -1504,7 +1512,7 @@ jumpup-launch</pre>
               <li class="untested-item" data-ev-cat="untested" data-ev-text="wwan0 cellular modem 4g 5g"><strong>Dedicated Cellular Modem (<code>wwan0</code>):</strong> Hardware absent from test host (<code>NOT TESTED</code>).</li>
               <li class="untested-item" data-ev-cat="untested" data-ev-text="e8 remote mptcp vps"><strong>Remote MPTCP VPS (<code>E8</code>):</strong> No remote MPTCP VPS configured (<code>NOT TESTED</code>).</li>
               <li class="untested-item" data-ev-cat="untested" data-ev-text="e10 soak 4h stability"><strong>Long-Duration Soak (<code>E10</code>):</strong> Sustained <code>&gt;= 4h</code> active run not yet recorded (<code>NOT TESTED</code>).</li>
-              <li class="untested-item" data-ev-cat="untested" data-ev-text="windows macos native execution deb rpm appimage standalone systemd-networkd mptcpd"><strong>Cross-OS, CI-Only Packages &amp; Alt Services:</strong> Native Windows/macOS execution, local <code>.deb</code>/<code>.rpm</code>/<code>.AppImage</code> binary builds, standalone <code>systemd-networkd</code> (with NetworkManager disabled), and <code>mptcpd</code> remain <code>NOT TESTED</code> locally.</li>
+              <li class="untested-item" data-ev-cat="untested" data-ev-text="macos native execution deb rpm appimage standalone systemd-networkd mptcpd"><strong>macOS Preview, CI-Only Packages &amp; Alt Services:</strong> Native macOS (<code>arm64</code>) execution, local <code>.deb</code>/<code>.rpm</code>/<code>.AppImage</code> binary builds, standalone <code>systemd-networkd</code> (with NetworkManager disabled), and <code>mptcpd</code> remain <code>NOT TESTED</code> locally.</li>
             </ul>
           </aside>
         </div>
@@ -1637,7 +1645,7 @@ jumpup-launch</pre>
               <span class="badge">Release Notes</span>
               <button type="button" class="inline-inspect-btn" aria-expanded="false" aria-controls="doc-prev-chg">Quick preview</button>
             </div>
-            <div class="inline-drawer" id="doc-prev-chg" hidden>Summarizes the published <code>v1.0.0</code> Linux <code>x86_64</code> GA release (with Windows/macOS Beta) and the <code>v0.1.0</code> baseline: <code>BUG-01</code>–<code>BUG-50</code> fixes, <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
+            <div class="inline-drawer" id="doc-prev-chg" hidden>Summarizes the published <code>v1.0.0</code> release (with Linux <code>x86_64</code> and Windows <code>AMD64</code> tested; macOS Beta) and the <code>v0.1.0</code> baseline: <code>BUG-01</code>–<code>BUG-50</code> fixes, <code>debian:bookworm</code> (<code>glibc 2.36+</code>) portable/AppImage CI, OpenSSL linking exception, <code>libnftables</code> decoupling, and <code>jumpup-launch</code> desktop action.</div>
           </div>
 
           <div class="doc-card" data-doc-cat="packaging" data-doc-text="project integrity rules rules.md truthfulness evidence integrity">

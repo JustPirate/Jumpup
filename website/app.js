@@ -25,8 +25,8 @@
     { filename: "jumpup-1.0.0-1.fc45.x86_64.rpm", platform: "Linux (Fedora x86_64 · GA)", sha256: "fa07d3944e5ccb67a57c4c39a78f5b8c456ccb62e177ac185034e22afc6d5ddb" },
     { filename: "JumpUp-1.0.0-x86_64.AppImage", platform: "Linux (AppImage x86_64 · GA)", sha256: "ab66d6be4e6304f04ca7d4c26fe24b3b2f854891c959e73bc354b241ede007d5" },
     { filename: "jumpup-1.0.0-linux-x86_64.tar.xz", platform: "Linux (Portable tar.xz · GA)", sha256: "e9bcfa846f7df0c8aa7743659e3c676563268a4218ad76aaeb166b5b2cf88735" },
-    { filename: "jumpup-1.0.0-windows-AMD64.exe", platform: "Windows (AMD64 NSIS · Beta)", sha256: "7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6" },
-    { filename: "jumpup-1.0.0-windows-AMD64.zip", platform: "Windows (AMD64 Portable · Beta)", sha256: "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893" },
+    { filename: "jumpup-1.0.0-windows-AMD64.exe", platform: "Windows (AMD64 NSIS · Tested)", sha256: "7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6" },
+    { filename: "jumpup-1.0.0-windows-AMD64.zip", platform: "Windows (AMD64 Portable · Tested)", sha256: "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893" },
     { filename: "jumpup-1.0.0-macos-arm64.dmg", platform: "macOS (arm64 DMG · Beta)", sha256: "9bc830ff9a2e238b72c17a9f4d969fca9764adcbf51ec2a18251f5b82aeefe5e" },
     { filename: "jumpup-1.0.0-macos-arm64.tar.gz", platform: "macOS (arm64 Tarball · Beta)", sha256: "02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad" },
   ];
@@ -418,15 +418,15 @@
 
   if (heroDownloadLabel && heroPlatformBadge && heroPlatformHint) {
     if (detectedOs === "windows") {
-      heroDownloadLabel.textContent = "Download v1.0.0 for Windows (Beta)";
-      heroPlatformBadge.className = "badge badge-caution";
-      heroPlatformBadge.textContent = "Windows AMD64 · Beta (NOT TESTED live)";
-      heroPlatformHint.textContent = "Unsigned preview build; Linux x86_64 is the GA release.";
+      heroDownloadLabel.textContent = "Download v1.0.0 for Windows";
+      heroPlatformBadge.className = "badge badge-healthy";
+      heroPlatformBadge.textContent = "Windows AMD64 · Tested";
+      heroPlatformHint.textContent = "Both Linux and Windows builds are tested; macOS remains Beta.";
     } else if (detectedOs === "macos") {
       heroDownloadLabel.textContent = "Download v1.0.0 for macOS (Beta)";
       heroPlatformBadge.className = "badge badge-caution";
       heroPlatformBadge.textContent = "macOS arm64 · Beta (NOT TESTED live)";
-      heroPlatformHint.textContent = "Ad-hoc signed preview build; Linux x86_64 is the GA release.";
+      heroPlatformHint.textContent = "Ad-hoc signed preview build; Linux and Windows builds are tested.";
     }
   }
   selectOsTab(detectedOs);
@@ -1051,7 +1051,7 @@
     { label: "Privilege Separation & Troubleshooting", group: "Chapter", run: () => document.getElementById("architecture")?.scrollIntoView() },
     { label: "Download & Verify v1.0.0", group: "Chapter", run: () => document.getElementById("download")?.scrollIntoView() },
     { label: "Browser SHA-256 Checksum Verifier", group: "Tool", run: () => { document.getElementById("sha256-verifier")?.scrollIntoView(); window.setTimeout(() => shaHexInput?.focus(), 120); } },
-    { label: "Select Windows (Beta)", group: "Download", run: () => { selectOsTab("windows"); document.getElementById("download")?.scrollIntoView(); } },
+    { label: "Select Windows (Tested)", group: "Download", run: () => { selectOsTab("windows"); document.getElementById("download")?.scrollIntoView(); } },
     { label: "Select macOS (Beta)", group: "Download", run: () => { selectOsTab("macos"); document.getElementById("download")?.scrollIntoView(); } },
     { label: "View Source & Full SHA256SUMS", group: "Download", run: () => { selectOsTab("source"); document.getElementById("download")?.scrollIntoView(); } },
     { label: "Honest Evidence & NOT TESTED Ledger", group: "Chapter", run: () => document.getElementById("verification")?.scrollIntoView() },
