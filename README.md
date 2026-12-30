@@ -135,11 +135,17 @@ Controlled real-hardware runs on Arch Linux (`7.3.9-arch1-1`, `2026-12-25`) down
   sudo dnf install jumpup
   ```
 
-### Option B: Windows (`AMD64` Tested Installer & Portable)
+### Option B: Windows (`AMD64` Tested Installer, Portable, or Scoop)
 
-1. Download **`jumpup-1.0.0-windows-AMD64.exe`** (NSIS installer) or **`jumpup-1.0.0-windows-AMD64.zip`** (portable archive with `install-portable.ps1`) from the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** or **[GitHub Releases](https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0)**.
-2. *(Optional)* Verify the download in your browser using the **[SHA-256 Checksum Verifier](https://justpirate.github.io/Jumpup/#sha256-verifier)** (`SHA256SUMS` is included in the release).
-3. Run the `.exe` installer (or extract the `.zip` and start `jumpup-launch.exe`). Because Windows binaries are currently unsigned, click **More info → Run anyway** if Windows SmartScreen prompts on first launch. The local Web UI opens at **`http://jumpup.localhost:8080`** with a system tray icon (`Open JumpUp`, `Pause All`/`Resume All`, `Quit`). *(Run elevated as Administrator when enabling optional Windows Filtering Platform anti-leak or route updates.)*
+- **Install via [Scoop](https://github.com/JustPirate/scoop-bucket):**
+  ```powershell
+  scoop bucket add jumpup https://github.com/JustPirate/scoop-bucket
+  scoop install jumpup
+  ```
+- **Or download `.exe` / `.zip` directly:**
+  1. Download **`jumpup-1.0.0-windows-AMD64.exe`** (NSIS installer) or **`jumpup-1.0.0-windows-AMD64.zip`** (portable archive with `install-portable.ps1`) from the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** or **[GitHub Releases](https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0)**.
+  2. *(Optional)* Verify the download in your browser using the **[SHA-256 Checksum Verifier](https://justpirate.github.io/Jumpup/#sha256-verifier)** (`SHA256SUMS` is included in the release).
+  3. Run the `.exe` installer (or extract the `.zip` and start `jumpup-launch.exe`). Because Windows binaries are currently unsigned, click **More info → Run anyway** if Windows SmartScreen prompts on first launch. The local Web UI opens at **`http://jumpup.localhost:8080`** with a system tray icon (`Open JumpUp`, `Pause All`/`Resume All`, `Quit`). *(Run elevated as Administrator when enabling optional Windows Filtering Platform anti-leak or route updates.)*
 
 ### Option C: Build from Source (Arch Linux)
 
