@@ -1456,6 +1456,7 @@ async function verifyVerificationSection(cdp, log) {
     { label: "42.483 Mbps", re: /\b42\.483\s*Mbps\b/i },
     { label: "59.436 Mbps", re: /\b59\.436\s*Mbps\b/i },
     { label: "NetworkManager+systemd-networkd", re: /NetworkManager\+systemd-networkd/i },
+    { label: "Linux & Windows Tested", re: /\bLinux\b[\s\S]*\bWindows\b[\s\S]*\bTested\b/i },
   ];
   for (const req of requiredVerifiedPatterns) {
     assert(
@@ -1473,7 +1474,6 @@ async function verifyVerificationSection(cdp, log) {
     { label: "E8", re: /\bE8\b/ },
     { label: "E9", re: /\bE9\b/ },
     { label: "E10", re: /\bE10\b/ },
-    { label: "Windows", re: /\bWindows\b/i },
     { label: "macOS", re: /\bmacOS\b/i },
   ];
   for (const req of requiredUntestedPatterns) {
@@ -1482,6 +1482,10 @@ async function verifyVerificationSection(cdp, log) {
       `#verification NOT TESTED register missing '${req.label}'`
     );
   }
+  assert(
+    !/\bWindows\b/i.test(ver.untestedText),
+    `#verification NOT TESTED register unexpectedly mentions 'Windows': ${ver.untestedText}`
+  );
 
   const countMatch = ver.countText.match(/\b(\d+)\b/);
   assert(
@@ -2695,6 +2699,9 @@ async function main() {
         /\\bLinux\\b/i.test(dlHeadText) &&
         /\\bx86_64\\b/i.test(dlHeadText) &&
         /\\bGA\\b/i.test(dlHeadText) &&
+        /\\bWindows\\b[\\s\\S]*\\btested\\b/i.test(dlHeadText) &&
+        /\\bmacOS\\b[\\s\\S]*\\bBeta\\b/i.test(dlHeadText) &&
+        /\\bNOT TESTED\\b/.test(dlHeadText) &&
         /\\bSHA256SUMS\\b/.test(dlHeadText) &&
         /\\bv1\\.0\\.0\\b/.test(dlFullText);
 
@@ -2775,7 +2782,7 @@ async function main() {
     assert(assetReport.hasDownloadSection, "Missing #download section");
     assert(
       assetReport.dlV1ReadinessOk,
-      `#download must explicitly reflect live v1.0.0 Linux x86_64 GA release and SHA256SUMS (got: ${JSON.stringify(assetReport.dlHeadText)})`
+      `#download must explicitly reflect live v1.0.0 Linux x86_64 GA & Windows tested status, macOS Beta / NOT TESTED disclosure, and SHA256SUMS (got: ${JSON.stringify(assetReport.dlHeadText)})`
     );
     assert(
       assetReport.hasVerificationSection && assetReport.verVisible,
@@ -2831,7 +2838,10 @@ async function main() {
           "7677f665a88cf31868b1a9ba7d18f86f95ef5cf9a5ad19e0c5eb7fc9bb692de6",
           "209ad8e62baba3b56e36cfc6eb2f319d7a0789efb8cc2d62b6007699d5a1e893",
         ],
-        mustMatch: [/beta|preview/i, /not tested/i],
+        mustMatch: [/\btested\b/i],
+        mustNotMatch: [/\bbeta\b/i, /\bpreview\b/i, /\bnot tested\b/i],
+        tabMustMatch: [/\btested\b/i],
+        tabMustNotMatch: [/\bbeta\b/i],
       },
       {
         name: "macOS",
@@ -2843,6 +2853,7 @@ async function main() {
           "02d60aff983e381006400c677a9a2682e6ba0fb046039443752b19bb3e4533ad",
         ],
         mustMatch: [/beta|preview/i, /not tested/i],
+        tabMustMatch: [/\bbeta\b/i],
       },
       {
         name: "Source & Verify",
@@ -2850,6 +2861,27 @@ async function main() {
         mustContain: ["Jumpup-1.0.0-source.tar.gz", "v1.0.0.tar.gz", "SHA256SUMS"],
       },
     ];
+
+    const osTabButtonCheck = await cdp.eval(`(() => {
+      const winBtn = document.getElementById("tab-os-windows");
+      const macBtn = document.getElementById("tab-os-macos");
+      return {
+        winExists: Boolean(winBtn),
+        winText: winBtn ? (winBtn.textContent || "").replace(/\\s+/g, " ").trim() : "",
+        macExists: Boolean(macBtn),
+        macText: macBtn ? (macBtn.textContent || "").replace(/\\s+/g, " ").trim() : "",
+      };
+    })()`);
+    assert(osTabButtonCheck.winExists, "Missing #tab-os-windows tab button");
+    assert(
+      !/\bbeta\b/i.test(osTabButtonCheck.winText) && /\btested\b/i.test(osTabButtonCheck.winText),
+      `#tab-os-windows must show Tested and must NOT contain Beta (got: ${JSON.stringify(osTabButtonCheck.winText)})`
+    );
+    assert(osTabButtonCheck.macExists, "Missing #tab-os-macos tab button");
+    assert(
+      /\bbeta\b/i.test(osTabButtonCheck.macText),
+      `#tab-os-macos must contain Beta (got: ${JSON.stringify(osTabButtonCheck.macText)})`
+    );
 
     for (const spec of osTabSpecs) {
       const res = await cdp.eval(`(() => {
@@ -2890,6 +2922,7 @@ async function main() {
           selected,
           othersUnselected,
           panelVisible,
+          tabText: (target.textContent || "").replace(/\\s+/g, " ").trim(),
           panelText,
           panelSearchText: panelText + "\\n" + panelHrefs,
         };
@@ -2903,6 +2936,15 @@ async function main() {
       }
       for (const rx of spec.mustMatch || []) {
         assert(rx.test(res.panelText), `OS tab '${spec.name}' missing pattern ${rx}`);
+      }
+      for (const rx of spec.mustNotMatch || []) {
+        assert(!rx.test(res.panelText), `OS tab '${spec.name}' matched forbidden pattern ${rx}`);
+      }
+      for (const rx of spec.tabMustMatch || []) {
+        assert(rx.test(res.tabText), `OS tab button '${spec.name}' missing pattern ${rx}`);
+      }
+      for (const rx of spec.tabMustNotMatch || []) {
+        assert(!rx.test(res.tabText), `OS tab button '${spec.name}' matched forbidden pattern ${rx}`);
       }
       await recordVisibleHashes();
 
