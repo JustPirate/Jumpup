@@ -12,10 +12,10 @@ A clear and concise description of the bug.
 
 ## Environment
 
-- **OS / Kernel**: `uname -a` output
-- **Compiler**: GCC / Clang version
+- **OS / Version**: (e.g., Arch Linux `uname -r`, Ubuntu 24.04, Windows 11 24H2)
+- **Install method**: (Package manager / `.exe` installer / `.zip` portable / AppImage / built from source)
 - **JumpUp version / commit**: 
-- **Network interfaces**: `ip link show` output
+- **Network interfaces**: (Linux: `ip link show` / Windows: `ipconfig` or adapter list)
 
 ## Steps to Reproduce
 
