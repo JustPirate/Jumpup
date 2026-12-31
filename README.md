@@ -174,16 +174,20 @@ sudo cmake --install build
 
 ### 3. Enable Helper & Launch
 
-Access to `/run/jumpup/nethelper.sock` is restricted to the `jumpup` system group (`SocketGroup=jumpup`, `SocketMode=0660`, verified via `SO_PEERCRED`).
+- **Source builds (`main` / `v1.0.1+`):** Access to `/run/jumpup/nethelper.sock` is restricted to the `jumpup` system group (`SocketGroup=jumpup`, `SocketMode=0660`, verified via `SO_PEERCRED`):
+  ```bash
+  sudo systemd-sysusers
+  sudo usermod -aG jumpup "$USER"
+  newgrp jumpup
 
-```bash
-sudo systemd-sysusers
-sudo usermod -aG jumpup "$USER"
-newgrp jumpup
-
-sudo systemctl enable --now jumpup-nethelper.socket
-jumpup-launch
-```
+  sudo systemctl enable --now jumpup-nethelper.socket
+  jumpup-launch
+  ```
+- **Prebuilt `v1.0.0` packages (`Option A`):** Run `jumpup-launch` directly (prompts via Polkit `pkexec`) or enable socket activation without the `jumpup` group setup:
+  ```bash
+  sudo systemctl enable --now jumpup-nethelper.socket
+  jumpup-launch
+  ```
 
 Open **`http://jumpup.localhost:8080`** (or `http://127.0.0.1:8080`) if it does not open automatically. Prebuilt Linux (`.pkg.tar.zst`, `.deb`, `.rpm`, tarball, AppImage), Windows (`.exe`, `.zip`), and macOS (`.dmg`, `.tar.gz`) artifacts are on the **[JumpUp Website](https://justpirate.github.io/Jumpup/#download)** and [GitHub Releases](https://github.com/JustPirate/Jumpup/releases) — both Linux and Windows are tested; macOS remains a Beta / `NOT TESTED` preview build. See [docs/PACKAGING.md](docs/PACKAGING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for developer builds, tests, and config paths.
 
