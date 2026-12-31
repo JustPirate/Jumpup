@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: JustPirate.JumpUp
 PackageVersion: 1.0.0
@@ -12,6 +12,7 @@ License: GPL-2.0-only
 LicenseUrl: https://github.com/JustPirate/Jumpup/blob/main/LICENSE
 ShortDescription: Multi-WAN BitTorrent client that aggregates bandwidth across Ethernet, Wi-Fi, USB tethering, and 4G/5G simultaneously.
 Description: JumpUp distributes outgoing BitTorrent peer connections across multiple simultaneous network interfaces (Ethernet, Wi-Fi, USB tethering, and 4G/5G) inside a single libtorrent session, with no VPS required.
+Moniker: jumpup
 Tags:
   - bittorrent
   - torrent
@@ -20,4 +21,4 @@ Tags:
   - libtorrent
 ReleaseNotesUrl: https://github.com/JustPirate/Jumpup/releases/tag/v1.0.0
 ManifestType: defaultLocale
-ManifestVersion: 1.28.0
+ManifestVersion: 1.10.0

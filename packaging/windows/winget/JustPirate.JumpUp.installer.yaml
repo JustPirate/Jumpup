@@ -1,19 +1,29 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: JustPirate.JumpUp
 PackageVersion: 1.0.0
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
 InstallerType: nullsoft
+Scope: machine
 InstallModes:
   - interactive
   - silent
+  - silentWithProgress
+InstallerSwitches:
+  Silent: /S
+  SilentWithProgress: /S
+  InstallLocation: /D=<INSTALLPATH>
 UpgradeBehavior: install
 Protocols:
   - magnet
 FileExtensions:
   - torrent
+ReleaseDate: "2026-12-26"
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/JustPirate/Jumpup/releases/download/v1.0.0/jumpup-1.0.0-windows-AMD64.exe
     InstallerSha256: 7677F665A88CF31868B1A9BA7D18F86F95EF5CF9A5AD19E0C5EB7FC9BB692DE6
 ManifestType: installer
-ManifestVersion: 1.28.0
+ManifestVersion: 1.10.0
