@@ -1,0 +1,21 @@
+Package: jumpup
+Version: 1.0.0~ubuntu24.04-1
+Architecture: amd64
+Maintainer: vijaygovindBiju <vijaygovindbiju@gmail.com>
+Installed-Size: 2929
+Depends: libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), libmnl0 (>= 1.0.3-4~), libnftables1 (>= 1.0.2), libssl3t64 (>= 3.0.0), libstdc++6 (>= 13.1), libsystemd0 (>= 243), libtomlplusplus3t64 (>= 3.2.0), libtorrent-rasterbar2.0t64 (>= 2.0.10), init-system-helpers (>= 1.52), polkitd | policykit-1, pkexec | policykit-1, iproute2, nftables, curl, xdg-utils, hicolor-icon-theme, systemd
+Recommends: zenity, mptcpd, libnotify-bin
+Filename: ./jumpup_1.0.0.ubuntu24.04-1_amd64.deb
+Size: 1076744
+MD5sum: c1de09924e93e4eca3f72a10a024ab18
+SHA1: 53fd0e8c0bb03a321b3d4a2452a7716ff2daf2f3
+SHA256: 5b6b09c4c2a1999b80a88a8afc776a671cef1f3132172d0652327c29746c1252
+Section: net
+Priority: optional
+Homepage: https://github.com/JustPirate/Jumpup
+Description: Multi-WAN BitTorrent client
+ JumpUp distributes BitTorrent peer connections across multiple simultaneous
+ network interfaces (Ethernet, Wi-Fi, USB tethering, 4G/5G) using Linux
+ policy-based routing, nftables anti-leak rules, and a privilege-separated
+ network helper.
+

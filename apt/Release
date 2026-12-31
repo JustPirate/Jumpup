@@ -1,0 +1,23 @@
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Thu, 31 Dec 2026 11:00:10 +0000
+Label: JumpUp
+Origin: JumpUp
+Suite: stable
+MD5Sum:
+ f55a206310cda343be3ee5774629a5cd             1146 Packages
+ 9de3154d96930c07781d8a63e947f0e5              742 Packages.gz
+ 22861055335a4c69855ba32d968ed66b              136 Release
+SHA1:
+ 568cccf710e2fd433c146d6bdef5e16471506e29             1146 Packages
+ e299c83169b5e7683aec10489851caf515b1c150              742 Packages.gz
+ e50e95fb96d351132ef300a726d111fd7d7c863d              136 Release
+SHA256:
+ 6d25636bb68cd7c4f85997842c54a81f19c20a64c5c6efb54df2737453adad0c             1146 Packages
+ 71f66263d9224664472b63323ca7732c4274c49608d61e10e328456b157b318f              742 Packages.gz
+ d0a70850329464c146bffa85779cc46db9bbf63d11e3a56d4de7a4aca30b6f59              136 Release
+SHA512:
+ 87e3aea13a61e20c4fac726d514c7043f5e8e6e2960efcd3a1a1f18cca639bf9568af9985e99e5732a79249184a4b4c35ca9087e2c60ace7ca5ca1dffa5076bf             1146 Packages
+ d33abcf4896dc44f7b4da4686b5a8fa75b7490af59d57e0f77e23e550e6fb20da857515df11c2780b1aebd3c09791b1916a537b3c8b45633c11ab58bb8183340              742 Packages.gz
+ ded49b8c183c5ea5660d893d48854b7ddd0b162fb7ed53e521a4885a9a4b009d0b16cc21617c4ca6fd65588a4df778c10856c6a18c3e6f962b5bdac060a22cda              136 Release
